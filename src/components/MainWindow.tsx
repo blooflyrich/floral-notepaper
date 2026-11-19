@@ -68,6 +68,16 @@ import {
 import { cleanUnusedImages, saveImageFromPath } from "../features/images/api";
 import { useImagePaste, insertTextAtCursor } from "../features/images/useImagePaste";
 import { useImageBaseDir } from "../features/images/useImageBaseDir";
+import { ImageEditor } from "../features/imageEditor/ImageEditor";
+import {
+  bytesToDataUrl,
+  extensionFromSource,
+  getAttachment,
+  restoreOriginal,
+  saveAttachment,
+  saveOriginal,
+} from "../features/imageEditor/api";
+import "../features/imageEditor/ImageEditor.css";
 import type { ExternalFile, Note, NoteMetadata } from "../features/notes/types";
 import {
   countNoteChars,
@@ -356,6 +366,12 @@ export function MainWindow({
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [content, setContent] = useState("");
+  /** 图片编辑会话：src 为正文中的原始引用，dataUrl 为加载后的底图。 */
+  const [imageEditSession, setImageEditSession] = useState<{
+    src: string;
+    dataUrl: string;
+    hasOriginal: boolean;
+  } | null>(null);
   const [title, setTitle] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -1603,6 +1619,85 @@ export function MainWindow({
     saveStateRef.current = "dirty";
     setSaveState("dirty");
   };
+
+  /** 点击预览中的图片：加载为 dataUrl 并打开编辑画布。 */
+  const handleImageClick = useCallback(
+    async (src: string) => {
+      try {
+        let dataUrl: string;
+        let hasOriginal = false;
+        if (/^data:image\//i.test(src)) {
+          // 旧 base64 图片：直接作为底图；保存时会自动另存为独立附件（迁移）。
+          dataUrl = src;
+        } else {
+          const bytes = await getAttachment(src);
+          const ext = extensionFromSource(src);
+          dataUrl = bytesToDataUrl(new Uint8Array(bytes), `image/${ext === "jpg" ? "jpeg" : ext}`);
+          hasOriginal = true;
+        }
+        setImageEditSession({ src, dataUrl, hasOriginal });
+      } catch (err) {
+        showToast(getErrorMessage(err), "error");
+      }
+    },
+    [t],
+  );
+
+  /** 编辑器保存：edit 结果另存新附件，替换正文引用；编辑前保存原图。 */
+  const handleImageEditorSave = useCallback(
+    async (pngDataUrl: string, _objects: unknown) => {
+      if (!imageEditSession) return;
+      try {
+        const base64 = pngDataUrl.split(",")[1] ?? "";
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+
+        // 编辑前把原图存入 originals/（旧 base64 也先落盘为原图）
+        const name = imageEditSession.src.split("/").pop() || `image-${Date.now()}`;
+        try {
+          if (imageEditSession.src.startsWith("data:")) {
+            const srcBinary = atob(imageEditSession.src.split(",")[1] ?? "");
+            const srcBytes = new Uint8Array(srcBinary.length);
+            for (let i = 0; i < srcBinary.length; i += 1) srcBytes[i] = srcBinary.charCodeAt(i);
+            await saveOriginal(name.replace(/[^\w.-]/g, "_"), srcBytes);
+          } else {
+            const orig = await getAttachment(imageEditSession.src);
+            await saveOriginal(name.replace(/[^\w.-]/g, "_"), new Uint8Array(orig));
+          }
+        } catch {
+          // 原图保存失败不阻断编辑结果保存
+        }
+
+        const ref = await saveAttachment(bytes, "png");
+        // 替换正文中该图片的引用（第一个匹配）
+        setContent((prev) => prev.replace(imageEditSession.src, ref));
+        markDirty();
+        setImageEditSession(null);
+        showToast(t("imageEditor.saved", { defaultValue: "图片已保存" }), "info");
+      } catch (err) {
+        showToast(getErrorMessage(err), "error");
+      }
+    },
+    [imageEditSession, t],
+  );
+
+  /** 恢复原图：把 originals/ 中的字节另存为新附件并替换引用。 */
+  const handleImageEditorRestore = useCallback(async () => {
+    if (!imageEditSession) return;
+    try {
+      const name = (imageEditSession.src.split("/").pop() || `image-${Date.now()}`).replace(/[^\w.-]/g, "_");
+      const bytes = await restoreOriginal(name);
+      const ext = extensionFromSource(imageEditSession.src);
+      const ref = await saveAttachment(new Uint8Array(bytes), ext);
+      setContent((prev) => prev.replace(imageEditSession.src, ref));
+      markDirty();
+      setImageEditSession(null);
+      showToast(t("imageEditor.restored", { defaultValue: "已恢复原图" }), "info");
+    } catch (err) {
+      showToast(getErrorMessage(err), "error");
+    }
+  }, [imageEditSession, t]);
 
   const ensureNoteSaved = useCallback(async (): Promise<string | null> => {
     if (selectedId) return selectedId;
@@ -3048,6 +3143,7 @@ export function MainWindow({
                           fontSize={settingsConfig?.fontSize ?? 14}
                           renderHtml={settingsConfig?.renderHtmlMarkdown ?? false}
                           imageBaseDir={imageBaseDir ?? undefined}
+                          onImageClick={(src) => void handleImageClick(src)}
                         />
                       </div>
                     </div>
@@ -3271,6 +3367,15 @@ export function MainWindow({
             </div>
           )}
         </div>
+      )}
+
+      {imageEditSession && (
+        <ImageEditor
+          imageSrc={imageEditSession.dataUrl}
+          onSave={(pngDataUrl, objects) => void handleImageEditorSave(pngDataUrl, objects)}
+          onCancel={() => setImageEditSession(null)}
+          onRestoreOriginal={imageEditSession.hasOriginal ? handleImageEditorRestore : undefined}
+        />
       )}
     </div>
   );

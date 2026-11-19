@@ -2,6 +2,11 @@ pub mod data;
 pub mod json_io;
 pub mod locales;
 pub mod services;
+// 同步三层架构：数据层(data) 已在 M2 完成；传输层与编排层在 M3 新增。
+// 三层均不依赖桌面专属 API，Windows 与 Android 通用。
+pub mod sync;
+pub mod sync_app;
+pub mod transport;
 
 // 桌面专属模块：托盘/全局快捷键/多窗口/自动更新在 Android 上不编译。
 #[cfg(not(target_os = "android"))]
@@ -235,6 +240,66 @@ fn attachments_restore_original(name: String) -> Result<Vec<u8>, AppError> {
 #[tauri::command]
 fn notes_migrate_images(id: String) -> Result<Note, AppError> {
     default_store()?.migrate_note_images(&id)
+}
+
+// ---------- 局域网同步命令（桌面与 Android 双端通用）----------
+
+#[tauri::command]
+fn sync_get_settings(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> sync::model::SyncSettings {
+    runtime.get_settings()
+}
+
+#[tauri::command]
+fn sync_set_enabled(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    enabled: bool,
+) -> Result<(), String> {
+    runtime.set_enabled(enabled)
+}
+
+#[tauri::command]
+fn sync_set_debounce(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    ms: u64,
+) -> Result<(), String> {
+    runtime.update_debounce(ms)
+}
+
+#[tauri::command]
+fn sync_trigger(runtime: tauri::State<'_, sync_app::SyncRuntime>) {
+    runtime.trigger()
+}
+
+#[tauri::command]
+fn sync_generate_pair_code(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> String {
+    runtime.generate_code()
+}
+
+#[tauri::command]
+fn sync_pair(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    code: String,
+    peer_id: String,
+) -> Result<(), String> {
+    runtime.pair(&code, &peer_id)
+}
+
+#[tauri::command]
+fn sync_is_paired(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> bool {
+    runtime.is_paired()
+}
+
+#[tauri::command]
+fn sync_device_id(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> String {
+    runtime.device_id()
+}
+
+#[tauri::command]
+fn sync_recent_logs(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    n: Option<usize>,
+) -> Vec<sync::diag::DiagEntry> {
+    runtime.recent_logs(n.unwrap_or(50))
 }
 
 #[tauri::command]
@@ -515,6 +580,14 @@ pub fn run() {
             if !updater::platform::has_package_identity() {
                 updater::start_auto_check_scheduler(app.handle().clone());
             }
+            // 局域网同步运行时：总开关开启时启动发现/监听并触发首轮同步。
+            match sync_app::SyncRuntime::new(app.handle().clone()) {
+                Ok(rt) => {
+                    rt.start();
+                    app.manage(rt);
+                }
+                Err(e) => eprintln!("failed to init sync runtime: {e}"),
+            }
             desktop::setup_desktop(app)?;
             Ok(())
         })
@@ -545,6 +618,15 @@ pub fn run() {
             attachments_save_original,
             attachments_restore_original,
             notes_migrate_images,
+            sync_get_settings,
+            sync_set_enabled,
+            sync_set_debounce,
+            sync_trigger,
+            sync_generate_pair_code,
+            sync_pair,
+            sync_is_paired,
+            sync_device_id,
+            sync_recent_logs,
             config_get,
             copy_background_image,
             config_save,
@@ -614,6 +696,14 @@ pub fn run() {
                 let _ = scope.allow_directory(data.join("images"), true);
                 let _ = scope.allow_directory(data.join("backgrounds"), true);
             }
+            // 移动端策略：打开 App 时初始化并同步一次（不常驻后台）。
+            match sync_app::SyncRuntime::new(app.handle().clone()) {
+                Ok(rt) => {
+                    rt.start();
+                    app.manage(rt);
+                }
+                Err(e) => eprintln!("failed to init sync runtime: {e}"),
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -642,6 +732,15 @@ pub fn run() {
             attachments_save_original,
             attachments_restore_original,
             notes_migrate_images,
+            sync_get_settings,
+            sync_set_enabled,
+            sync_set_debounce,
+            sync_trigger,
+            sync_generate_pair_code,
+            sync_pair,
+            sync_is_paired,
+            sync_device_id,
+            sync_recent_logs,
             config_get,
             config_save_mobile,
             copy_background_image

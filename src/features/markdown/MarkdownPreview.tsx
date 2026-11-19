@@ -72,6 +72,8 @@ interface MarkdownPreviewProps {
   renderHtml?: boolean;
   imageBaseDir?: string;
   onContentChange?: (content: string) => void;
+  /** 点击图片时回调（进入图片编辑器）。src 为正文中的原始引用。 */
+  onImageClick?: (src: string, alt: string) => void;
 }
 
 const TaskListContext = createContext<((offset: number, checked: boolean) => void) | undefined>(
@@ -311,6 +313,7 @@ export function MarkdownPreview({
   renderHtml = false,
   imageBaseDir,
   onContentChange,
+  onImageClick,
 }: MarkdownPreviewProps) {
   const { t } = useTranslation();
   const components = useMemo<Components>(
@@ -323,13 +326,17 @@ export function MarkdownPreview({
             src={resolvedSrc}
             alt={alt ?? ""}
             loading="lazy"
-            className="w-[50%] rounded my-2 mx-auto block"
+            className={`w-[50%] rounded my-2 mx-auto block ${
+              onImageClick ? "cursor-pointer hover:ring-2 hover:ring-bamboo/50 transition" : ""
+            }`}
+            title={onImageClick ? t("imageEditor.clickToEdit", { defaultValue: "点击编辑图片" }) : undefined}
+            onClick={onImageClick ? () => onImageClick(src ?? "", alt ?? "") : undefined}
             {...props}
           />
         );
       },
     }),
-    [imageBaseDir],
+    [imageBaseDir, onImageClick, t],
   );
   return (
     <TaskListContext.Provider

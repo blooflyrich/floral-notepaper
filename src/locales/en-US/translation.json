@@ -441,5 +441,13 @@
   },
   "tile": {
     "empty": "Empty"
+  },
+  "imageEditor": {
+    "clickToEdit": "Click to edit image",
+    "saved": "Image saved",
+    "saveFailed": "Failed to save image",
+    "loadFailed": "Failed to load image",
+    "restored": "Original restored",
+    "restoreFailed": "Failed to restore original"
   }
 }

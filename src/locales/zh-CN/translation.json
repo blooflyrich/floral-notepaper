@@ -441,5 +441,13 @@
   },
   "tile": {
     "empty": "空"
+  },
+  "imageEditor": {
+    "clickToEdit": "点击编辑图片",
+    "saved": "图片已保存",
+    "saveFailed": "保存图片失败",
+    "loadFailed": "加载图片失败",
+    "restored": "已恢复原图",
+    "restoreFailed": "恢复原图失败"
   }
 }

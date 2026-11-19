@@ -422,5 +422,13 @@
   },
   "tile": {
     "empty": "空"
+  },
+  "imageEditor": {
+    "clickToEdit": "點擊編輯圖片",
+    "saved": "圖片已儲存",
+    "saveFailed": "儲存圖片失敗",
+    "loadFailed": "載入圖片失敗",
+    "restored": "已還原原圖",
+    "restoreFailed": "還原原圖失敗"
   }
 }
