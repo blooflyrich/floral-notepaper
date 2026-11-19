@@ -105,23 +105,45 @@ impl SyncRuntime {
     pub fn start(&self) {
         let enabled = self.settings.read().map(|s| s.enabled).unwrap_or(true);
         if enabled {
-            if let Err(e) = self.transport.start() {
-                self.diag.log(SyncPhase::Connect, "error", format!("启动发现失败: {e}"));
-            }
-            self.start_accept_loop();
-            self.trigger();
+            self.start_runtime();
         }
         // 移动端策略：仅打开 App 时同步一次，不常驻后台（此处 start 只在 App 打开时调用一次）。
     }
 
-    /// 触发一轮主动同步（去抖由前端调用节奏控制，引擎并发锁负责防重）。
-    pub fn trigger(&self) {
+    /// 在 Tokio 运行时中启动局域网收发。
+    ///
+    /// 关键：UdpDiscovery::start_loops() 虽然是同步签名，内部却调用
+    /// tokio::net::UdpSocket::from_std() 与 tokio::spawn()，必须在 reactor
+    /// 上下文中执行。Tauri 的 setup 回调是同步上下文，直接调用会 panic
+    /// ("there is no reactor running")，Android 上表现为启动即闪退。
+    /// 用 oneshot 保证 UDP 发现就绪后才启动 TCP 监听与首轮同步。
+    fn start_runtime(&self) {
+        let transport = self.transport.clone();
+        let diag = self.diag.clone();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = transport.start() {
+                diag.log(SyncPhase::Connect, "error", format!("启动发现失败: {e}"));
+            }
+            let _ = ready_tx.send(());
+        });
+
         let engine = self.engine.clone();
+        let pairings = self.pairings.clone();
+        let diag = self.diag.clone();
+        let accept_task = self.accept_task.clone();
+        let round_engine = self.engine.clone();
         let app = self.app.clone();
         tauri::async_runtime::spawn(async move {
-            let result = engine.run_round().await;
-            let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
+            let _ = ready_rx.await;
+            spawn_accept_loop(engine, pairings, diag, accept_task);
+            spawn_round(round_engine, app);
         });
+    }
+
+    /// 触发一轮主动同步（去抖由前端调用节奏控制，引擎并发锁负责防重）。
+    pub fn trigger(&self) {
+        spawn_round(self.engine.clone(), self.app.clone());
     }
 
     /// 本地笔记发生变更时调用：总开关开启则去抖后自动触发一轮同步。
@@ -146,49 +168,10 @@ impl SyncRuntime {
         let app = self.app.clone();
         let handle = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(debounce_ms)).await;
-            let result = engine.run_round().await;
-            let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
+            spawn_round(engine, app);
         });
         if let Ok(mut guard) = self.debounce_task.lock() {
             *guard = Some(handle);
-        }
-    }
-
-    fn start_accept_loop(&self) {
-        // 若已有 accept 任务，先中止（重开总开关时避免重复监听）。
-        self.abort_accept_task();
-        let engine = self.engine.clone();
-        let pairings = self.pairings.clone();
-        let diag = self.diag.clone();
-        let handle = tauri::async_runtime::spawn(async move {
-            let acceptor = match TcpAcceptor::bind(17321).await {
-                Ok(a) => a,
-                Err(e) => {
-                    diag.log(SyncPhase::Connect, "error", format!("TCP 监听失败: {e}"));
-                    return;
-                }
-            };
-            loop {
-                let (mut channel, addr) = match acceptor.accept().await {
-                    Ok(v) => v,
-                    Err(_) => break,
-                };
-                // 用已配对的 PSK 包装为加密通道（未配对时保持明文）。
-                // 加密本身提供密钥认证；设备身份由 Envelope Hello + 信任列表校验。
-                let expected_peer = String::new(); // 被动端从 Hello 帧读取对端真实 ID
-                let result = if let Some(psk) = pairings.psk() {
-                    let mut secure = crate::transport::pairing::SecureChannel::wrap(
-                        channel, psk, expected_peer.clone(),
-                    );
-                    engine.serve_incoming(&mut secure, &expected_peer).await
-                } else {
-                    engine.serve_incoming(&mut channel, &expected_peer).await
-                };
-                diag.log(SyncPhase::Cleanup, "info", format!("入站会话({addr})结束: {result:?}"));
-            }
-        });
-        if let Ok(mut slot) = self.accept_task.lock() {
-            *slot = Some(handle);
         }
     }
 
@@ -216,11 +199,7 @@ impl SyncRuntime {
         }
         save_settings(&self.settings_path, &self.settings)?;
         if enabled {
-            if let Err(e) = self.transport.start() {
-                self.diag.log(SyncPhase::Connect, "error", format!("恢复发现失败: {e}"));
-            }
-            self.start_accept_loop();
-            self.trigger();
+            self.start_runtime();
         } else {
             // 关闭后完全不广播、不监听、不连接：取消待触发的去抖任务 + 停循环。
             if let Ok(mut guard) = self.debounce_task.lock() {
@@ -282,6 +261,62 @@ impl SyncRuntime {
 
     pub fn device_id(&self) -> String {
         self.engine.settings_local_id_blocking().unwrap_or_default()
+    }
+}
+
+/// 在 Tokio 运行时中跑一轮主动同步（所有触发入口共用）。
+fn spawn_round(engine: Arc<Engine>, app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let result = engine.run_round().await;
+        let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
+    });
+}
+
+/// 启动被动 TCP 监听循环。与 self 解耦，便于在 runtime 就绪后统一调度。
+fn spawn_accept_loop(
+    engine: Arc<Engine>,
+    pairings: PairingStore,
+    diag: DiagLog,
+    accept_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+) {
+    // 若已有 accept 任务，先中止（重开总开关时避免重复监听）。
+    if let Ok(mut slot) = accept_task.lock() {
+        if let Some(handle) = slot.take() {
+            handle.abort();
+        }
+    }
+    let handle = tauri::async_runtime::spawn(async move {
+        let acceptor = match TcpAcceptor::bind(17321).await {
+            Ok(a) => a,
+            Err(e) => {
+                diag.log(SyncPhase::Connect, "error", format!("TCP 监听失败: {e}"));
+                return;
+            }
+        };
+        loop {
+            let (mut channel, addr) = match acceptor.accept().await {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            // 用已配对的 PSK 包装为加密通道（未配对时保持明文）。
+            // 加密本身提供密钥认证；设备身份由 Envelope Hello + 信任列表校验。
+            let expected_peer = String::new(); // 被动端从 Hello 帧读取对端真实 ID
+            let result = if let Some(psk) = pairings.psk() {
+                let mut secure =
+                    crate::transport::pairing::SecureChannel::wrap(channel, psk, expected_peer.clone());
+                engine.serve_incoming(&mut secure, &expected_peer).await
+            } else {
+                engine.serve_incoming(&mut channel, &expected_peer).await
+            };
+            diag.log(
+                SyncPhase::Cleanup,
+                "info",
+                format!("入站会话({addr})结束: {result:?}"),
+            );
+        }
+    });
+    if let Ok(mut slot) = accept_task.lock() {
+        *slot = Some(handle);
     }
 }
 
