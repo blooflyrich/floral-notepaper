@@ -153,6 +153,37 @@ impl SyncDataStore for FsSyncStore {
         Ok(())
     }
 
+    async fn cleanup_conflict_copies(&self, max_age_days: u64) -> Result<Vec<String>, SyncError> {
+        let dir = self.conflicts_dir();
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let max_age = std::time::Duration::from_secs(max_age_days.saturating_mul(24 * 3600));
+        let now = std::time::SystemTime::now();
+        let mut removed = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|e| SyncError::new("io", e.to_string()))? {
+            let entry = entry.map_err(|e| SyncError::new("io", e.to_string()))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let age = path
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| now.duration_since(m).ok());
+            if let Some(age) = age {
+                if age >= max_age {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if fs::remove_file(&path).is_ok() {
+                        removed.push(name);
+                    }
+                }
+            }
+        }
+        Ok(removed)
+    }
+
     fn now_ms(&self) -> i64 {
         Utc::now().timestamp_millis()
     }
@@ -207,6 +238,20 @@ mod tests {
             .unwrap();
         let conflicts: Vec<_> = fs::read_dir(store.conflicts_dir()).unwrap().collect();
         assert_eq!(conflicts.len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_old_conflict_copies() {
+        let dir = temp_dir("cleanup");
+        let store = FsSyncStore::new(dir.clone());
+        store.save_conflict_copy("n1", "old conflict", "dev-b").await.unwrap();
+        store.save_conflict_copy("n2", "another", "dev-c").await.unwrap();
+        // max_age_days=0 → 所有已存在的副本均应被清理
+        let removed = store.cleanup_conflict_copies(0).await.unwrap();
+        assert_eq!(removed.len(), 2);
+        let remaining: Vec<_> = fs::read_dir(store.conflicts_dir()).unwrap().collect();
+        assert!(remaining.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 }

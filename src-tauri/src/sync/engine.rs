@@ -450,6 +450,18 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         if let Err(e) = self.data.save_state(&new_state).await {
             return Err(self.fail(SyncPhase::Commit, &e));
         }
+        // 收尾：清理超过 30 天的冲突副本（需求 2.3），不无限堆积。
+        match self.data.cleanup_conflict_copies(30).await {
+            Ok(removed) if !removed.is_empty() => {
+                self.diag.log(
+                    SyncPhase::Cleanup,
+                    "info",
+                    format!("清理过期冲突副本 {} 个: {}", removed.len(), removed.join(", ")),
+                );
+            }
+            Err(e) => self.diag.log(SyncPhase::Cleanup, "warn", format!("清理冲突副本失败: {e}")),
+            _ => {}
+        }
         Ok((merged, conflicts))
     }
 
@@ -681,7 +693,18 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         state: &crate::data::model::SyncState,
     ) -> Option<NotePayload> {
         let doc = state.docs.get(doc_id)?;
-        let content = self.data.load_note(doc_id).await.ok()??;
+        // 墓碑笔记的物理文件在删除时已被移除，正文用空串占位即可。
+        // 真正要传播的是 deleted / deleted_clock 标志；若因文件缺失而返回 None，
+        // 删除信号永远到不了对端，违反"一端删除、另一端也删除且不复活"验收。
+        let content = if doc.deleted {
+            String::new()
+        } else {
+            match self.data.load_note(doc_id).await {
+                Ok(Some(c)) => c,
+                // 非墓碑但正文缺失：自愈阶段应已处理，这里跳过避免传播空壳。
+                _ => return None,
+            }
+        };
         Some(NotePayload {
             doc_id: doc_id.to_string(),
             content,

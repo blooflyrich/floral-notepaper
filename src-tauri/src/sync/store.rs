@@ -35,6 +35,11 @@ pub trait SyncDataStore: Send + Sync {
     async fn load_base(&self, doc_id: &str) -> Result<Option<String>, SyncError>;
     /// 保存收敛后的 base 快照。
     async fn save_base(&self, doc_id: &str, content: &str) -> Result<(), SyncError>;
+    /// 清理超过 max_age_days 天的冲突副本，返回被清理的文件名。
+    /// 默认空实现：不持久化冲突副本的存储可忽略。
+    async fn cleanup_conflict_copies(&self, _max_age_days: u64) -> Result<Vec<String>, SyncError> {
+        Ok(Vec::new())
+    }
     /// 当前时间（Unix 毫秒）。可注入以便单测确定性。
     fn now_ms(&self) -> i64;
 }
