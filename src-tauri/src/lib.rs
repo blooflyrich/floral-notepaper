@@ -37,10 +37,22 @@ fn notes_get(id: String) -> Result<Note, AppError> {
     default_store()?.read_note(&id)
 }
 
+/// 笔记本地变更后通知同步层（去抖触发）。同步运行时未初始化时静默跳过。
+/// 移动端策略：仅打开 App 时同步一次，不做变更自动触发，故此处仅桌面端生效。
+fn notify_sync_of_local_change(app: &AppHandle) {
+    if cfg!(target_os = "android") {
+        return;
+    }
+    if let Some(runtime) = app.try_state::<sync_app::SyncRuntime>() {
+        runtime.notify_local_change();
+    }
+}
+
 #[tauri::command]
 fn notes_create(app: AppHandle, request: SaveNoteRequest) -> Result<Note, AppError> {
     let note = default_store()?.create_note(request)?;
     let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
     Ok(note)
 }
 
@@ -48,6 +60,7 @@ fn notes_create(app: AppHandle, request: SaveNoteRequest) -> Result<Note, AppErr
 fn notes_update(app: AppHandle, id: String, request: SaveNoteRequest) -> Result<Note, AppError> {
     let note = default_store()?.update_note(&id, request)?;
     let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
     Ok(note)
 }
 
@@ -55,6 +68,7 @@ fn notes_update(app: AppHandle, id: String, request: SaveNoteRequest) -> Result<
 fn notes_delete(app: AppHandle, id: String) -> Result<(), AppError> {
     default_store()?.delete_note(&id)?;
     let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
     Ok(())
 }
 

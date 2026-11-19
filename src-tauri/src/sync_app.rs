@@ -46,6 +46,10 @@ pub struct SyncRuntime {
     settings_path: std::path::PathBuf,
     /// 被动 accept 任务句柄。abort 它会 drop TcpAcceptor、立即关闭监听端口。
     accept_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+    /// 上次因本地变更触发同步的时间，用于去抖（避免连续保存触发多轮）。
+    last_change: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// 去抖待触发任务句柄（新变更会 abort 上一个，重新计时）。
+    debounce_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
     app: AppHandle,
 }
 
@@ -91,6 +95,8 @@ impl SyncRuntime {
             diag,
             settings_path,
             accept_task: Arc::new(std::sync::Mutex::new(None)),
+            last_change: Arc::new(std::sync::Mutex::new(None)),
+            debounce_task: Arc::new(std::sync::Mutex::new(None)),
             app,
         })
     }
@@ -116,6 +122,36 @@ impl SyncRuntime {
             let result = engine.run_round().await;
             let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
         });
+    }
+
+    /// 本地笔记发生变更时调用：总开关开启则去抖后自动触发一轮同步。
+    /// 连续保存会取消上一个待触发任务并重新计时，避免频繁同步。
+    /// 移动端策略：仅打开 App 时同步一次，故移动端忽略变更通知（由前端不调用或关闭开关控制）。
+    pub fn notify_local_change(&self) {
+        let enabled = self.settings.read().map(|s| s.enabled).unwrap_or(false);
+        if !enabled {
+            return;
+        }
+        let debounce_ms = self.settings.read().map(|s| s.debounce_ms).unwrap_or(1500);
+        // 取消上一个待触发的去抖任务。
+        if let Ok(mut guard) = self.debounce_task.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        if let Ok(mut guard) = self.last_change.lock() {
+            *guard = Some(std::time::Instant::now());
+        }
+        let engine = self.engine.clone();
+        let app = self.app.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(debounce_ms)).await;
+            let result = engine.run_round().await;
+            let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
+        });
+        if let Ok(mut guard) = self.debounce_task.lock() {
+            *guard = Some(handle);
+        }
     }
 
     fn start_accept_loop(&self) {
@@ -186,7 +222,12 @@ impl SyncRuntime {
             self.start_accept_loop();
             self.trigger();
         } else {
-            // 关闭后完全不广播、不监听、不连接。
+            // 关闭后完全不广播、不监听、不连接：取消待触发的去抖任务 + 停循环。
+            if let Ok(mut guard) = self.debounce_task.lock() {
+                if let Some(handle) = guard.take() {
+                    handle.abort();
+                }
+            }
             self.stop_loops();
             self.diag.log(SyncPhase::Idle, "info", "同步总开关已关闭，停止所有局域网收发");
         }
