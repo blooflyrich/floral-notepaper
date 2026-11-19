@@ -1,13 +1,19 @@
-pub mod desktop;
 pub mod json_io;
 pub mod locales;
 pub mod services;
+
+// 桌面专属模块：托盘/全局快捷键/多窗口/自动更新在 Android 上不编译。
+#[cfg(not(target_os = "android"))]
+pub mod desktop;
+#[cfg(not(target_os = "android"))]
 pub mod updater;
 
 use locales::Locale;
 use services::notes::{default_store, AppConfig, AppError, Note, NoteMetadata, SaveNoteRequest};
-use std::{env, fs, io::Write, path::PathBuf};
+use std::{fs, path::PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
+#[cfg(not(target_os = "android"))]
+use std::{env, io::Write};
 
 #[tauri::command]
 fn app_name() -> Result<String, AppError> {
@@ -245,6 +251,7 @@ fn copy_background_image(_app: AppHandle, source_path: String) -> Result<String,
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError> {
     let store = default_store()?;
@@ -267,6 +274,7 @@ fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError>
     Ok(saved)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppConfig, AppError> {
     let store = default_store()?;
@@ -282,6 +290,7 @@ fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppCo
     Ok(config)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn global_shortcut_check(
     app: AppHandle,
@@ -290,6 +299,7 @@ fn global_shortcut_check(
     desktop::check_global_shortcut(&app, &shortcut)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn start_shortcut_recording(app: AppHandle) -> Result<(), AppError> {
     desktop::start_shortcut_recording(&app).map_err(|error| AppError {
@@ -299,6 +309,7 @@ fn start_shortcut_recording(app: AppHandle) -> Result<(), AppError> {
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn stop_shortcut_recording(app: AppHandle) -> Result<(), AppError> {
     desktop::stop_shortcut_recording(&app).map_err(|error| AppError {
@@ -308,6 +319,7 @@ fn stop_shortcut_recording(app: AppHandle) -> Result<(), AppError> {
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_notepad_window(
     app: AppHandle,
@@ -317,6 +329,7 @@ async fn open_notepad_window(
     desktop::open_notepad_window(app, note_id, bounds).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn recycle_notepad_window(app: AppHandle, label: String) -> Result<(), AppError> {
     desktop::recycle_notepad_window(&app, &label)
@@ -325,6 +338,7 @@ async fn recycle_notepad_window(app: AppHandle, label: String) -> Result<(), App
 /// Pre-shift the window by `(dx, dy)` logical px before starting an OS drag,
 /// so a JS-side deadzone (e.g. tile double-click-to-edit) does not leave the
 /// window lagging the cursor by the deadzone displacement.
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn start_window_drag_with_offset(
     window: tauri::WebviewWindow,
@@ -340,6 +354,7 @@ fn start_window_drag_with_offset(
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_tile_window(
     app: AppHandle,
@@ -349,6 +364,7 @@ async fn open_tile_window(
     desktop::open_tile_window(app, note_id, bounds).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn toggle_tile_window(
     app: AppHandle,
@@ -358,6 +374,7 @@ async fn toggle_tile_window(
     desktop::toggle_tile_window(app, note_id, bounds).await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn open_note_in_editor(app: AppHandle, note_id: String) -> Result<(), AppError> {
     desktop::show_main_window(&app)?;
@@ -365,16 +382,18 @@ async fn open_note_in_editor(app: AppHandle, note_id: String) -> Result<(), AppE
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn take_startup_file() -> Option<String> {
     desktop::take_startup_file()
 }
 
+#[cfg(not(target_os = "android"))]
 fn cli_version_or_help_requested() -> bool {
     env::args().any(|arg| matches!(arg.as_str(), "--version" | "-V" | "--help" | "-h"))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(target_os = "android")))]
 fn ensure_console() {
     use windows_sys::Win32::System::Console::{AllocConsole, AttachConsole, ATTACH_PARENT_PROCESS};
 
@@ -385,13 +404,15 @@ fn ensure_console() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "android")))]
 fn ensure_console() {}
 
+#[cfg(not(target_os = "android"))]
 fn flush_attached_console_stdout() {
     let _ = std::io::stdout().flush();
 }
 
+#[cfg(not(target_os = "android"))]
 fn print_cli_version() {
     let _ = writeln!(
         std::io::stdout(),
@@ -401,6 +422,7 @@ fn print_cli_version() {
     flush_attached_console_stdout();
 }
 
+#[cfg(not(target_os = "android"))]
 fn print_cli_help() {
     let _ = writeln!(
         std::io::stdout(),
@@ -410,6 +432,7 @@ fn print_cli_help() {
     flush_attached_console_stdout();
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn try_exit_for_cli_version_or_help() {
     if !cli_version_or_help_requested() {
         return;
@@ -433,7 +456,7 @@ pub fn try_exit_for_cli_version_or_help() {
     std::process::exit(0);
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(not(target_os = "android"))]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_cli::init())
@@ -530,4 +553,60 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// Android 移动端入口：只注册跨平台通用的笔记命令与插件。
+/// 桌面专属能力（托盘、全局快捷键、多窗口磁贴、单实例、自动更新）不参与编译。
+/// 设置项写盘使用移动版 config_save，仅保存配置，不触发桌面 shell 状态刷新。
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn config_save_mobile(config: AppConfig) -> Result<AppConfig, AppError> {
+    default_store()?.save_config(config)
+}
+
+#[cfg(target_os = "android")]
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            // Android 作用域存储：数据落在应用私有目录，dirs::data_dir() 返回沙盒路径。
+            // 将笔记图片目录加入 asset 协议作用域，供前端 <img> 加载。
+            if let Ok(store) = default_store() {
+                let data = store.data_dir();
+                let scope = app.asset_protocol_scope();
+                let _ = scope.allow_directory(data.join("images"), true);
+                let _ = scope.allow_directory(data.join("backgrounds"), true);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_name,
+            notes_list,
+            notes_get,
+            notes_create,
+            notes_update,
+            notes_delete,
+            notes_import_markdown,
+            notes_export_markdown,
+            notes_move_category,
+            read_external_file,
+            save_external_file,
+            get_file_modified_time,
+            categories_list,
+            categories_create,
+            categories_rename,
+            categories_delete,
+            images_save,
+            images_save_from_path,
+            images_get_base_dir,
+            images_clean_unused,
+            config_get,
+            config_save_mobile,
+            copy_background_image
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while building tauri application");
 }

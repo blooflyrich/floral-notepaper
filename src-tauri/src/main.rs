@@ -1,6 +1,8 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// Android 使用 tauri::mobile_entry_point 宏生成的入口，不走这个 main。
+#[cfg(not(target_os = "android"))]
 fn main() {
     let mut args = std::env::args_os();
     let _ = args.next();

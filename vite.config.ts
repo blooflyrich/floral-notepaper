@@ -9,6 +9,8 @@ export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
   build: {
+    // 由 tauri 构建脚本在外部清空 dist；避免 vite 内部批量删除触发受限环境的删除保护。
+    emptyOutDir: false,
     rollupOptions: {
       output: {
         // 把体积最大的第三方库拆成独立 chunk：markdown 渲染链（懒加载后

@@ -538,7 +538,24 @@ fn recycle_path(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+// Android 没有系统回收站 API（trash crate 不支持该目标），直接删除文件。
+// 花笺在移动端的删除语义与桌面一致：笔记数据以文件为粒度，同步层用墓碑保证不复活。
+#[cfg(target_os = "android")]
+fn recycle_path(path: &Path) -> Result<(), AppError> {
+    if path.is_dir() {
+        fs::remove_dir_all(path).map_err(|error| {
+            AppError::new("io", format!("删除失败: {error}"))
+                .with_detail("path", path.display().to_string())
+        })
+    } else {
+        fs::remove_file(path).map_err(|error| {
+            AppError::new("io", format!("删除失败: {error}"))
+                .with_detail("path", path.display().to_string())
+        })
+    }
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
 fn recycle_path(path: &Path) -> Result<(), AppError> {
     trash::delete(path).map_err(|error| {
         AppError::new("trash", format!("移入回收站失败: {error}"))
