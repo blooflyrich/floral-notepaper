@@ -1,10 +1,15 @@
 [package]
 name = "floral-notepaper"
-version = "1.2.1"
+version = "1.2.2"
 description = "A lightweight cross-platform desktop note app"
 authors = ["Achilng"]
 edition = "2021"
 default-run = "floral-notepaper"
+
+[features]
+# Android 打包必须启用：让 Tauri 用内嵌的 tauri:// 协议加载 assets，而不是连 devUrl(localhost:1420)。
+# `tauri android build` 会自动加此 feature；裸 cargo build 打包 so 时必须手动 --features custom-protocol。
+custom-protocol = ["tauri/custom-protocol"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
