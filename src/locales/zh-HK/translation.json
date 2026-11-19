@@ -461,6 +461,10 @@
     "setFailed": "設定失敗",
     "codeFailed": "產生配對碼失敗",
     "pairFailed": "配對失敗",
-    "triggerFailed": "觸發同步失敗"
+    "triggerFailed": "觸發同步失敗",
+    "exportReport": "產生診斷報告（回饋問題時傳這段文字）",
+    "reportHint": "長按或點下方按鈕全選複製，發給開發者即可",
+    "selectAll": "全選",
+    "reportFailed": "產生診斷報告失敗"
   }
 }

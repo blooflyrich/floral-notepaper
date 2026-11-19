@@ -480,6 +480,10 @@
     "setFailed": "Failed to update setting",
     "codeFailed": "Failed to generate pair code",
     "pairFailed": "Pairing failed",
-    "triggerFailed": "Failed to trigger sync"
+    "triggerFailed": "Failed to trigger sync",
+    "exportReport": "Generate diagnostics report (send this text when reporting issues)",
+    "reportHint": "Long-press or tap Select All below, copy and send to the developer",
+    "selectAll": "Select all",
+    "reportFailed": "Failed to generate report"
   }
 }

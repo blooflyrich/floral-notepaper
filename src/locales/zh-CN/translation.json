@@ -480,6 +480,10 @@
     "setFailed": "设置失败",
     "codeFailed": "生成配对码失败",
     "pairFailed": "配对失败",
-    "triggerFailed": "触发同步失败"
+    "triggerFailed": "触发同步失败",
+    "exportReport": "生成诊断报告（反馈问题时发这段文本）",
+    "reportHint": "长按或点下方按钮全选复制，发给开发者即可",
+    "selectAll": "全选",
+    "reportFailed": "生成诊断报告失败"
   }
 }

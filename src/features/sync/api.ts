@@ -49,3 +49,13 @@ export function getDeviceId(): Promise<string> {
 export function getRecentLogs(n: number): Promise<DiagEntry[]> {
   return invoke("sync_recent_logs", { n });
 }
+
+/** 前端把关键错误上报到全局应用日志（落盘），便于用户导出排障。 */
+export function logError(message: string, level = "error"): Promise<void> {
+  return invoke("log_error", { message, level });
+}
+
+/** 生成完整诊断报告文本（含系统信息/数据目录/同步日志/应用日志）。 */
+export function getDiagnosticsReport(): Promise<string> {
+  return invoke("diagnostics_report");
+}

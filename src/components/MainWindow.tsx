@@ -78,6 +78,7 @@ import {
   saveOriginal,
 } from "../features/imageEditor/api";
 import "../features/imageEditor/ImageEditor.css";
+import { logError } from "../features/sync/api";
 import type { ExternalFile, Note, NoteMetadata } from "../features/notes/types";
 import {
   countNoteChars,
@@ -763,7 +764,10 @@ export function MainWindow({
           }
         }
       } catch (error) {
-        if (!cancelled) showToast(getErrorMessage(error));
+        const msg = getErrorMessage(error);
+        // 落盘诊断日志，便于用户一键导出排障（如 Android 只读文件系统错误）。
+        void logError(`启动加载失败: ${msg}`);
+        if (!cancelled) showToast(msg);
       } finally {
         if (!cancelled) setIsLoading(false);
       }

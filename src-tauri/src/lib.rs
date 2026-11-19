@@ -1,3 +1,4 @@
+pub mod app_log;
 pub mod data;
 pub mod json_io;
 pub mod locales;
@@ -316,6 +317,63 @@ fn sync_recent_logs(
     runtime.recent_logs(n.unwrap_or(50))
 }
 
+// ---------- 诊断日志（供用户一键导出排障）----------
+
+/// 前端把关键错误上报到全局应用日志（落 stderr + 内存环形缓冲）。
+#[tauri::command]
+fn log_error(message: String, level: Option<String>) {
+    app_log::log(level.as_deref().unwrap_or("error"), &message);
+}
+
+/// 生成诊断报告：系统信息 + 数据目录 + 同步设置/日志 + 应用日志。
+#[tauri::command]
+fn diagnostics_report(app: AppHandle) -> String {
+    let mut extra = String::new();
+
+    // 数据目录与配置目录路径、可写性。
+    match default_store() {
+        Ok(store) => {
+            extra.push_str(&format!("数据目录: {:?}\n", store.data_dir()));
+            extra.push_str(&format!("配置目录: {:?}\n", store.config_dir()));
+            let writable = store.data_dir().join(".write_test");
+            let w = match std::fs::write(&writable, b"ok") {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&writable);
+                    "可写 ✓".to_string()
+                }
+                Err(e) => format!("不可写 ✗ ({e})"),
+            };
+            extra.push_str(&format!("数据目录可写性: {w}\n"));
+            let notes = store
+                .data_dir()
+                .join("notes")
+                .read_dir()
+                .map(|d| d.count())
+                .unwrap_or(0);
+            extra.push_str(&format!("笔记数量(文件): {notes}\n"));
+        }
+        Err(e) => extra.push_str(&format!("数据目录获取失败: {e}\n")),
+    }
+
+    // 同步状态与诊断日志。
+    if let Some(rt) = app.try_state::<sync_app::SyncRuntime>() {
+        let s = rt.get_settings();
+        extra.push_str(&format!("同步开关: {}\n", s.enabled));
+        extra.push_str(&format!("去抖(ms): {}\n", s.debounce_ms));
+        extra.push_str(&format!("已配对: {}\n", rt.is_paired()));
+        extra.push_str(&format!("设备 ID: {}\n", rt.device_id()));
+        extra.push_str("\n===== 同步诊断日志 =====\n");
+        for e in rt.recent_logs(100) {
+            extra.push_str(&format!(
+                "[{}] [{}] [{}] {}\n",
+                e.at, e.level, e.phase, e.message
+            ));
+        }
+    }
+
+    app_log::report(&extra)
+}
+
 #[tauri::command]
 fn config_get() -> Result<AppConfig, AppError> {
     default_store()?.load_config()
@@ -632,6 +690,8 @@ pub fn run() {
             attachments_save_original,
             attachments_restore_original,
             notes_migrate_images,
+            log_error,
+            diagnostics_report,
             sync_get_settings,
             sync_set_enabled,
             sync_set_debounce,
@@ -702,21 +762,39 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            // Android 作用域存储：数据落在应用私有目录，dirs::data_dir() 返回沙盒路径。
+            // Android 上 dirs::document_dir()/current_dir() 返回的可能是只读路径，
+            // 必须在任何 store/sync 初始化之前，把数据目录指向应用私有可写目录，
+            // 否则 create_dir_all/write 会报 "Read-only file system (os error 30)"。
+            if let Ok(data_dir) = app.path().app_data_dir() {
+                let _ = std::fs::create_dir_all(&data_dir);
+                std::env::set_var("FLORAL_NOTEPAPER_DATA_DIR", &data_dir);
+                std::env::set_var("FLORAL_NOTEPAPER_CONFIG_DIR", data_dir.join("config"));
+                app_log::info(format!("Android 数据目录设置为: {data_dir:?}"));
+            } else {
+                app_log::error("Android app_data_dir() 获取失败，数据目录可能只读");
+            }
             // 将笔记图片目录加入 asset 协议作用域，供前端 <img> 加载。
-            if let Ok(store) = default_store() {
-                let data = store.data_dir();
-                let scope = app.asset_protocol_scope();
-                let _ = scope.allow_directory(data.join("images"), true);
-                let _ = scope.allow_directory(data.join("backgrounds"), true);
+            match default_store() {
+                Ok(store) => {
+                    let data = store.data_dir();
+                    app_log::info(format!("运行时数据目录: {data:?}"));
+                    if let Err(e) = std::fs::create_dir_all(data.join("notes")) {
+                        app_log::error(format!("创建 notes 目录失败: {e}"));
+                    }
+                    let scope = app.asset_protocol_scope();
+                    let _ = scope.allow_directory(data.join("images"), true);
+                    let _ = scope.allow_directory(data.join("backgrounds"), true);
+                }
+                Err(e) => app_log::error(format!("获取 NoteStore 失败: {e}")),
             }
             // 移动端策略：打开 App 时初始化并同步一次（不常驻后台）。
             match sync_app::SyncRuntime::new(app.handle().clone()) {
                 Ok(rt) => {
+                    app_log::info("同步运行时初始化成功");
                     rt.start();
                     app.manage(rt);
                 }
-                Err(e) => eprintln!("failed to init sync runtime: {e}"),
+                Err(e) => app_log::error(format!("同步运行时初始化失败: {e}")),
             }
             Ok(())
         })
@@ -746,6 +824,8 @@ pub fn run() {
             attachments_save_original,
             attachments_restore_original,
             notes_migrate_images,
+            log_error,
+            diagnostics_report,
             sync_get_settings,
             sync_set_enabled,
             sync_set_debounce,

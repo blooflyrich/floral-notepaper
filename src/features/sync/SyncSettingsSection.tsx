@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import {
   generatePairCode,
   getDeviceId,
+  getDiagnosticsReport,
   getRecentLogs,
   getSyncSettings,
   isPaired,
@@ -54,6 +55,8 @@ export function SyncSettingsSection() {
   const [peerId, setPeerId] = useState("");
   const [logs, setLogs] = useState<DiagEntry[]>([]);
   const [showLogs, setShowLogs] = useState(false);
+  const [report, setReport] = useState("");
+  const [showReport, setShowReport] = useState(false);
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -150,6 +153,24 @@ export function SyncSettingsSection() {
     const next = !showLogs;
     setShowLogs(next);
     if (next) void loadLogs();
+  };
+
+  const doExportReport = async () => {
+    setBusy("report");
+    try {
+      const text = await getDiagnosticsReport();
+      setReport(text);
+      setShowReport(true);
+    } catch (e) {
+      setNotice(`${tr("sync.reportFailed", "生成诊断报告失败")}: ${String(e)}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const selectAllReport = () => {
+    const el = document.getElementById("diagnostics-report-text");
+    if (el instanceof HTMLTextAreaElement) el.select();
   };
 
   return (
@@ -291,6 +312,40 @@ export function SyncSettingsSection() {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      <div className="pt-1 border-t border-paper-deep/20">
+        <button
+          type="button"
+          disabled={busy !== ""}
+          onClick={() => void doExportReport()}
+          className="text-[10px] text-ink-faint hover:text-bamboo cursor-pointer disabled:opacity-50"
+        >
+          {tr("sync.exportReport", "生成诊断报告（反馈问题时发这段文本）")}
+        </button>
+      </div>
+
+      {showReport && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] text-ink-ghost">
+              {tr("sync.reportHint", "长按或点下方按钮全选复制，发给开发者即可")}
+            </span>
+            <button
+              type="button"
+              onClick={selectAllReport}
+              className="text-[10px] text-bamboo hover:underline cursor-pointer"
+            >
+              {tr("sync.selectAll", "全选")}
+            </button>
+          </div>
+          <textarea
+            id="diagnostics-report-text"
+            readOnly
+            value={report}
+            className="w-full h-44 rounded-lg border border-paper-deep/35 bg-paper-warm/50 px-2 py-1.5 text-[9px] font-mono leading-relaxed text-ink-soft outline-none resize-y select-all"
+          />
         </div>
       )}
 
