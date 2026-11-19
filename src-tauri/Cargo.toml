@@ -31,6 +31,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["time"] }
 sha2 = "0.10"
 dirs = "6"
+# 数据层依赖：块级 diff（三方合并）与 base64 解码（旧数据迁移），均为纯计算、跨平台、Android 可用
+similar = "2"
+base64 = "0.22"
 
 # 桌面专属依赖：托盘、全局快捷键、单实例、回收站、凭据库、自动更新在 Android 上均不可用或不适用。
 [target.'cfg(not(target_os = "android"))'.dependencies]

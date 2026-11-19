@@ -1,3 +1,4 @@
+pub mod data;
 pub mod json_io;
 pub mod locales;
 pub mod services;
@@ -206,6 +207,34 @@ fn images_get_base_dir() -> Result<String, AppError> {
 #[tauri::command]
 fn images_clean_unused(note_id: String, content: String) -> Result<Vec<String>, AppError> {
     default_store()?.clean_unused_images(&note_id, &content)
+}
+
+// ===== 数据层附件命令（attachments/ 独立文件 + 原图保留 + base64 迁移）=====
+// 双端通用：桌面与 Android 的 invoke_handler 均注册。
+
+#[tauri::command]
+fn attachments_save(data: Vec<u8>, extension: String) -> Result<String, AppError> {
+    default_store()?.save_attachment(&data, &extension)
+}
+
+#[tauri::command]
+fn attachments_get(reference: String) -> Result<Vec<u8>, AppError> {
+    default_store()?.get_attachment(&reference)
+}
+
+#[tauri::command]
+fn attachments_save_original(name: String, data: Vec<u8>) -> Result<String, AppError> {
+    default_store()?.save_original_image(&name, &data)
+}
+
+#[tauri::command]
+fn attachments_restore_original(name: String) -> Result<Vec<u8>, AppError> {
+    default_store()?.restore_original_image(&name)
+}
+
+#[tauri::command]
+fn notes_migrate_images(id: String) -> Result<Note, AppError> {
+    default_store()?.migrate_note_images(&id)
 }
 
 #[tauri::command]
@@ -511,6 +540,11 @@ pub fn run() {
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,
+            attachments_save,
+            attachments_get,
+            attachments_save_original,
+            attachments_restore_original,
+            notes_migrate_images,
             config_get,
             copy_background_image,
             config_save,
@@ -603,6 +637,11 @@ pub fn run() {
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,
+            attachments_save,
+            attachments_get,
+            attachments_save_original,
+            attachments_restore_original,
+            notes_migrate_images,
             config_get,
             config_save_mobile,
             copy_background_image

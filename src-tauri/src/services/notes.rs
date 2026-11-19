@@ -1,3 +1,4 @@
+use crate::data::attachments::AttachmentStore;
 use crate::json_io::write_json_atomic;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -895,6 +896,75 @@ impl NoteStore {
         self.save_metadata(&metadata_file)?;
         let _ = self.delete_note_images(id);
         Ok(())
+    }
+
+    // ===== 数据层附件能力（attachments/ 独立文件 + content hash 判重）=====
+    // 旧的 images/{note_id}/ 逻辑完整保留以兼容历史数据与前端现有调用，
+    // 新能力供后续图片编辑器与局域网增量同步使用。
+
+    /// 取数据层附件存储（路径与本 NoteStore 的数据目录一致）。
+    pub fn attachment_store(&self) -> AttachmentStore {
+        AttachmentStore::new(self.data_dir.clone())
+    }
+
+    /// 保存独立附件到 attachments/，返回正文引用 `/attachments/<sha256>.<ext>`。
+    /// 相同字节只落一份文件，同步时可按 content_hash 增量判重。
+    pub fn save_attachment(&self, data: &[u8], extension: &str) -> Result<String, AppError> {
+        self.ensure_storage()?;
+        const ALLOWED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+        let ext = extension.to_ascii_lowercase();
+        if !ALLOWED_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(AppError::new(
+                "unsupportedImageFormat",
+                format!("不支持的图片格式: {ext}"),
+            ));
+        }
+        self.attachment_store()
+            .put(data, &ext)
+            .map_err(|error| AppError::new("attachmentSaveFailed", error.message))
+    }
+
+    /// 读取附件字节（拒绝路径穿越）。
+    pub fn get_attachment(&self, reference: &str) -> Result<Vec<u8>, AppError> {
+        self.attachment_store()
+            .get(reference)
+            .map_err(|error| AppError::new("attachmentReadFailed", error.message))
+    }
+
+    /// 编辑前保存原图到 attachments/originals/，返回文件路径。
+    pub fn save_original_image(&self, name: &str, data: &[u8]) -> Result<String, AppError> {
+        self.attachment_store()
+            .save_original(name, data)
+            .map(|path| path.to_string_lossy().to_string())
+            .map_err(|error| AppError::new("originalSaveFailed", error.message))
+    }
+
+    /// 恢复原图字节（"恢复原图"入口）。
+    pub fn restore_original_image(&self, name: &str) -> Result<Vec<u8>, AppError> {
+        self.attachment_store()
+            .restore_original(name)
+            .map_err(|error| AppError::new("originalReadFailed", error.message))
+    }
+
+    /// 把笔记正文里已有的 base64 图片迁移为独立附件引用（兼容旧数据）。
+    /// 读取时旧 base64 仍可正常显示；用户编辑该图时调用本方法完成迁移。
+    pub fn migrate_note_images(&self, id: &str) -> Result<Note, AppError> {
+        let note = self.read_note(id)?;
+        let migrated = self
+            .attachment_store()
+            .migrate_base64_refs(&note.content)
+            .map_err(|error| AppError::new("imageMigrationFailed", error.message))?;
+        if migrated == note.content {
+            return Ok(note);
+        }
+        self.update_note(
+            id,
+            SaveNoteRequest {
+                title: note.title,
+                content: migrated,
+                category: note.category,
+            },
+        )
     }
 
     pub fn images_dir(&self, note_id: &str) -> PathBuf {
@@ -2464,6 +2534,80 @@ mod tests {
         assert_eq!(
             fs::read_to_string(export_path).expect("read exported markdown"),
             content
+        );
+    }
+
+    // ===== M2: 附件独立存储与 base64 迁移 =====
+
+    #[test]
+    fn saves_and_reads_standalone_attachments_with_dedup() {
+        let store = test_store("attachments-standalone");
+        let bytes = b"\x89PNG\r\n fake image";
+
+        let ref_a = store
+            .save_attachment(bytes, "png")
+            .expect("save attachment");
+        let ref_b = store
+            .save_attachment(bytes, "PNG")
+            .expect("save attachment again");
+        assert_eq!(ref_a, ref_b, "相同内容应去重为同一引用");
+        assert!(ref_a.starts_with("/attachments/"));
+        assert_eq!(store.get_attachment(&ref_a).expect("get attachment"), bytes);
+
+        let other = store.save_attachment(b"other", "webp").expect("save other");
+        assert_ne!(ref_a, other);
+        assert!(store.get_attachment("/attachments/../../secret").is_err());
+    }
+
+    #[test]
+    fn migrates_legacy_base64_image_in_note_to_attachment() {
+        let store = test_store("attachments-migrate");
+        let note = store
+            .create_note(SaveNoteRequest {
+                title: "含旧图".into(),
+                content: "![图](data:image/png;base64,aGVsbG8=)".into(),
+                category: String::new(),
+            })
+            .expect("create note");
+
+        let migrated = store
+            .migrate_note_images(&note.id)
+            .expect("migrate note images");
+        assert!(migrated.content.contains("/attachments/"));
+        assert!(!migrated.content.contains("data:image"));
+
+        // 迁移后的引用能读回原字节，且落盘正文已更新
+        let reference = migrated
+            .content
+            .split("/attachments/")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        assert_eq!(
+            store
+                .get_attachment(&format!("/attachments/{reference}"))
+                .expect("get migrated attachment"),
+            b"hello"
+        );
+        assert_eq!(
+            store.read_note(&note.id).expect("read note").content,
+            migrated.content
+        );
+    }
+
+    #[test]
+    fn preserves_original_image_for_restore() {
+        let store = test_store("attachments-original");
+        store
+            .save_original_image("photo.png", b"original-bytes")
+            .expect("save original");
+        assert_eq!(
+            store
+                .restore_original_image("photo.png")
+                .expect("restore original"),
+            b"original-bytes"
         );
     }
 }
