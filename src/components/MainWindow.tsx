@@ -79,6 +79,10 @@ import {
 } from "../features/imageEditor/api";
 import "../features/imageEditor/ImageEditor.css";
 import { logError } from "../features/sync/api";
+import {
+  getRuntimeCapabilities,
+  useRuntimeCapabilities,
+} from "../features/platform/capabilities";
 import type { ExternalFile, Note, NoteMetadata } from "../features/notes/types";
 import {
   countNoteChars,
@@ -358,6 +362,7 @@ export function MainWindow({
   initialConfig = undefined,
 }: MainWindowProps = {}) {
   const { t } = useTranslation();
+  const capabilities = useRuntimeCapabilities();
   const [notes, setNotes] = useState<NoteMetadata[]>([]);
   const [externalFiles, setExternalFiles] = useState<ExternalFile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -757,11 +762,18 @@ export function MainWindow({
           clearCurrentNote();
         }
 
-        if (!cancelled) {
-          const startupFile = await takeStartupFile();
-          if (!cancelled && startupFile) {
-            await loadExternalFile(startupFile);
+        // 桌面专属的「通过文件启动」检查是可选步骤，必须与核心加载隔离：
+        // 它的失败不能顶掉笔记/配置/分类的首屏加载，也不能伪装成整体启动失败。
+        try {
+          const caps = await getRuntimeCapabilities();
+          if (!cancelled && caps.desktopFeatures) {
+            const startupFile = await takeStartupFile();
+            if (!cancelled && startupFile) {
+              await loadExternalFile(startupFile);
+            }
           }
+        } catch (error) {
+          if (!cancelled) showToast(getErrorMessage(error));
         }
       } catch (error) {
         const msg = getErrorMessage(error);
@@ -781,15 +793,8 @@ export function MainWindow({
 
   useEffect(() => {
     let active = true;
-
-    void getUpdateStatus()
-      .then((status) => {
-        if (!active) return;
-        syncUpdateStatus(status);
-      })
-      .catch((error) => {
-        console.error("failed to load update status", error);
-      });
+    let disposed = false;
+    let disposeEvents: (() => void) | null = null;
 
     const bindEvents = async () => {
       const unlistenFns: UnlistenFn[] = [];
@@ -865,15 +870,30 @@ export function MainWindow({
       }
     };
 
-    const promise = bindEvents();
+    // 应用内更新只存在于桌面端；移动端直接跳过命令调用与事件订阅，
+    // 避免每轮启动都产生 Command not found 的噪声。
+    void (async () => {
+      const caps = await getRuntimeCapabilities();
+      if (disposed || !active || !caps.inAppUpdates) return;
+
+      void getUpdateStatus()
+        .then((status) => {
+          if (!active) return;
+          syncUpdateStatus(status);
+        })
+        .catch((error) => {
+          console.error("failed to load update status", error);
+        });
+
+      const dispose = await bindEvents();
+      if (disposed) dispose();
+      else disposeEvents = dispose;
+    })();
 
     return () => {
+      disposed = true;
       active = false;
-      void promise
-        .then((dispose) => dispose())
-        .catch((error) => {
-          console.error("failed to dispose update event listeners", error);
-        });
+      disposeEvents?.();
     };
   }, [syncUpdateStatus]);
 
@@ -1779,14 +1799,20 @@ export function MainWindow({
   const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
-    void isCurrentWindowMaximized().then(setIsMaximized);
+    // Android WebView 不是可拖动/可最大化的桌面窗口，跳过窗口 API。
+    if (capabilities.mobile) return;
+    void isCurrentWindowMaximized()
+      .then(setIsMaximized)
+      .catch(() => undefined);
     const unlisten = getCurrentWindow().onResized(() => {
-      void isCurrentWindowMaximized().then(setIsMaximized);
+      void isCurrentWindowMaximized()
+        .then(setIsMaximized)
+        .catch(() => undefined);
     });
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, []);
+  }, [capabilities.mobile]);
 
   useEffect(() => {
     if (!isResizingSidebar) return;
@@ -2044,6 +2070,7 @@ export function MainWindow({
   };
 
   const handleTitleBarMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    if (capabilities.mobile) return;
     if ((event.target as HTMLElement).closest("button")) return;
     if (event.button !== 0) return;
     if (event.detail === 2) {
@@ -2187,7 +2214,7 @@ export function MainWindow({
               ) : null}
             </button>
 
-            {!isMacOS && (
+            {!isMacOS && !capabilities.mobile && (
               <>
                 <div className="w-px h-4 bg-paper-deep/30 mx-0.5" />
 

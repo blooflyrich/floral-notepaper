@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { checkGlobalShortcut, chooseBackgroundImage } from "../features/settings/api";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { SyncSettingsSection } from "../features/sync/SyncSettingsSection";
+import { useRuntimeCapabilities } from "../features/platform/capabilities";
 import type {
   AppConfig,
   BackgroundFit,
@@ -34,6 +35,7 @@ interface SettingsPanelProps {
 
 export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: SettingsPanelProps) {
   const { t } = useTranslation();
+  const capabilities = useRuntimeCapabilities();
   const setConfigValue = <Key extends keyof AppConfig>(key: Key, value: AppConfig[Key]) => {
     onChange({ ...config, [key]: value });
   };
@@ -142,13 +144,15 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
               readOnly
               className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper-warm/70 border border-paper-deep/40 text-[11px] font-mono text-ink-faint truncate"
             />
-            <button
-              type="button"
-              onClick={onMigrateDataDir}
-              className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
-            >
-              {t("settings.selectFolder", { defaultValue: "选择文件夹" })}
-            </button>
+            {capabilities.desktopFeatures && (
+              <button
+                type="button"
+                onClick={onMigrateDataDir}
+                className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
+              >
+                {t("settings.selectFolder", { defaultValue: "选择文件夹" })}
+              </button>
+            )}
           </div>
         </section>
 
@@ -221,37 +225,39 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           />
         </section>
 
-        {/* 快捷键功能设置区域，与上方常规设置分开 */}
-        <section className="space-y-2">
-          <ToggleRow
-            label={t("settings.tileCtrlClose", { defaultValue: "Ctrl+右键快速关闭磁贴" })}
-            checked={config.tileCtrlClose}
-            onChange={(checked) => setConfigValue("tileCtrlClose", checked)}
-          />
-          <ToggleRow
-            label={t("settings.openAtCursor", { defaultValue: "快捷键打开时跟随鼠标位置" })}
-            checked={config.openAtCursor ?? true}
-            onChange={(checked) => setConfigValue("openAtCursor", checked)}
-          />
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-body text-ink-faint/70 px-0.5">
-              {t("settings.quickNoteShortcut", { defaultValue: "快捷记录快捷键" })}
-            </label>
-            <ShortcutRecorder
-              value={config.globalShortcut}
-              onChange={(v) => setConfigValue("globalShortcut", v)}
+        {/* 桌面专属：磁贴快捷键、全局快捷键，Android 上后端无对应能力 */}
+        {capabilities.desktopFeatures && (
+          <section className="space-y-2">
+            <ToggleRow
+              label={t("settings.tileCtrlClose", { defaultValue: "Ctrl+右键快速关闭磁贴" })}
+              checked={config.tileCtrlClose}
+              onChange={(checked) => setConfigValue("tileCtrlClose", checked)}
             />
-          </div>
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-body text-ink-faint/70 px-0.5">
-              {t("settings.visibilityShortcut", { defaultValue: "显示/隐藏窗口快捷键" })}
-            </label>
-            <ShortcutRecorder
-              value={config.toggleVisibilityShortcut}
-              onChange={(v) => setConfigValue("toggleVisibilityShortcut", v)}
+            <ToggleRow
+              label={t("settings.openAtCursor", { defaultValue: "快捷键打开时跟随鼠标位置" })}
+              checked={config.openAtCursor ?? true}
+              onChange={(checked) => setConfigValue("openAtCursor", checked)}
             />
-          </div>
-        </section>
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-body text-ink-faint/70 px-0.5">
+                {t("settings.quickNoteShortcut", { defaultValue: "快捷记录快捷键" })}
+              </label>
+              <ShortcutRecorder
+                value={config.globalShortcut}
+                onChange={(v) => setConfigValue("globalShortcut", v)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-body text-ink-faint/70 px-0.5">
+                {t("settings.visibilityShortcut", { defaultValue: "显示/隐藏窗口快捷键" })}
+              </label>
+              <ShortcutRecorder
+                value={config.toggleVisibilityShortcut}
+                onChange={(v) => setConfigValue("toggleVisibilityShortcut", v)}
+              />
+            </div>
+          </section>
+        )}
 
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">
@@ -458,7 +464,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           />
         </section>
 
-        <UpdateSettingsSection mode="settingsOnly" />
+        {capabilities.inAppUpdates && <UpdateSettingsSection mode="settingsOnly" />}
 
         <SyncSettingsSection />
 

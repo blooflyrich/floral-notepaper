@@ -28,6 +28,38 @@ fn app_name() -> Result<String, AppError> {
     Ok(locales::app_name(locale).to_string())
 }
 
+/// 前端判断「哪些能力在当前平台可用」的单一事实来源。
+///
+/// 桌面专属能力（多窗口、全局快捷键、托盘、应用内更新）在 Android 上不编译，
+/// 前端必须据此跳过相关调用；否则会出现 `Command xxx not found`。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeCapabilities {
+    platform: &'static str,
+    mobile: bool,
+    desktop_features: bool,
+    in_app_updates: bool,
+}
+
+#[tauri::command]
+fn runtime_capabilities() -> RuntimeCapabilities {
+    if cfg!(target_os = "android") {
+        RuntimeCapabilities {
+            platform: "android",
+            mobile: true,
+            desktop_features: false,
+            in_app_updates: false,
+        }
+    } else {
+        RuntimeCapabilities {
+            platform: "desktop",
+            mobile: false,
+            desktop_features: true,
+            in_app_updates: true,
+        }
+    }
+}
+
 #[tauri::command]
 fn notes_list() -> Result<Vec<NoteMetadata>, AppError> {
     default_store()?.list_notes()
@@ -666,6 +698,7 @@ pub fn run() {
         .on_window_event(desktop::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             app_name,
+            runtime_capabilities,
             notes_list,
             notes_get,
             notes_create,
@@ -745,14 +778,77 @@ pub fn run() {
         });
 }
 
-/// Android 移动端入口：只注册跨平台通用的笔记命令与插件。
-/// 桌面专属能力（托盘、全局快捷键、多窗口磁贴、单实例、自动更新）不参与编译。
-/// 设置项写盘使用移动版 config_save，仅保存配置，不触发桌面 shell 状态刷新。
+// ---------------------------------------------------------------------------
+// Android 命令兼容层
+//
+// 前端是同一份代码，所有 invoke("xxx") 在两端都必须能找到对应命令。
+// 桌面专属能力在移动端统一返回 `unsupportedOnMobile`，而不是让 Tauri 抛
+// `Command xxx not found`（后者无法区分「漏注册」与「功能本就不支持」）。
+// 契约由 scripts/check-command-parity.mjs 在每次 npm run build 时强制校验。
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "android")]
+fn mobile_unsupported(feature: &str) -> AppError {
+    AppError {
+        code: "unsupportedOnMobile".into(),
+        message: format!("{feature} is only available on desktop"),
+        details: Default::default(),
+    }
+}
+
+/// Android 保存设置：只落盘，不刷新桌面 shell（托盘/快捷键/多窗口）状态。
+/// 命令名与桌面端 `config_save` 保持一致，前端无需为此分叉。
 #[cfg(target_os = "android")]
 #[tauri::command]
-fn config_save_mobile(config: AppConfig) -> Result<AppConfig, AppError> {
+fn config_save(config: AppConfig) -> Result<AppConfig, AppError> {
     default_store()?.save_config(config)
 }
+
+/// Android 没有「通过文件启动应用」的入口，返回 null 表示无待打开的外部文件。
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn take_startup_file() -> Option<String> {
+    None
+}
+
+/// 桌面专属命令在移动端的兜底实现：命令存在，但明确告知前端该能力不可用。
+/// 这些命令均不接受参数，Tauri 会忽略前端传入的多余字段。
+#[cfg(target_os = "android")]
+macro_rules! mobile_unsupported_commands {
+    ($($name:ident),+ $(,)?) => {
+        $(
+            #[tauri::command]
+            fn $name() -> Result<(), AppError> {
+                Err(mobile_unsupported(stringify!($name)))
+            }
+        )+
+    };
+}
+
+#[cfg(target_os = "android")]
+mobile_unsupported_commands!(
+    config_migrate_data_dir,
+    global_shortcut_check,
+    start_shortcut_recording,
+    stop_shortcut_recording,
+    open_notepad_window,
+    recycle_notepad_window,
+    start_window_drag_with_offset,
+    open_tile_window,
+    toggle_tile_window,
+    open_note_in_editor,
+    update_status,
+    update_settings_get,
+    update_settings_save,
+    update_mirror_chyan_cdk_set,
+    update_mirror_chyan_cdk_clear,
+    update_mirror_chyan_cdk_get,
+    update_check,
+    update_download,
+    update_install,
+    update_install_prepare_report,
+    update_cancel,
+);
 
 #[cfg(target_os = "android")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -800,6 +896,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_name,
+            runtime_capabilities,
             notes_list,
             notes_get,
             notes_create,
@@ -836,8 +933,30 @@ pub fn run() {
             sync_device_id,
             sync_recent_logs,
             config_get,
-            config_save_mobile,
-            copy_background_image
+            config_save,
+            copy_background_image,
+            take_startup_file,
+            config_migrate_data_dir,
+            global_shortcut_check,
+            start_shortcut_recording,
+            stop_shortcut_recording,
+            open_notepad_window,
+            recycle_notepad_window,
+            start_window_drag_with_offset,
+            open_tile_window,
+            toggle_tile_window,
+            open_note_in_editor,
+            update_status,
+            update_settings_get,
+            update_settings_save,
+            update_mirror_chyan_cdk_set,
+            update_mirror_chyan_cdk_clear,
+            update_mirror_chyan_cdk_get,
+            update_check,
+            update_download,
+            update_install,
+            update_install_prepare_report,
+            update_cancel
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

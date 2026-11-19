@@ -1,11 +1,12 @@
 {
   "name": "floral-notepaper",
-  "version": "1.2.0",
+  "version": "1.2.3",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "node scripts/fetch-contributors.mjs && vite",
-    "build": "node scripts/fetch-contributors.mjs && tsc && vite build",
+    "build": "node scripts/fetch-contributors.mjs && node scripts/check-command-parity.mjs && tsc && vite build",
+    "check:commands": "node scripts/check-command-parity.mjs",
     "test": "vitest run",
     "lint": "oxlint",
     "fmt": "oxfmt",
