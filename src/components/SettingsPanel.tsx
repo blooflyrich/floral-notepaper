@@ -63,17 +63,18 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
     ],
     [t],
   );
-  const viewModes = useMemo<Array<{ value: ViewMode; label: string }>>(
-    () => [
+  const viewModes = useMemo<Array<{ value: ViewMode; label: string }>>(() => {
+    const all: Array<{ value: ViewMode; label: string }> = [
       { value: "edit", label: t("settings.defaultView.edit", { defaultValue: "编辑" }) },
       { value: "split", label: t("settings.defaultView.split", { defaultValue: "分栏" }) },
       {
         value: "preview",
         label: t("settings.defaultView.preview", { defaultValue: "预览" }),
       },
-    ],
-    [t],
-  );
+    ];
+    // 手机上「分栏」会降级为预览，直接隐藏这个无意义选项。
+    return capabilities.mobile ? all.filter((option) => option.value !== "split") : all;
+  }, [t, capabilities.mobile]);
   const backgroundFits = useMemo<Array<{ value: BackgroundFit; label: string }>>(
     () => [
       { value: "cover", label: t("settings.background.fit.cover", { defaultValue: "填充" }) },
@@ -459,7 +460,11 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           </label>
           <SlidingButtonGroup
             options={viewModes}
-            value={config.defaultViewMode}
+            value={
+              capabilities.mobile && config.defaultViewMode === "split"
+                ? "preview"
+                : config.defaultViewMode
+            }
             onChange={(v) => setConfigValue("defaultViewMode", v)}
           />
         </section>

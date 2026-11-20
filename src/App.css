@@ -755,3 +755,104 @@ input::placeholder {
 :root[data-theme="dark"] .markdown-alert-caution .markdown-alert-title {
   color: #e87462;
 }
+
+/* ==========================================================================
+   移动端（Android）布局
+   --------------------------------------------------------------------------
+   桌面端是「侧栏 + 编辑/预览 + 右侧设置面板」的三栏结构；手机屏幕只有约
+   400 CSS px，三栏并存会把每栏压到 100px 左右，中文逐字换行成竖排。
+   这里改成原生笔记 App 的单页导航：列表页 ↔ 笔记页，设置全屏覆盖。
+   仅在 .floral-mobile（后端 runtime_capabilities 判定 Android）下生效，
+   桌面端窄窗口不受影响。
+   ========================================================================== */
+
+.floral-mobile {
+  /* Android WebView 常把内容画到透明状态栏下面；用安全区 + 固定兜底把内容下移。 */
+  --floral-safe-top: max(env(safe-area-inset-top, 0px), 24px);
+  --floral-safe-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
+  box-sizing: border-box;
+  padding-top: var(--floral-safe-top);
+  padding-bottom: var(--floral-safe-bottom);
+  background: var(--color-paper);
+}
+
+.floral-mobile .floral-titlebar {
+  padding-left: 14px;
+  padding-right: 6px;
+}
+
+/* 手机屏幕窄，所有按钮文字一律不换行，避免「保/存」「分/栏」这类竖排。 */
+.floral-mobile button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.floral-mobile .floral-note-meta span {
+  white-space: nowrap;
+}
+.floral-mobile .floral-desktop-only {
+  display: none !important;
+}
+
+.floral-mobile .floral-main-row {
+  position: relative;
+}
+.floral-mobile .floral-sidebar {
+  transition: none !important;
+}
+.floral-mobile .floral-sidebar-resizer {
+  display: none !important;
+}
+.floral-mobile .floral-editor-toolbar > * {
+  flex-shrink: 0;
+}
+
+/* 列表页：笔记列表占满整屏，编辑区完全隐藏。 */
+.floral-mobile[data-mobile-pane="list"] .floral-sidebar {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  z-index: 12;
+  border-right: 0 !important;
+}
+.floral-mobile[data-mobile-pane="list"] .floral-sidebar-inner {
+  width: 100% !important;
+}
+.floral-mobile[data-mobile-pane="list"] .floral-editor-pane {
+  display: none !important;
+}
+
+/* 笔记页：列表完全隐藏，编辑器/预览占满整屏。 */
+.floral-mobile[data-mobile-pane="editor"] .floral-sidebar {
+  display: none !important;
+}
+.floral-mobile[data-mobile-pane="editor"] .floral-editor-pane {
+  width: 100% !important;
+}
+
+/* 设置 / 关于面板：打开时全屏覆盖，而不是 360px 的侧边抽屉。
+   只在 -open 状态下改宽度，收起时仍由 w-0 + overflow-hidden 隐藏，避免挡住主界面。 */
+.floral-mobile .floral-side-panel.floral-side-panel-open {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  border-left: 0 !important;
+  z-index: 40;
+}
+.floral-mobile .floral-side-panel > div {
+  width: 100% !important;
+}
+.floral-mobile .floral-side-panel aside {
+  width: 100% !important;
+  border-left: 0 !important;
+}
+
+/* 底部状态栏在手机上信息价值低，且会挤压正文高度。 */
+.floral-mobile .floral-status-bar {
+  display: none !important;
+}
+
+/* 预览区在手机上留足左右边距，图片不会被裁切。 */
+.floral-mobile .markdown-selectable img {
+  max-width: 100%;
+  height: auto;
+}

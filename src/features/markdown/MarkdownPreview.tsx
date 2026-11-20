@@ -92,6 +92,10 @@ const sanitizeSchema = {
       "className",
       "data-alert-type",
       "dataAlertType",
+      // 旧版笔记把图片写成 <img src="images/_shared/..." data-floral-image="...">，
+      // 这两个属性要保留，否则 sanitize 会把标签剥成纯文本。
+      "data-floral-image",
+      "dataFloralImage",
     ],
     font: ["color", "size", "face"],
     abbr: ["title"],
@@ -100,7 +104,8 @@ const sanitizeSchema = {
   protocols: {
     ...defaultSchema.protocols,
     // protocols 按「属性名」索引，而不是标签名。
-    src: [...(defaultSchema.protocols?.src ?? []), "data"],
+    // asset: 是 Tauri convertFileSrc 生成的本地图片协议，缺了会被 sanitize 清空 src。
+    src: [...(defaultSchema.protocols?.src ?? []), "data", "asset"],
   },
 };
 /**
@@ -337,7 +342,7 @@ export function MarkdownPreview({
   const components = useMemo<Components>(
     () => ({
       ...staticComponents,
-      img: ({ src, alt, ...props }) => {
+      img: ({ src, alt, node: _node, ...props }) => {
         const resolvedSrc = resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc);
         return (
           <img

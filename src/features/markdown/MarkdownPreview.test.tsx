@@ -5,6 +5,9 @@ import { MarkdownPreview } from "./MarkdownPreview";
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
 }));
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: (path: string) => `asset://${path}`,
+}));
 
 describe("MarkdownPreview", () => {
   test("marks rendered Markdown content as selectable", () => {
@@ -14,6 +17,41 @@ describe("MarkdownPreview", () => {
     expect(markup).toContain("<h1");
     expect(markup).toContain("花笺");
     expect(markup).toContain("正文");
+  });
+
+  test("renders legacy HTML image tags as real images instead of literal code", () => {
+    const content =
+      '<img src="images/_shared/a.png" data-floral-image="images/_shared/a.png" style="width:240px">';
+    const markup = renderToStaticMarkup(
+      <MarkdownPreview content={content} renderHtml imageBaseDir="/notes" />,
+    );
+
+    expect(markup).not.toContain("&lt;img");
+    expect(markup).toContain("<img");
+    expect(markup).toContain("asset:///notes/images/_shared/a.png");
+  });
+
+  test("renders local images surrounded by legacy HTML when they are isolated paragraphs", () => {
+    // 旧笔记把图片夹在 <div> 里。迁移时必须把 ![]() 拆成独立段落，
+    // 否则 CommonMark 把整行当 HTML 块，图片引用会退化成纯文本。
+    const content = "<div>有效区间</div>\n\n![](images/_shared/a.png)\n\n<div>尾</div>";
+    const markup = renderToStaticMarkup(
+      <MarkdownPreview content={content} renderHtml imageBaseDir="/notes" />,
+    );
+
+    expect(markup).toContain("<div>有效区间</div>");
+    expect(markup).toContain("<img");
+    expect(markup).toContain("asset:///notes/images/_shared/a.png");
+    expect(markup).not.toContain("![](images/_shared/a.png)");
+  });
+
+  test("keeps inline data URIs on image src", () => {
+    const data = "data:image/png;base64,AAAA";
+    const markup = renderToStaticMarkup(
+      <MarkdownPreview content={`![](${data})`} renderHtml imageBaseDir="/notes" />,
+    );
+
+    expect(markup).toContain(data);
   });
 
   test("keeps code block controls outside the horizontally scrollable pre", () => {

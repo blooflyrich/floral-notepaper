@@ -371,6 +371,9 @@ export function MainWindow({
     normalizeViewMode(initialConfig?.defaultViewMode ?? "split"),
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  /** 手机端使用「列表页 ↔ 笔记页」单页导航，避免桌面两栏被挤到 100px 宽。 */
+  const [mobilePane, setMobilePane] = useState<"list" | "editor">("list");
+  const isMobile = capabilities.mobile;
   const [content, setContent] = useState("");
   /** 图片编辑会话：src 为正文中的原始引用，dataUrl 为加载后的底图。 */
   const [imageEditSession, setImageEditSession] = useState<{
@@ -584,6 +587,19 @@ export function MainWindow({
       },
     ],
     [t],
+  );
+  /**
+   * 手机没有「分栏」：默认视图为分栏时降级为预览（打开笔记就能直接看到图片），
+   * 用户仍可通过工具栏切到编辑。桌面端保持原样。
+   */
+  const renderMode: ViewMode = isMobile
+    ? viewMode === "edit"
+      ? "edit"
+      : "preview"
+    : viewMode;
+  const mobileViewModeOptions = useMemo(
+    () => viewModeOptions.filter((option) => option.value !== "split"),
+    [viewModeOptions],
   );
   const syncUpdateStatus = useCallback((nextStatus: UpdateState) => {
     const shouldHydrate = !updateStatusHydratedRef.current;
@@ -1303,6 +1319,7 @@ export function MainWindow({
   ]);
 
   const handleNewNote = async () => {
+    if (isMobile) setMobilePane("editor");
     await saveCurrentNote();
     try {
       const note = await createNote({ title: "", content: "", category: activeCategory });
@@ -1439,6 +1456,7 @@ export function MainWindow({
   };
 
   const handleSelectNote = async (id: string) => {
+    if (isMobile) setMobilePane("editor");
     if (id === selectedId) return;
     setDeleteConfirm(false);
     // 排队保存：等待可能在途的自动保存，并把尚未落盘的修改一并存掉
@@ -1455,6 +1473,7 @@ export function MainWindow({
   };
 
   const handleSelectExternalFile = async (id: string) => {
+    if (isMobile) setMobilePane("editor");
     if (id === selectedId) return;
     setDeleteConfirm(false);
     await saveCurrentNote();
@@ -2098,16 +2117,41 @@ export function MainWindow({
     : t("main.window.about", { defaultValue: "关于" });
 
   return (
-    <div className="w-full h-screen flex flex-col">
+    <div
+      className={`w-full h-screen flex flex-col ${isMobile ? "floral-mobile" : ""}`}
+      data-mobile-pane={isMobile ? mobilePane : undefined}
+    >
       <div className="relative noise-bg bg-cloud overflow-hidden flex flex-col flex-1">
         <BackgroundLayer config={settingsConfig} />
         <div
-          className={`relative z-10 flex items-center justify-between h-11 bg-paper/55 backdrop-blur-[1px] border-b border-paper-deep/30 shrink-0 select-none cursor-default ${
+          className={`floral-titlebar relative z-10 flex items-center justify-between h-11 bg-paper/55 backdrop-blur-[1px] border-b border-paper-deep/30 shrink-0 select-none cursor-default ${
             isMacOS ? "pl-20 pr-5" : "pl-5 pr-0"
           }`}
           onMouseDown={handleTitleBarMouseDown}
         >
           <div className="flex items-center gap-3 min-w-0">
+            {isMobile && mobilePane === "editor" ? (
+              <button
+                type="button"
+                onClick={() => setMobilePane("list")}
+                className="floral-mobile-back w-8 h-8 -ml-1 flex items-center justify-center rounded-lg text-ink-soft hover:bg-paper-warm cursor-pointer shrink-0"
+                title={t("main.window.backToNotes", { defaultValue: "返回笔记列表" })}
+                aria-label={t("main.window.backToNotes", { defaultValue: "返回笔记列表" })}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M15 18l-6-6 6-6" />
+                </svg>
+              </button>
+            ) : null}
             <span className="text-[15px] font-serif font-medium text-ink-soft tracking-wide leading-none">
               花笺
             </span>
@@ -2123,7 +2167,7 @@ export function MainWindow({
           <div className="flex items-center">
             <button
               onClick={() => void handleOpenNotepad()}
-              className="w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer"
+              className="floral-desktop-only w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer"
               title={t("main.window.quickNotepad", { defaultValue: "快捷便签" })}
             >
               <svg
@@ -2283,12 +2327,15 @@ export function MainWindow({
           </div>
         </div>
 
-        <div className="relative z-10 flex flex-1 min-h-0">
+        <div className="floral-main-row relative z-10 flex flex-1 min-h-0">
           <div
-            className="border-r border-paper-deep/30 bg-paper/40 shrink-0 overflow-hidden transition-[width] duration-[600ms]"
+            className="floral-sidebar border-r border-paper-deep/30 bg-paper/40 shrink-0 overflow-hidden transition-[width] duration-[600ms]"
             style={{ width: sidebarCollapsed ? 0 : sidebarWidth }}
           >
-            <div className="flex flex-col h-full" style={{ width: `${sidebarWidth}px` }}>
+            <div
+              className="floral-sidebar-inner flex flex-col h-full"
+              style={{ width: `${sidebarWidth}px` }}
+            >
               <div className="px-3 pt-3 pb-2 shrink-0">
                 <div className="flex items-center gap-2 px-2.5 h-8 rounded-lg bg-paper-warm/80 border border-paper-deep/40 focus-within:border-bamboo/30 focus-within:bg-cloud transition-all">
                   <svg
@@ -2807,7 +2854,7 @@ export function MainWindow({
 
           {!sidebarCollapsed && (
             <div
-              className={`w-1 shrink-0 cursor-col-resize group relative ${isResizingSidebar ? "bg-bamboo/30" : "hover:bg-bamboo/20"} transition-colors`}
+              className={`floral-sidebar-resizer w-1 shrink-0 cursor-col-resize group relative ${isResizingSidebar ? "bg-bamboo/30" : "hover:bg-bamboo/20"} transition-colors`}
               onMouseDown={(e) => {
                 e.preventDefault();
                 setIsResizingSidebar(true);
@@ -2819,31 +2866,51 @@ export function MainWindow({
             </div>
           )}
 
-          <div className="flex-1 flex flex-col min-w-0">
-            <div className="flex items-center justify-between px-4 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20">
+          <div className="floral-editor-pane flex-1 flex flex-col min-w-0">
+            <div className="floral-editor-toolbar flex items-center justify-between px-4 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20">
               <div className="flex items-center gap-1">
                 <button
-                  onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-                  className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer"
+                  onClick={() => {
+                    if (isMobile) setMobilePane("list");
+                    else setSidebarCollapsed(!sidebarCollapsed);
+                  }}
+                  className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer shrink-0"
                   title={
-                    sidebarCollapsed
-                      ? t("main.window.expandSidebar", { defaultValue: "展开侧栏" })
-                      : t("main.window.collapseSidebar", { defaultValue: "收起侧栏" })
+                    isMobile
+                      ? t("main.window.backToNotes", { defaultValue: "返回笔记列表" })
+                      : sidebarCollapsed
+                        ? t("main.window.expandSidebar", { defaultValue: "展开侧栏" })
+                        : t("main.window.collapseSidebar", { defaultValue: "收起侧栏" })
                   }
                 >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                    <line x1="9" y1="3" x2="9" y2="21" />
-                  </svg>
+                  {isMobile ? (
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M15 18l-6-6 6-6" />
+                    </svg>
+                  ) : (
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                      <line x1="9" y1="3" x2="9" y2="21" />
+                    </svg>
+                  )}
                 </button>
 
                 <div className="h-4 w-px bg-paper-deep/30 mx-1" />
@@ -2852,7 +2919,7 @@ export function MainWindow({
                   onClick={() => void handlePinEntry()}
                   disabled={!selectedId}
                   aria-label={pinTileButtonTitle(selectedTilePinned)}
-                  className={`w-7 h-7 flex items-center justify-center rounded-lg transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+                  className={`floral-desktop-only w-7 h-7 flex items-center justify-center rounded-lg transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
                     selectedTilePinned
                       ? "text-bamboo bg-bamboo-mist/40 hover:text-red-400 hover:bg-danger-bg"
                       : "text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50"
@@ -2994,8 +3061,8 @@ export function MainWindow({
               </div>
 
               <SlidingButtonGroup
-                options={viewModeOptions}
-                value={viewMode}
+                options={isMobile ? mobileViewModeOptions : viewModeOptions}
+                value={isMobile ? renderMode : viewMode}
                 onChange={setViewMode}
                 buttonClassName="px-3 py-1"
               />
@@ -3022,7 +3089,7 @@ export function MainWindow({
                 disabled={!selectedId}
                 className="w-full text-[20px] font-display font-bold text-ink placeholder:text-ink-ghost/50 tracking-wide disabled:opacity-60"
               />
-              <div className="flex items-center gap-3 mt-1.5">
+              <div className="floral-note-meta flex items-center gap-3 mt-1.5">
                 <span className="text-[10px] text-ink-ghost font-mono tabular-nums truncate max-w-[200px]">
                   {selectedExternalFile
                     ? t("main.externalFile.label", {
@@ -3054,7 +3121,7 @@ export function MainWindow({
             </div>
 
             <div
-              key={viewMode}
+              key={renderMode}
               ref={splitContainerRef}
               className="flex-1 flex min-h-0 animate-view-fade"
             >
@@ -3064,10 +3131,10 @@ export function MainWindow({
                 </div>
               ) : (
                 <>
-                  {(viewMode === "edit" || viewMode === "split") && (
+                  {(renderMode === "edit" || renderMode === "split") && (
                     <div
                       className="flex flex-col min-h-0 shrink-0"
-                      style={{ width: viewMode === "split" ? `${splitRatio * 100}%` : "100%" }}
+                      style={{ width: renderMode === "split" ? `${splitRatio * 100}%` : "100%" }}
                     >
                       <div className="flex items-center gap-0.5 px-4 pt-2 pb-1 shrink-0">
                         {toolbarButtons.map((button) => (
@@ -3121,7 +3188,7 @@ export function MainWindow({
                     </div>
                   )}
 
-                  {viewMode === "split" && (
+                  {renderMode === "split" && (
                     <div
                       className={`w-1.5 shrink-0 cursor-col-resize group relative flex items-center justify-center ${isResizingSplit ? "bg-bamboo/30" : "hover:bg-bamboo/20"} transition-colors`}
                       onMouseDown={(e) => {
@@ -3141,9 +3208,9 @@ export function MainWindow({
                     </div>
                   )}
 
-                  {(viewMode === "preview" || viewMode === "split") && (
+                  {(renderMode === "preview" || renderMode === "split") && (
                     <div className="flex flex-col min-h-0 min-w-0 flex-1">
-                      {viewMode === "split" && (
+                      {renderMode === "split" && (
                         <div className="px-4 pt-2.5 pb-1 shrink-0">
                           <span className="text-[10px] text-ink-ghost/60 font-mono tracking-widest uppercase">
                             {t("main.editor.previewLabel", { defaultValue: "Preview" })}
@@ -3154,7 +3221,7 @@ export function MainWindow({
                         ref={previewScrollRef}
                         onScroll={handlePreviewScroll}
                         className={`flex-1 overflow-y-auto px-6 pb-6 ${
-                          viewMode === "preview" ? "pt-3" : "pt-1"
+                          renderMode === "preview" ? "pt-3" : "pt-1"
                         }`}
                       >
                         <MarkdownPreview
@@ -3172,7 +3239,12 @@ export function MainWindow({
                               : undefined
                           }
                           fontSize={settingsConfig?.fontSize ?? 14}
-                          renderHtml={settingsConfig?.renderHtmlMarkdown ?? false}
+                          renderHtml={
+                            settingsConfig?.renderHtmlMarkdown ||
+                            /<\s*(?:div|span|table|br|p|center|font|u|mark|img|section|blockquote|h[1-6])\b/i.test(
+                              deferredContent,
+                            )
+                          }
                           imageBaseDir={imageBaseDir ?? undefined}
                           onImageClick={(src) => void handleImageClick(src)}
                         />
@@ -3183,7 +3255,7 @@ export function MainWindow({
               )}
             </div>
 
-            <div className="flex items-center justify-between px-4 h-7 border-t border-paper-deep/20 bg-paper/30 shrink-0">
+            <div className="floral-status-bar flex items-center justify-between px-4 h-7 border-t border-paper-deep/20 bg-paper/30 shrink-0">
               <div className="flex items-center gap-3">
                 <span className="text-[10px] text-ink-ghost font-mono tabular-nums">
                   {t("main.statusBar.lineNumber", {
@@ -3223,7 +3295,9 @@ export function MainWindow({
             <div className="absolute inset-0 z-20" onClick={handleCloseSettings} />
           )}
           <div
-            className={`relative shrink-0 overflow-hidden h-full transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`floral-side-panel relative shrink-0 overflow-hidden h-full transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              visibleSidePanel ? "floral-side-panel-open" : ""
+            } ${
               sidePanelExpanded || mountedSidePanel ? "border-l border-paper-deep/20" : "border-l-0"
             } ${
               settingsOverlay

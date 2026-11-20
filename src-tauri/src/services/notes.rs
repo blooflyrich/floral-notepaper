@@ -77,7 +77,7 @@ pub struct AppConfig {
     pub tile_save_returns_to_pin: bool,
     #[serde(default)]
     pub tile_render_markdown: bool,
-    #[serde(default)]
+    #[serde(default = "default_render_html_markdown")]
     pub render_html_markdown: bool,
     #[serde(default = "default_split_scroll_sync")]
     pub split_scroll_sync: bool,
@@ -946,13 +946,17 @@ impl NoteStore {
             .map_err(|error| AppError::new("originalReadFailed", error.message))
     }
 
-    /// 把笔记正文里已有的 base64 图片迁移为独立附件引用（兼容旧数据）。
-    /// 读取时旧 base64 仍可正常显示；用户编辑该图时调用本方法完成迁移。
+    /// 兼容旧数据的图片引用迁移：
+    /// 1. `<img src="images/_shared/...">` → `![](images/_shared/...)`（旧版 HTML 图片）；
+    /// 2. 内联 `data:image/...;base64` → 内容哈希命名的独立附件短引用。
+    /// 两步都是幂等纯转换，两端各自迁移后正文一致，不会制造同步冲突。
     pub fn migrate_note_images(&self, id: &str) -> Result<Note, AppError> {
         let note = self.read_note(id)?;
+        let without_html_tags = migrate_html_image_tags(&note.content);
+        let isolated = isolate_markdown_images(&without_html_tags);
         let migrated = self
             .attachment_store()
-            .migrate_base64_refs(&note.content)
+            .migrate_base64_refs(&isolated)
             .map_err(|error| AppError::new("imageMigrationFailed", error.message))?;
         if migrated == note.content {
             return Ok(note);
@@ -1839,6 +1843,131 @@ fn default_locale() -> String {
     "zh-CN".into()
 }
 
+fn default_render_html_markdown() -> bool {
+    true
+}
+
+/// 旧版（含参考实现）把粘贴的图片写成 HTML `<img src="images/_shared/...">`。
+/// 在「编辑」视图里它是一大串代码；关闭 HTML 渲染时预览也会把它当纯文本。
+/// 读取笔记时把本地图片标签转成等价的 Markdown 图片语法：编辑器只剩短引用，
+/// 预览直接出图。转换是纯字符串、幂等，两端各自执行后正文一致，不制造同步冲突。
+fn migrate_html_image_tags(content: &str) -> String {
+    let lower = content.to_ascii_lowercase();
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    while let Some(offset) = lower[cursor..].find("<img") {
+        let start = cursor + offset;
+        // 只处理真正的 <img ...> 标签，跳过 <image> 之类的误匹配。
+        let after_tag_name = lower.as_bytes().get(start + 4).copied();
+        if !matches!(after_tag_name, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
+            out.push_str(&content[cursor..start + 4]);
+            cursor = start + 4;
+            continue;
+        }
+        let Some(end_offset) = lower[start..].find('>') else {
+            break;
+        };
+        let end = start + end_offset + 1;
+        let tag = &content[start..end];
+        if let Some(src) = html_attr(tag, "src").filter(|value| is_local_image_ref(value)) {
+            let alt = html_attr(tag, "alt").unwrap_or_default();
+            out.push_str(&content[cursor..start]);
+            // 前后空行：旧笔记里 <img> 常夹在 <div>/<p> 中间，Markdown 会把整行当
+            // HTML 块、把 ![]() 当纯文本。独立成段后 react-markdown 才会渲染成图片。
+            out.push_str(&format!("\n\n![{alt}]({src})\n\n"));
+            cursor = end;
+        } else {
+            out.push_str(&content[cursor..end]);
+            cursor = end;
+        }
+    }
+    out.push_str(&content[cursor..]);
+    out
+}
+
+fn is_local_image_ref(src: &str) -> bool {
+    let value = src.trim().replace('\\', "/");
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("images/")
+        || lower.starts_with("/images/")
+        || lower.starts_with("attachments/")
+        || lower.starts_with("/attachments/")
+}
+
+/// 把夹在 HTML/正文里的本地 Markdown 图片引用拆成独立段落。
+///
+/// 旧版笔记常是 `<div>文字![](images/_shared/a.png)文字</div>`：CommonMark 把
+/// 整行判为 HTML 块，其中的 `![]()` 只是普通文本，预览仍显示「一串代码」。
+/// 逐行扫描本地图片引用，与前后文字用空行分隔；已经是独立图片行的保持不变。
+/// 纯字符串变换、幂等，两端结果一致。
+fn isolate_markdown_images(content: &str) -> String {
+    let mut out = String::with_capacity(content.len() + 32);
+    for (index, line) in content.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let mut segments: Vec<&str> = Vec::new();
+        let mut cursor = 0usize;
+        let mut text_start = 0usize;
+        let mut found = false;
+        while let Some(offset) = line[cursor..].find("![") {
+            let start = cursor + offset;
+            let Some(alt_offset) = line[start..].find("](") else { break };
+            let alt_end = start + alt_offset;
+            let Some(paren_offset) = line[alt_end + 2..].find(')') else { break };
+            let end = alt_end + 2 + paren_offset + 1;
+            let image = &line[start..end];
+            cursor = end;
+            if !is_local_image_ref_token(image) {
+                continue;
+            }
+            found = true;
+            let before = line[text_start..start].trim();
+            if !before.is_empty() {
+                segments.push(before);
+            }
+            segments.push(image);
+            text_start = end;
+        }
+        if !found {
+            out.push_str(line);
+            continue;
+        }
+        let tail = line[text_start..].trim();
+        if !tail.is_empty() {
+            segments.push(tail);
+        }
+        out.push_str(&segments.join("\n\n"));
+    }
+    out
+}
+
+fn is_local_image_ref_token(image: &str) -> bool {
+    image.contains("images/") || image.contains("attachments/") || image.contains("data:image/")
+}
+
+/// 从 HTML 标签里读取属性值（支持单/双引号）。按属性名 + '=' 匹配，
+/// 避免把 `srcset` / `data-floral-image` 误判为 `src`。
+fn html_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(offset) = lower[pos..].find(name) {
+        let at = pos + offset;
+        if tag.as_bytes().get(at + name.len()).copied() == Some(b'=') {
+            let rest = tag.get(at + name.len() + 1..)?.trim_start();
+            let quote = rest.chars().next()?;
+            if quote == '"' || quote == '\'' {
+                let inner = rest.get(1..)?;
+                if let Some(end) = inner.find(quote) {
+                    return Some(inner[..end].to_string());
+                }
+            }
+        }
+        pos = at + name.len();
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2609,5 +2738,62 @@ mod tests {
                 .expect("restore original"),
             b"original-bytes"
         );
+    }
+
+    #[test]
+    fn migrates_legacy_html_image_tags_to_isolated_markdown_paragraphs() {
+        let input = r#"<div>文字<img src="images/_shared/c647dba2.png" data-floral-image="images/_shared/c647dba2.png" style="width:240px">尾</div>"#;
+        let migrated = migrate_html_image_tags(input);
+        // 图片前后必须有空行，否则 CommonMark 会把整行当 HTML 块，![]() 只是纯文本。
+        assert!(migrated.contains("\n\n![](images/_shared/c647dba2.png)\n\n"));
+        assert!(migrated.contains("<div>文字"));
+        assert!(migrated.contains("尾</div>"));
+        let normalized = isolate_markdown_images(&migrated);
+        assert_eq!(isolate_markdown_images(&normalized), normalized);
+    }
+
+    #[test]
+    fn html_image_migration_is_idempotent_and_keeps_surrounding_text() {
+        let input = "区间文字<img src=\"images/_shared/a.jpg\" style=\"width:240px\">\n后续段落";
+        let once = migrate_html_image_tags(input);
+        assert!(once.contains("区间文字"));
+        assert!(once.contains("后续段落"));
+        assert_eq!(migrate_html_image_tags(&once), once);
+    }
+
+    #[test]
+    fn html_image_migration_handles_alt_single_quotes_and_multiple_tags() {
+        let input = "<img alt='图表一' src='images/_shared/a.png'><img src=\"attachments/b.webp\">";
+        let migrated = migrate_html_image_tags(input);
+        assert!(migrated.contains("![图表一](images/_shared/a.png)"));
+        assert!(migrated.contains("![](attachments/b.webp)"));
+        assert_eq!(migrated.matches("![").count(), 2);
+    }
+
+    #[test]
+    fn html_image_migration_keeps_remote_images_untouched() {
+        let input = "<img src=\"https://example.com/a.png\" srcset=\"x\">";
+        assert_eq!(migrate_html_image_tags(input), input);
+    }
+
+    #[test]
+    fn isolates_markdown_images_embedded_in_html_lines() {
+        // 这是 v1.2.5 首版迁移后的真实形态：![]() 与 HTML 挤在同一行 → 预览仍是代码。
+        let input = "<div>2. 有效区间</div><div>![](images/_shared/a.png)![](images/_shared/b.png)<p></p></div>";
+        let once = isolate_markdown_images(input);
+        assert!(once.contains("\n\n![](images/_shared/a.png)\n\n"));
+        assert!(once.contains("\n\n![](images/_shared/b.png)\n\n"));
+        assert_eq!(isolate_markdown_images(&once), once, "规范化必须幂等");
+    }
+
+    #[test]
+    fn keeps_already_isolated_images_untouched() {
+        let input = "前文\n\n![](images/_shared/a.png)\n\n后文";
+        assert_eq!(isolate_markdown_images(input), input);
+    }
+
+    #[test]
+    fn render_html_markdown_defaults_to_true_for_new_configs() {
+        assert!(default_render_html_markdown());
     }
 }

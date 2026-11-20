@@ -69,10 +69,15 @@ fn notes_list() -> Result<Vec<NoteMetadata>, AppError> {
 fn notes_get(id: String) -> Result<Note, AppError> {
     let store = default_store()?;
     let note = store.read_note(&id)?;
-    // 旧数据可能把图片内联成 base64（用户看到的一长串"代码"）。读取笔记时
-    // 一次性迁移为独立附件短引用：编辑区不再出现超长字符串，预览也能直接显示。
-    // 迁移是按内容哈希命名的幂等操作，两端各自迁移后正文一致，不会制造同步冲突。
-    if note.content.contains("data:image/") {
+    // 旧数据把图片写成 HTML `<img src="images/_shared/...">` 或内联 base64，
+    // 用户看到的都是「一串代码」。读取时一次性转成短 Markdown 引用：
+    // 编辑区不再出现长标签/长字符串，预览直接出图。迁移是幂等纯转换，
+    // 两端各自执行后正文一致，不会制造同步冲突。
+    let needs_image_migration = note.content.contains("data:image/")
+        || note.content.to_ascii_lowercase().contains("<img")
+        || note.content.contains("images/")
+        || note.content.contains("attachments/");
+    if needs_image_migration {
         if let Ok(migrated) = store.migrate_note_images(&id) {
             return Ok(migrated);
         }

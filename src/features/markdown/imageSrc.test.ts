@@ -62,4 +62,12 @@ describe("resolveMarkdownImageSrc", () => {
     const data = "data:image/png;base64,AAAA";
     expect(resolveMarkdownImageSrc(data, "/notes", convertFileSrc)).toBe(data);
   });
+
+  test("resolves legacy shared-image references from old HTML notes", () => {
+    const src = "images/_shared/c647dba2d09c5088360efb6b0d4694fa63a8c7fd654192544815c12d11b3b6fa.png";
+    expect(resolveMarkdownImageSrc(src, "E:/Y/Documents/花笺", convertFileSrc)).toBe(
+      `asset://E:/Y/Documents/花笺/${src}`,
+    );
+    expect(convertFileSrc).toHaveBeenCalledWith(`E:/Y/Documents/花笺/${src}`);
+  });
 });
