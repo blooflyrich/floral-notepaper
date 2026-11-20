@@ -14,6 +14,41 @@ export interface DiagEntry {
   message: string;
 }
 
+/** 与 Rust `sync::model::SyncResult` 对齐（serde tag = "status"）。 */
+export type SyncResult =
+  | { status: "disabled" }
+  | { status: "skipped"; reason: string }
+  | { status: "no_peer" }
+  | { status: "not_trusted"; reason: string }
+  | { status: "up_to_date" }
+  | { status: "completed"; pushed: number; pulled: number; merged: number; conflicts: number }
+  | { status: "aborted"; reason: string }
+  | { status: "failed"; phase: string; reason: string };
+
+/** 把同步结果翻成用户能看懂的一句话（不再只弹「已触发一轮同步」）。 */
+export function describeSyncResult(result: SyncResult): string {
+  switch (result.status) {
+    case "completed":
+      return `同步完成：推送 ${result.pushed}、拉取 ${result.pulled}、合并 ${result.merged}、冲突 ${result.conflicts}`;
+    case "up_to_date":
+      return "两端已一致，无需传输";
+    case "no_peer":
+      return "暂未发现另一台设备（两台设备需在同一 WiFi 并打开应用）";
+    case "disabled":
+      return "同步总开关已关闭";
+    case "skipped":
+      return `上一轮同步尚未结束，本轮跳过（${result.reason}）`;
+    case "not_trusted":
+      return `连接未建立：${result.reason}`;
+    case "aborted":
+      return `本轮已安全放弃写入：${result.reason}`;
+    case "failed":
+      return `同步失败（${result.phase}）：${result.reason}`;
+    default:
+      return "同步结果未知";
+  }
+}
+
 export function getSyncSettings(): Promise<SyncSettings> {
   return invoke("sync_get_settings");
 }
@@ -26,8 +61,13 @@ export function setSyncDebounce(ms: number): Promise<void> {
   return invoke("sync_set_debounce", { ms });
 }
 
-export function triggerSync(): Promise<void> {
-  return invoke("sync_trigger");
+export function triggerSync(): Promise<SyncResult> {
+  return invoke<SyncResult>("sync_trigger");
+}
+
+/** 已自动连接的局域网设备 ID（无感同步的状态展示）。 */
+export function getTrustedDevices(): Promise<string[]> {
+  return invoke<string[]>("sync_trusted_devices");
 }
 
 export function generatePairCode(): Promise<string> {

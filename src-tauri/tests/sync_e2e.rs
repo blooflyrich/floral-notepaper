@@ -30,6 +30,7 @@ use floral_notepaper_lib::sync::store::SyncDataStore;
 use floral_notepaper_lib::transport::channel::Channel;
 use floral_notepaper_lib::transport::discovery::{Connector, Discovery};
 use floral_notepaper_lib::transport::error::TransportError;
+use floral_notepaper_lib::transport::pairing::{derive_psk, PairingStore};
 use floral_notepaper_lib::transport::peer::Peer;
 
 // ==================== 内存全双工通道 ====================
@@ -228,6 +229,31 @@ impl Connector for MemTransport {
 }
 
 type Engine = SyncEngine<MemStore, MemTransport>;
+
+/// 带真实 PairingStore 的引擎：用于验证「无任何用户输入也能自动建立信任」。
+fn make_engine_with_pairings(
+    device_id: &str,
+    peer_id: &str,
+    store: Arc<MemStore>,
+    hub: Arc<LoopbackHub>,
+    pairings: PairingStore,
+) -> Arc<Engine> {
+    let peer = Peer::new(peer_id, "127.0.0.1", 17321);
+    let transport = Arc::new(MemTransport {
+        device_id: device_id.into(),
+        peer,
+        hub,
+    });
+    let settings = Arc::new(RwLock::new(SyncSettings::default()));
+    Arc::new(SyncEngine::new(
+        store,
+        transport,
+        Some(pairings),
+        DiagLog::new(None),
+        settings,
+        device_id,
+    ))
+}
 
 fn make_engine(
     device_id: &str,
@@ -486,4 +512,57 @@ async fn e2e_master_switch_off_prevents_any_connection() {
         b.serve_incoming(&mut b_side, "dev-a").await
     };
     assert_eq!(passive_result, SyncResult::Disabled, "被动端总开关关闭也应拒绝");
+}
+
+/// v1.2.6 回归：去掉配对码后，两台「从未配对」的设备跑一轮同步，
+/// 主动端与被动端都应自动写入信任并派生出完全相同的 PSK，最终内容收敛。
+/// 该测试完全在内存通道上跑，不依赖 UDP/TCP，因此可绕开 Windows 防火墙
+/// 验证自动信任协议本身是否正确。
+#[tokio::test]
+async fn e2e_auto_trusts_unknown_peer_without_pair_code() {
+    let hub = Arc::new(LoopbackHub::new());
+    let a_store = Arc::new(MemStore::new("dev-a"));
+    let b_store = Arc::new(MemStore::new("dev-b"));
+    a_store.local_write("note-a", "来自 A 的内容");
+    b_store.local_write("note-b", "来自 B 的内容");
+
+    let dir = std::env::temp_dir().join(format!(
+        "floral-auto-pair-e2e-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let pa = PairingStore::new(dir.join("a-pairing.json"));
+    let pb = PairingStore::new(dir.join("b-pairing.json"));
+    assert!(pa.psk().is_none() && pb.psk().is_none(), "两端起始都没有凭据");
+    assert!(!pa.is_trusted("dev-b") && !pb.is_trusted("dev-a"), "两端起始都未互信");
+
+    // 设备 ID 顺序无关，两端各自派生必须得到同一个 PSK。
+    assert_eq!(derive_psk("dev-a", "dev-b"), derive_psk("dev-b", "dev-a"));
+
+    let a = make_engine_with_pairings("dev-a", "dev-b", a_store.clone(), hub.clone(), pa.clone());
+    let b = make_engine_with_pairings("dev-b", "dev-a", b_store.clone(), hub.clone(), pb.clone());
+
+    let (ra, rb) = run_round(a, b, &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { .. }), "主动端应完成: {ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "被动端应完成: {rb:?}");
+
+    assert!(pa.is_trusted("dev-b"), "主动端应自动信任对端");
+    assert!(pb.is_trusted("dev-a"), "被动端应自动信任对端");
+    assert_eq!(pa.psk(), pb.psk(), "两端 PSK 必须一致");
+    assert_eq!(
+        pa.psk(),
+        Some(derive_psk("dev-a", "dev-b")),
+        "PSK 必须只由两端设备 ID 派生"
+    );
+
+    // 双向收敛，且没有因为自动信任产生多余冲突副本。
+    assert_eq!(a_store.note("note-b"), b_store.note("note-b"));
+    assert_eq!(a_store.note("note-a"), b_store.note("note-a"));
+    assert_eq!(a_store.conflict_count(), 0, "不应产生冲突副本");
+    assert_eq!(b_store.conflict_count(), 0, "不应产生冲突副本");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

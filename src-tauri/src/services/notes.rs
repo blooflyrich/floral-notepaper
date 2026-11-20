@@ -953,19 +953,23 @@ impl NoteStore {
     pub fn migrate_note_images(&self, id: &str) -> Result<Note, AppError> {
         let note = self.read_note(id)?;
         let without_html_tags = migrate_html_image_tags(&note.content);
-        let isolated = isolate_markdown_images(&without_html_tags);
+        let without_html = cleanup_html_markup(&without_html_tags);
+        let isolated = isolate_markdown_images(&without_html);
         let migrated = self
             .attachment_store()
             .migrate_base64_refs(&isolated)
             .map_err(|error| AppError::new("imageMigrationFailed", error.message))?;
-        if migrated == note.content {
+        // 最终输出统一规范化空行，保证整条迁移链幂等：第二次读不会再写盘，
+        // 两端各自迁移后正文完全一致，不制造同步冲突。
+        let normalized = normalize_blank_lines(&migrated);
+        if normalized == note.content {
             return Ok(note);
         }
         self.update_note(
             id,
             SaveNoteRequest {
                 title: note.title,
-                content: migrated,
+                content: normalized,
                 category: note.category,
             },
         )
@@ -1946,6 +1950,89 @@ fn is_local_image_ref_token(image: &str) -> bool {
     image.contains("images/") || image.contains("attachments/") || image.contains("data:image/")
 }
 
+/// 把 3 个及以上连续换行折叠成 2 个（空行规范化）。
+///
+/// 必须一次到位且幂等：早期实现用 `replace("\n\n\n\n", "\n\n")`，遇到 6 个
+/// 换行会先变 4 个、再变 2 个，导致每次读笔记内容都变、反复写盘并制造同步冲突。
+fn normalize_blank_lines(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut newline_run = 0usize;
+    for ch in content.chars() {
+        if ch == '\n' {
+            newline_run += 1;
+            if newline_run <= 2 {
+                out.push('\n');
+            }
+        } else {
+            newline_run = 0;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 取 HTML 标签名（含闭合斜杠），小写。非标签返回空串。
+fn html_tag_name(tag: &str) -> String {
+    let inner = tag
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim_end_matches('/')
+        .trim();
+    let closing = inner.starts_with('/');
+    let raw = inner.trim_start_matches('/');
+    let name: String = raw
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if name.is_empty() {
+        return String::new();
+    }
+    if closing {
+        format!("/{name}")
+    } else {
+        name
+    }
+}
+
+/// 把旧版笔记里残留的 HTML 排版标签转成等价的 Markdown / 空行。
+///
+/// 编辑区是原生 textarea，`<p>文字</p><div><br></div>` 在用户眼里就是「一堆代码」。
+/// 上一版只把 `<img>` 换成 `![]()`，其余标签仍在，所以编辑区始终不干净。
+/// 这里按标签名做无损语义转换：块级 → 空行，`<br>` → 换行，纯样式内联标签
+/// （span/u/b/strong/i/em/font/center/mark）→ 直接丢弃只留文字；无法识别的标签
+/// （table/自定义标签/注释）原样保留，避免破坏用户手写内容。
+/// 纯字符串变换、幂等，两端各自执行结果一致。
+fn cleanup_html_markup(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut i = 0usize;
+    while i < content.len() {
+        if content.as_bytes()[i] == b'<' {
+            if let Some(rel) = content[i..].find('>') {
+                let end = i + rel + 1;
+                let tag = &content[i..end];
+                match html_tag_name(tag).as_str() {
+                    "br" => out.push('\n'),
+                    "p" | "/p" | "div" | "/div" | "section" | "/section"
+                    | "blockquote" | "/blockquote" | "hr" | "h1" | "/h1"
+                    | "h2" | "/h2" | "h3" | "/h3" | "h4" | "/h4"
+                    | "h5" | "/h5" | "h6" | "/h6" => out.push_str("\n\n"),
+                    "span" | "/span" | "u" | "/u" | "b" | "/b"
+                    | "strong" | "/strong" | "i" | "/i" | "em" | "/em"
+                    | "font" | "/font" | "center" | "/center" | "mark" | "/mark" => {}
+                    _ => out.push_str(tag),
+                }
+                i = end;
+                continue;
+            }
+        }
+        let ch = content[i..].chars().next().unwrap_or('\n');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    normalize_blank_lines(&out.replace("&nbsp;", " "))
+}
+
 /// 从 HTML 标签里读取属性值（支持单/双引号）。按属性名 + '=' 匹配，
 /// 避免把 `srcset` / `data-floral-image` 误判为 `src`。
 fn html_attr(tag: &str, name: &str) -> Option<String> {
@@ -2790,6 +2877,48 @@ mod tests {
     fn keeps_already_isolated_images_untouched() {
         let input = "前文\n\n![](images/_shared/a.png)\n\n后文";
         assert_eq!(isolate_markdown_images(input), input);
+    }
+
+    #[test]
+    fn cleanup_html_markup_turns_legacy_editor_code_into_readable_markdown() {
+        let input = concat!(
+            "<p>和高级课程第14节课结合理解</p><p><br></p><div>2. 有效区间：",
+            "<u>灰绿色块</u><span style=\"color:red\">标记</span></div>"
+        );
+        let cleaned = cleanup_html_markup(input);
+        assert!(!cleaned.contains('<'), "编辑区不应再出现 HTML 标签: {cleaned}");
+        assert!(cleaned.contains("和高级课程第14节课结合理解"));
+        assert!(cleaned.contains("2. 有效区间：灰绿色块标记"));
+        assert_eq!(cleanup_html_markup(&cleaned), cleaned, "清理必须幂等");
+    }
+
+    #[test]
+    fn cleanup_html_markup_keeps_unknown_tags_and_chinese_intact() {
+        let input = "<table><tr><td>单元格</td></tr></table><!-- 注释 -->文字";
+        let cleaned = cleanup_html_markup(input);
+        assert!(cleaned.contains("<table>"), "无法识别的标签原样保留");
+        assert!(cleaned.contains("单元格"));
+        assert!(cleaned.contains("文字"));
+    }
+
+    #[test]
+    fn full_legacy_note_migration_leaves_only_clean_markdown() {
+        let input = concat!(
+            "<p>区间说明</p><p><br></p><div><img src=\"images/_shared/a.png\" ",
+            "style=\"width:240px\"></div><div>2. 有效区间</div>"
+        );
+        let step1 = migrate_html_image_tags(input);
+        let step2 = cleanup_html_markup(&step1);
+        let step3 = isolate_markdown_images(&step2);
+        assert!(step3.contains("区间说明"));
+        assert!(step3.contains("2. 有效区间"));
+        assert!(step3.contains("![](images/_shared/a.png)"));
+        assert!(!step3.contains("<p>"), "不应残留 HTML 标签: {step3}");
+        assert_eq!(
+            isolate_markdown_images(&cleanup_html_markup(&migrate_html_image_tags(&step3))),
+            step3,
+            "整条迁移链必须幂等"
+        );
     }
 
     #[test]

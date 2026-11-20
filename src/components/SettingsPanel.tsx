@@ -134,6 +134,8 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           />
         </section>
 
+        {/* 数据目录 / 迁移文件夹是 Windows 桌面逻辑；Android 固定用应用私有目录。 */}
+        {capabilities.desktopFeatures && (
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">
             {t("settings.dataDir", { defaultValue: "数据目录" })}
@@ -156,6 +158,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             )}
           </div>
         </section>
+        )}
 
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">
@@ -170,60 +173,65 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
 
         <section className="space-y-2">
           <ToggleRow
-            label={t("settings.closeToTray", { defaultValue: "关闭到托盘" })}
-            checked={config.closeToTray}
-            onChange={(checked) => setConfigValue("closeToTray", checked)}
-          />
-          <ToggleRow
-            label={t("settings.autostart", { defaultValue: "开机自启" })}
-            checked={config.autostart}
-            onChange={(checked) => setConfigValue("autostart", checked)}
-          />
-          <ToggleRow
             label={t("settings.autoSave.note", { defaultValue: "自动保存笔记" })}
             checked={config.noteAutoSave}
             onChange={(checked) => setConfigValue("noteAutoSave", checked)}
-          />
-          <ToggleRow
-            label={t("settings.autoSave.surface", { defaultValue: "小窗笔记自动保存" })}
-            checked={config.noteSurfaceAutoSave}
-            onChange={(checked) => setConfigValue("noteSurfaceAutoSave", checked)}
-          />
-          <ToggleRow
-            label={t("settings.autoSave.externalFile", { defaultValue: "外部文件自动保存" })}
-            checked={config.externalFileAutoSave}
-            onChange={(checked) => setConfigValue("externalFileAutoSave", checked)}
-          />
-          <ToggleRow
-            label={t("settings.rememberSurfaceSize", { defaultValue: "记住小窗尺寸" })}
-            checked={config.rememberSurfaceSize}
-            onChange={(checked) => setConfigValue("rememberSurfaceSize", checked)}
-          />
-          <ToggleRow
-            label={t("settings.tileRenderMarkdown", { defaultValue: "磁贴渲染 Markdown" })}
-            checked={config.tileRenderMarkdown}
-            onChange={(checked) => setConfigValue("tileRenderMarkdown", checked)}
-          />
-          <ToggleRow
-            label={t("settings.tileDoubleClickToEdit", { defaultValue: "双击磁贴进入编辑" })}
-            checked={config.tileDoubleClickToEdit ?? false}
-            onChange={(checked) => setConfigValue("tileDoubleClickToEdit", checked)}
-          />
-          <ToggleRow
-            label={t("settings.tileSaveReturnsToPin", { defaultValue: "保存后回到磁贴" })}
-            checked={config.tileSaveReturnsToPin ?? false}
-            onChange={(checked) => setConfigValue("tileSaveReturnsToPin", checked)}
           />
           <ToggleRow
             label={t("settings.renderHtmlMarkdown", { defaultValue: "允许 HTML 标签渲染" })}
             checked={config.renderHtmlMarkdown}
             onChange={(checked) => setConfigValue("renderHtmlMarkdown", checked)}
           />
-          <ToggleRow
-            label={t("settings.splitScrollSync", { defaultValue: "分栏同步滚动" })}
-            checked={config.splitScrollSync ?? true}
-            onChange={(checked) => setConfigValue("splitScrollSync", checked)}
-          />
+          {/* 以下均为桌面多窗口 / 磁贴 / 托盘逻辑，Android 上后端无对应能力。 */}
+          {capabilities.desktopFeatures && (
+            <>
+              <ToggleRow
+                label={t("settings.closeToTray", { defaultValue: "关闭到托盘" })}
+                checked={config.closeToTray}
+                onChange={(checked) => setConfigValue("closeToTray", checked)}
+              />
+              <ToggleRow
+                label={t("settings.autostart", { defaultValue: "开机自启" })}
+                checked={config.autostart}
+                onChange={(checked) => setConfigValue("autostart", checked)}
+              />
+              <ToggleRow
+                label={t("settings.autoSave.surface", { defaultValue: "小窗笔记自动保存" })}
+                checked={config.noteSurfaceAutoSave}
+                onChange={(checked) => setConfigValue("noteSurfaceAutoSave", checked)}
+              />
+              <ToggleRow
+                label={t("settings.autoSave.externalFile", { defaultValue: "外部文件自动保存" })}
+                checked={config.externalFileAutoSave}
+                onChange={(checked) => setConfigValue("externalFileAutoSave", checked)}
+              />
+              <ToggleRow
+                label={t("settings.rememberSurfaceSize", { defaultValue: "记住小窗尺寸" })}
+                checked={config.rememberSurfaceSize}
+                onChange={(checked) => setConfigValue("rememberSurfaceSize", checked)}
+              />
+              <ToggleRow
+                label={t("settings.tileRenderMarkdown", { defaultValue: "磁贴渲染 Markdown" })}
+                checked={config.tileRenderMarkdown}
+                onChange={(checked) => setConfigValue("tileRenderMarkdown", checked)}
+              />
+              <ToggleRow
+                label={t("settings.tileDoubleClickToEdit", { defaultValue: "双击磁贴进入编辑" })}
+                checked={config.tileDoubleClickToEdit ?? false}
+                onChange={(checked) => setConfigValue("tileDoubleClickToEdit", checked)}
+              />
+              <ToggleRow
+                label={t("settings.tileSaveReturnsToPin", { defaultValue: "保存后回到磁贴" })}
+                checked={config.tileSaveReturnsToPin ?? false}
+                onChange={(checked) => setConfigValue("tileSaveReturnsToPin", checked)}
+              />
+              <ToggleRow
+                label={t("settings.splitScrollSync", { defaultValue: "分栏同步滚动" })}
+                checked={config.splitScrollSync ?? true}
+                onChange={(checked) => setConfigValue("splitScrollSync", checked)}
+              />
+            </>
+          )}
         </section>
 
         {/* 桌面专属：磁贴快捷键、全局快捷键，Android 上后端无对应能力 */}
@@ -280,6 +288,8 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           </div>
         </section>
 
+        {/* 小窗 / 磁贴字号是桌面多窗口功能，Android 无此窗口形态。 */}
+        {capabilities.desktopFeatures && (
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">
             {t("settings.fontSize.surface", { defaultValue: "小窗/磁贴字号" })}
@@ -299,6 +309,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             </span>
           </div>
         </section>
+        )}
 
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">
@@ -320,6 +331,8 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           </div>
         </section>
 
+        {/* 磁贴颜色只影响桌面磁贴小窗，Android 无磁贴形态。 */}
+        {capabilities.desktopFeatures && (
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">
             {t("settings.tileColor.label", { defaultValue: "磁贴颜色" })}
@@ -355,7 +368,11 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             </div>
           )}
         </section>
+        )}
 
+        {/* 背景图片整组属于桌面壁纸逻辑：选图依赖系统文件对话框，Android 没有入口，
+            于是填充/遮罩/缩放/位置/模糊这些滑杆在手机上全是无效控件，整体隐藏。 */}
+        {capabilities.desktopFeatures && (
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">
             {t("settings.background.label", { defaultValue: "背景图片" })}
@@ -372,34 +389,40 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
               readOnly
               className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper-warm/70 border border-paper-deep/40 text-[11px] font-mono text-ink-faint truncate"
             />
-            <button
-              type="button"
-              onClick={() => {
-                void chooseBackgroundImage().then(async (path) => {
-                  if (!path) return;
-                  const originalName = path.split(/[/\\]/).pop() ?? "";
-                  const saved = await invoke<string>("copy_background_image", {
-                    sourcePath: path,
-                  });
-                  localStorage.setItem("backgroundImageName", originalName);
-                  setConfigValue("backgroundImagePath", saved);
-                });
-              }}
-              className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
-            >
-              {t("settings.background.choose", { defaultValue: "选择" })}
-            </button>
-            {config.backgroundImagePath && (
-              <button
-                type="button"
-                onClick={() => {
-                  localStorage.removeItem("backgroundImageName");
-                  setConfigValue("backgroundImagePath", "");
-                }}
-                className="h-8 px-3 rounded-lg border border-red-400/40 text-[11px] text-red-400 hover:bg-red-400/10 transition-colors cursor-pointer"
-              >
-                {t("settings.background.clear", { defaultValue: "清除" })}
-              </button>
+            {/* 选图 / 清除依赖桌面文件对话框与 copy_background_image。
+                整个分组已由外层 desktopFeatures 守卫，此处条件保留作二次保险。 */}
+            {capabilities.desktopFeatures && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void chooseBackgroundImage().then(async (path) => {
+                      if (!path) return;
+                      const originalName = path.split(/[/\\]/).pop() ?? "";
+                      const saved = await invoke<string>("copy_background_image", {
+                        sourcePath: path,
+                      });
+                      localStorage.setItem("backgroundImageName", originalName);
+                      setConfigValue("backgroundImagePath", saved);
+                    });
+                  }}
+                  className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
+                >
+                  {t("settings.background.choose", { defaultValue: "选择" })}
+                </button>
+                {config.backgroundImagePath && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      localStorage.removeItem("backgroundImageName");
+                      setConfigValue("backgroundImagePath", "");
+                    }}
+                    className="h-8 px-3 rounded-lg border border-red-400/40 text-[11px] text-red-400 hover:bg-red-400/10 transition-colors cursor-pointer"
+                  >
+                    {t("settings.background.clear", { defaultValue: "清除" })}
+                  </button>
+                )}
+              </>
             )}
           </div>
           <SlidingButtonGroup
@@ -453,6 +476,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             onChange={(value) => setConfigValue("backgroundBlur", value)}
           />
         </section>
+        )}
 
         <section className="space-y-2">
           <label className="block text-[11px] font-body text-ink-faint">

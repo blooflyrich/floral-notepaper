@@ -87,11 +87,8 @@ fn notes_get(id: String) -> Result<Note, AppError> {
 }
 
 /// 笔记本地变更后通知同步层（去抖触发）。同步运行时未初始化时静默跳过。
-/// 移动端策略：仅打开 App 时同步一次，不做变更自动触发，故此处仅桌面端生效。
+/// 桌面与手机一致：编辑笔记后自动同步，无需用户点「立即同步」。
 fn notify_sync_of_local_change(app: &AppHandle) {
-    if cfg!(target_os = "android") {
-        return;
-    }
     if let Some(runtime) = app.try_state::<sync_app::SyncRuntime>() {
         runtime.notify_local_change();
     }
@@ -328,9 +325,19 @@ fn sync_set_debounce(
     runtime.update_debounce(ms)
 }
 
+/// 手动触发一轮同步并**返回结果**：前端据此显示「成功/无对端/失败原因」，
+/// 不再像旧版那样点了只弹「已触发一轮同步」、实际结果只躺在日志里。
 #[tauri::command]
-fn sync_trigger(runtime: tauri::State<'_, sync_app::SyncRuntime>) {
-    runtime.trigger()
+async fn sync_trigger(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+) -> Result<sync::model::SyncResult, String> {
+    Ok(runtime.trigger().await)
+}
+
+/// 已自动连接的局域网设备（无感同步的状态展示用）。
+#[tauri::command]
+fn sync_trusted_devices(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> Vec<String> {
+    runtime.trusted_devices()
 }
 
 #[tauri::command]
@@ -410,7 +417,9 @@ fn diagnostics_report(app: AppHandle) -> String {
         let s = rt.get_settings();
         extra.push_str(&format!("同步开关: {}\n", s.enabled));
         extra.push_str(&format!("去抖(ms): {}\n", s.debounce_ms));
-        extra.push_str(&format!("已配对: {}\n", rt.is_paired()));
+        extra.push_str("局域网端口: UDP 17320 / TCP 17321（入站）\n");
+        extra.push_str("若长期搜不到设备: 请检查 Windows 防火墙是否已放行上述端口入站\n");
+        extra.push_str(&format!("已自动连接: {}\n", rt.is_paired()));
         extra.push_str(&format!("设备 ID: {}\n", rt.device_id()));
         let trusted = rt.trusted_devices();
         extra.push_str(&format!(
@@ -762,6 +771,7 @@ pub fn run() {
             sync_pair,
             sync_is_paired,
             sync_device_id,
+            sync_trusted_devices,
             sync_recent_logs,
             config_get,
             copy_background_image,
@@ -961,6 +971,7 @@ pub fn run() {
             sync_pair,
             sync_is_paired,
             sync_device_id,
+            sync_trusted_devices,
             sync_recent_logs,
             config_get,
             config_save,

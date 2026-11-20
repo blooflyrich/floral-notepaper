@@ -1673,14 +1673,20 @@ export function MainWindow({
           // 旧 base64 图片：直接作为底图；保存时会自动另存为独立附件（迁移）。
           dataUrl = src;
         } else {
+          // 后端 attachments_get 已兼容旧版 `images/_shared/...` 布局，
+          // 因此旧笔记里的图片也能点开编辑，不再报「找不到文件」。
           const bytes = await getAttachment(src);
           const ext = extensionFromSource(src);
           dataUrl = bytesToDataUrl(new Uint8Array(bytes), `image/${ext === "jpg" ? "jpeg" : ext}`);
-          hasOriginal = true;
+          // 只有新附件布局才有 originals/ 备份；旧布局/内联 base64 不显示「恢复原图」。
+          hasOriginal = /(^|\/)attachments\//.test(src);
         }
         setImageEditSession({ src, dataUrl, hasOriginal });
       } catch (err) {
-        showToast(getErrorMessage(err), "error");
+        showToast(
+          `${t("imageEditor.loadFailed", { defaultValue: "加载图片失败" })}：${getErrorMessage(err)}`,
+          "error",
+        );
       }
     },
     [t],

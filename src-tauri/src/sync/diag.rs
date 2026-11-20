@@ -28,6 +28,10 @@ pub struct DiagEntry {
 pub struct DiagLog {
     file: Option<PathBuf>,
     entries: Arc<Mutex<VecDeque<DiagEntry>>>,
+    /// 文件追加写必须串行：后台同步、被动会话、去抖触发会并发调用 log()。
+    /// 原先只锁内存队列、文件各自 open+writeln!，实测 Windows 上出现两行
+    /// 内容交织（时间戳插进另一行中间），诊断日志因此不可信。
+    write_lock: Arc<Mutex<()>>,
     capacity: usize,
 }
 
@@ -36,6 +40,7 @@ impl DiagLog {
         Self {
             file,
             entries: Arc::new(Mutex::new(VecDeque::with_capacity(200))),
+            write_lock: Arc::new(Mutex::new(())),
             capacity: 200,
         }
     }
@@ -55,15 +60,18 @@ impl DiagLog {
             }
         }
         if let Some(path) = &self.file {
+            // 先拼好完整一行，再在写锁内一次性 write_all，避免格式化片段
+            // 被另一个线程的写入切开。
+            let line = format!(
+                "{} [{}/{}] {}\n",
+                entry.at, entry.phase, entry.level, entry.message
+            );
+            let _guard = self.write_lock.lock().expect("diag write lock poisoned");
             if let Some(parent) = path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
             if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(
-                    f,
-                    "{} [{}/{}] {}",
-                    entry.at, entry.phase, entry.level, entry.message
-                );
+                let _ = f.write_all(line.as_bytes());
             }
         }
     }
@@ -77,6 +85,7 @@ impl DiagLog {
         let mut list = self.entries.lock().expect("diag lock poisoned");
         list.clear();
         if let Some(path) = &self.file {
+            let _guard = self.write_lock.lock().expect("diag write lock poisoned");
             let _ = fs::write(path, "");
         }
     }
@@ -111,6 +120,47 @@ mod tests {
         log.log(SyncPhase::Commit, "info", "写入 3 篇笔记");
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("写入 3 篇笔记"));
+        let _ = fs::remove_file(path);
+    }
+
+    /// 回归：后台同步 / 被动会话 / 去抖触发会并发写日志。
+    /// 修复前两行会交织成 `... [SelfHeal/info] 2026-...本机状态健康 ...`，
+    /// 导致真机排障日志不可读。
+    #[test]
+    fn diag_concurrent_writes_keep_every_line_intact() {
+        let path = std::env::temp_dir().join(format!(
+            "floral-diag-concurrent-{}-{}.log",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let log = DiagLog::new(Some(path.clone()));
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    for n in 0..50 {
+                        log.log(SyncPhase::Connect, "info", format!("thread-{i}-line-{n}"));
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let content = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 400, "应完整写入 400 行");
+        for line in &lines {
+            assert!(
+                line.matches('[').count() == 1
+                    && line.contains(" [Connect/info] thread-")
+                    && line.matches("thread-").count() == 1,
+                "日志行发生交织: {line}"
+            );
+        }
         let _ = fs::remove_file(path);
     }
 }

@@ -48,6 +48,11 @@ impl AttachmentStore {
     }
 
     /// 读取附件字节。reference 形如 `/attachments/xxx.png` 或 `xxx.png`。
+    ///
+    /// 兼容旧版图片布局：v1.2.5 之前插入的图片存在 `images/_shared/` 或
+    /// `images/<note_id>/`，正文只写了相对路径，从未迁移到 attachments/。
+    /// 预览层能按 data_dir 拼出 URL 正常显示，但图片编辑器走 `attachments_get`
+    /// 读字节，旧引用会 ENOENT。这里按布局分流，让旧图也能点开编辑。
     pub fn get(&self, reference: &str) -> Result<Vec<u8>, DataError> {
         // 整串校验，拒绝任何路径穿越序列（如 /attachments/../../secret）
         if reference.contains("..") || reference.contains('\\') || reference.contains('\0') {
@@ -56,7 +61,17 @@ impl AttachmentStore {
                 format!("非法的附件引用: {reference}"),
             ));
         }
-        let name = reference.rsplit('/').next().unwrap_or("");
+        let normalized = reference.trim_start_matches('/');
+        if let Some(rel) = normalized.strip_prefix("images/") {
+            if rel.is_empty() || rel.ends_with('/') {
+                return Err(DataError::new(
+                    "invalidAttachmentRef",
+                    format!("非法的图片引用: {reference}"),
+                ));
+            }
+            return Ok(fs::read(self.data_dir.join("images").join(rel))?);
+        }
+        let name = normalized.rsplit('/').next().unwrap_or("");
         if !is_safe_file_name(name) {
             return Err(DataError::new(
                 "invalidAttachmentRef",
@@ -189,6 +204,29 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn get_reads_legacy_images_shared_layout_for_image_editor() {
+        // v1.2.5 之前插入的图片在 data_dir/images/_shared/，正文引用
+        // `images/_shared/<hash>.png`。预览按 data_dir 拼 URL 能显示，但点击
+        // 进图片编辑器时 attachments_get 只查 attachments/ → ENOENT。
+        let dir = temp_data_dir("legacy");
+        let shared = dir.join("images").join("_shared");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("a.png"), b"legacy-png-bytes").unwrap();
+        let store = AttachmentStore::new(dir.clone());
+
+        assert_eq!(
+            store.get("images/_shared/a.png").unwrap(),
+            b"legacy-png-bytes"
+        );
+        assert_eq!(
+            store.get("/images/_shared/a.png").unwrap(),
+            b"legacy-png-bytes"
+        );
+        assert!(store.get("images/_shared/../secret.png").is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

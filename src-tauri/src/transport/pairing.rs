@@ -1,11 +1,12 @@
-//! 加密配对（需求 2.1）：一次性配对码派生预共享密钥（PSK），
-//! ChaCha20-Poly1305 加密每条消息，并提供设备校验。
+//! 加密配对（需求 2.1）：ChaCha20-Poly1305 加密每条消息，并提供设备校验。
 //!
 //! 分层约束：本模块属于传输层。它包装原始 [Channel]，对上仍暴露 [Channel]
 //! 接口（明文帧），编排层不感知加密细节。发现层找到谁、加不加密无关；
 //! 认证只在连接建立后进行。
 //!
-//! 无账号、无服务器：配对码由用户在两端各输入一次，之后 PSK 落盘自动信任。
+//! 无账号、无服务器、无配对码：两端通过 UDP 广播各自持有同一对设备 ID，
+//! 由 ID 排序后确定性派生 PSK（两端算出同一个值，无需传输密钥），自动写入
+//! 信任列表并持久化。用户打开两台设备即完成「配对」，全程无输入。
 
 use async_trait::async_trait;
 use chacha20poly1305::{
@@ -22,15 +23,16 @@ use crate::transport::{channel::Channel, error::TransportError, peer::Peer};
 /// nonce 长度（ChaCha20-Poly1305 标准 96 位）。
 const NONCE_LEN: usize = 12;
 
-/// 从 6 位配对码与两端设备 ID（排序后）派生 32 字节密钥。
-/// 双方输入相同配对码 + 相同 device_id 集合 → 派生出相同 PSK，无需传输密钥本身。
-pub fn derive_psk(pair_code: &str, device_a: &str, device_b: &str) -> [u8; 32] {
+/// 仅由两端设备 ID（排序后）确定性派生 32 字节密钥。
+///
+/// 局域网自动配对的核心：UDP 广播让两端都握有 {本机 ID, 对端 ID} 这同一集合，
+/// 排序后输入完全一致 → 两端算出同一个 PSK，无需用户输入配对码、无需传输密钥。
+/// 前缀用 v2 与旧版「配对码派生」区隔，升级时旧凭据会被自动清除重建。
+pub fn derive_psk(device_a: &str, device_b: &str) -> [u8; 32] {
     let mut ids = [device_a, device_b];
     ids.sort_unstable();
     let mut hasher = Sha256::new();
-    hasher.update(b"floral-lan-sync-v1|");
-    hasher.update(pair_code.trim().as_bytes());
-    hasher.update(b"|");
+    hasher.update(b"floral-lan-sync-v2|");
     hasher.update(ids[0].as_bytes());
     hasher.update(b"|");
     hasher.update(ids[1].as_bytes());
@@ -95,6 +97,9 @@ pub struct PairingRecord {
     pub psk_hex: String,
     #[serde(default)]
     pub trusted_devices: BTreeSet<String>,
+    /// 是否由「自动配对」写入。缺省 false = 旧版配对码时代的凭据，升级时必须重建。
+    #[serde(default)]
+    pub auto_paired: bool,
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -147,25 +152,35 @@ impl PairingStore {
             .map_err(|e| TransportError::new("io", format!("写入配对信息失败: {e}")))
     }
 
-    /// 用配对码建立与新设备的配对，成功后 PSK 落盘、设备加入信任列表。
-    pub fn pair(&self, pair_code: &str, local_id: &str, peer: &Peer) -> Result<[u8; 32], TransportError> {
-        if !is_valid_pair_code(pair_code) {
-            return Err(TransportError::new("pair_code", "配对码必须是 6 位数字"));
-        }
-        let psk = derive_psk(pair_code, local_id, &peer.device_id);
+    /// 自动配对：局域网发现到唯一对端后调用，无需任何用户输入。
+    ///
+    /// PSK 只由两端 ID 派生，因此两端各自调用会得到完全相同的值；旧版由配对码
+    /// 派生的凭据（`auto_paired=false`）或对端变化时会自动重建，用户无需自救。
+    pub fn auto_pair(&self, local_id: &str, peer_id: &str) -> Result<[u8; 32], TransportError> {
+        let psk = derive_psk(local_id, peer_id);
         let mut record = self.load().unwrap_or(PairingRecord {
             psk_hex: hex_encode(&psk),
             trusted_devices: BTreeSet::new(),
+            auto_paired: true,
         });
-        // 若已有 PSK，必须用同一配对码派生结果一致，防止误配不同网络
-        let existing = hex_decode(&record.psk_hex)
-            .ok_or_else(|| TransportError::new("pairing", "已存 PSK 损坏"))?;
-        if existing != psk {
-            return Err(TransportError::new("pairing", "配对码与已配对网络不一致"));
+        if !record.auto_paired || hex_decode(&record.psk_hex) != Some(psk) {
+            record.psk_hex = hex_encode(&psk);
+            record.auto_paired = true;
+            record.trusted_devices.clear();
         }
-        record.trusted_devices.insert(peer.device_id.clone());
+        record.trusted_devices.insert(peer_id.to_string());
         self.save(&record)?;
         Ok(psk)
+    }
+
+    /// 兼容旧命令签名：忽略配对码，直接走自动配对。
+    pub fn pair(&self, _pair_code: &str, local_id: &str, peer: &Peer) -> Result<[u8; 32], TransportError> {
+        self.auto_pair(local_id, &peer.device_id)
+    }
+
+    /// 凭据是否已是新版自动配对写入的（升级自愈判据）。
+    pub fn is_auto_paired(&self) -> bool {
+        self.load().map(|r| r.auto_paired).unwrap_or(false)
     }
 
     /// 清除旧配对凭据，供「重新配对」使用。
@@ -285,6 +300,15 @@ impl<C: Channel> Channel for SecureChannel<C> {
 mod tests {
     use super::*;
 
+    fn temp_store(tag: &str) -> (PairingStore, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "floral-pairing-{tag}-{}-{}.json",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        (PairingStore::new(path.clone()), path)
+    }
+
     #[test]
     fn pair_code_generation_and_validation() {
         let code = generate_pair_code();
@@ -296,21 +320,26 @@ mod tests {
 
     #[test]
     fn both_devices_derive_same_psk_regardless_of_id_order() {
-        let a = derive_psk("123456", "dev-a", "dev-b");
-        let b = derive_psk("123456", "dev-b", "dev-a");
-        assert_eq!(a, b);
+        let a = derive_psk("dev-a", "dev-b");
+        let b = derive_psk("dev-b", "dev-a");
+        assert_eq!(a, b, "两端无需配对码也能算出同一 PSK");
     }
 
     #[test]
-    fn different_pair_code_yields_different_psk() {
-        let a = derive_psk("123456", "dev-a", "dev-b");
-        let b = derive_psk("654321", "dev-a", "dev-b");
+    fn different_peer_yields_different_psk() {
+        let a = derive_psk("dev-a", "dev-b");
+        let b = derive_psk("dev-a", "dev-c");
         assert_ne!(a, b);
     }
 
     #[test]
+    fn psk_is_stable_across_restarts() {
+        assert_eq!(derive_psk("dev-a", "dev-b"), derive_psk("dev-a", "dev-b"));
+    }
+
+    #[test]
     fn encrypt_decrypt_round_trip_and_tamper_detection() {
-        let psk = derive_psk("123456", "dev-a", "dev-b");
+        let psk = derive_psk("dev-a", "dev-b");
         let framed = encrypt(&psk, b"hello sync").unwrap();
         assert_eq!(decrypt(&psk, &framed).unwrap(), b"hello sync");
 
@@ -319,73 +348,85 @@ mod tests {
         tampered[last] ^= 0xff;
         assert!(decrypt(&psk, &tampered).is_err(), "篡改必须被认证标签检出");
 
-        let wrong_psk = derive_psk("000000", "dev-a", "dev-b");
+        let wrong_psk = derive_psk("dev-a", "dev-c");
         assert!(decrypt(&wrong_psk, &framed).is_err(), "错误密钥必须解密失败");
     }
 
     #[test]
-    fn pairing_store_round_trip_and_device_trust() {
-        let path = std::env::temp_dir().join(format!(
-            "floral-pairing-{}-{}.json",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        let store = PairingStore::new(path.clone());
-        let peer = Peer::new("dev-b", "192.168.1.9", 17321);
-        let psk = store.pair("123456", "dev-a", &peer).unwrap();
+    fn auto_pair_writes_psk_and_trust() {
+        let (store, path) = temp_store("auto");
+        let psk = store.auto_pair("dev-a", "dev-b").unwrap();
         assert_eq!(store.psk(), Some(psk));
         assert!(store.is_trusted("dev-b"));
         assert!(!store.is_trusted("dev-x"));
+        assert!(store.is_auto_paired());
         let _ = fs::remove_file(path);
     }
 
     #[test]
-    fn pairing_rejects_mismatched_code_for_existing_network() {
-        let path = std::env::temp_dir().join(format!(
-            "floral-pairing-mismatch-{}-{}.json",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        let store = PairingStore::new(path.clone());
-        let peer = Peer::new("dev-b", "192.168.1.9", 17321);
-        store.pair("123456", "dev-a", &peer).unwrap();
-        let result = store.pair("654321", "dev-a", &peer);
-        assert!(result.is_err());
+    fn auto_pair_is_idempotent_on_both_sides() {
+        let (store, path) = temp_store("idem");
+        let a = store.auto_pair("dev-a", "dev-b").unwrap();
+        let b = store.auto_pair("dev-a", "dev-b").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(store.trusted_devices(), vec!["dev-b".to_string()]);
         let _ = fs::remove_file(path);
     }
 
     #[test]
-    fn reset_clears_wrong_pairing_and_allows_a_fresh_code() {
-        let path = std::env::temp_dir().join(format!(
-            "floral-pairing-reset-{}-{}.json",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        let store = PairingStore::new(path.clone());
-        // 模拟用户把 6 位配对码误当成对方设备 ID 配错了。
-        let wrong_peer = Peer::new("324367", "192.168.1.9", 17321);
-        let wrong_psk = store.pair("324367", "dev-a", &wrong_peer).unwrap();
-        assert!(store.is_trusted("324367"));
-        assert_eq!(store.trusted_devices(), vec!["324367".to_string()]);
+    fn two_sides_auto_pair_to_the_same_psk() {
+        let (a, pa) = temp_store("side-a");
+        let (b, pb) = temp_store("side-b");
+        let psk_a = a.auto_pair("dev-a", "dev-b").unwrap();
+        let psk_b = b.auto_pair("dev-b", "dev-a").unwrap();
+        assert_eq!(psk_a, psk_b, "两端各自自动配对后密钥必须一致");
+        assert_eq!(a.psk(), b.psk());
+        let _ = fs::remove_file(pa);
+        let _ = fs::remove_file(pb);
+    }
 
+    #[test]
+    fn legacy_code_derived_credentials_are_rebuilt_automatically() {
+        let (store, path) = temp_store("legacy");
+        // 模拟旧版：auto_paired 缺省 false，且信任列表里混入了配对码。
+        let mut legacy = PairingRecord {
+            psk_hex: "ab".repeat(32),
+            trusted_devices: BTreeSet::new(),
+            auto_paired: false,
+        };
+        legacy.trusted_devices.insert("324367".to_string());
+        store.save(&legacy).unwrap();
+        assert!(store.has_legacy_invalid_trust());
+        assert!(!store.is_auto_paired());
+
+        const REAL_PEER: &str = "e78a4c6d-819b-4ddf-8eda-fc181f9406c9";
+        let psk = store.auto_pair("dev-a", REAL_PEER).unwrap();
+        assert_eq!(store.psk(), Some(psk));
+        assert!(store.is_auto_paired());
+        assert_eq!(store.trusted_devices(), vec![REAL_PEER.to_string()]);
+        assert!(!store.has_legacy_invalid_trust());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn changing_peer_rebuilds_psk_and_trust_list() {
+        let (store, path) = temp_store("replace");
+        let first = store.auto_pair("dev-a", "dev-b").unwrap();
+        let second = store.auto_pair("dev-a", "dev-c").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(store.trusted_devices(), vec!["dev-c".to_string()]);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn reset_clears_everything() {
+        let (store, path) = temp_store("reset");
+        store.auto_pair("dev-a", "dev-b").unwrap();
         store.reset().unwrap();
-        assert!(store.psk().is_none(), "重置后不应再有 PSK");
+        assert!(store.psk().is_none());
         assert!(store.trusted_devices().is_empty());
-
-        // 用真实对端 ID + 新码重新配对必须成功，且信任列表换成真实 ID。
-        let real_peer = Peer::new("dev-b-uuid", "192.168.1.9", 17321);
-        let new_psk = store.pair("854423", "dev-a", &real_peer).unwrap();
-        assert_ne!(new_psk, wrong_psk);
-        assert!(store.is_trusted("dev-b-uuid"));
-        assert!(!store.is_trusted("324367"));
+        assert!(!store.is_auto_paired());
         let _ = fs::remove_file(path);
-    }
-
-    #[test]
-    fn both_sides_derive_same_psk_with_each_others_real_id() {
-        let a = derive_psk("854423", "dev-a", "dev-b-uuid");
-        let b = derive_psk("854423", "dev-b-uuid", "dev-a");
-        assert_eq!(a, b, "两端各自发现对方真实 ID 后必须派生出同一 PSK");
     }
 
     #[test]
@@ -394,26 +435,5 @@ mod tests {
         assert!(!is_uuid_device_id("324367"));
         assert!(!is_uuid_device_id(""));
         assert!(!is_uuid_device_id("dev-a"));
-    }
-
-    #[test]
-    fn legacy_invalid_trust_is_detected_and_clears_after_reset() {
-        let path = std::env::temp_dir().join(format!(
-            "floral-pairing-legacy-{}-{}.json",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        let store = PairingStore::new(path.clone());
-        store
-            .pair(
-                "324367",
-                "b703bac9-7870-4a13-8736-afaf19459a42",
-                &Peer::new("324367", "192.168.1.9", 17321),
-            )
-            .unwrap();
-        assert!(store.has_legacy_invalid_trust());
-        store.reset().unwrap();
-        assert!(!store.has_legacy_invalid_trust());
-        let _ = fs::remove_file(path);
     }
 }

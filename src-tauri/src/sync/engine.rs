@@ -31,6 +31,10 @@ use crate::transport::{
 };
 
 const STAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// TCP 建连单独用短超时：局域网内 6s 足够。旧版复用 20s，一旦对端离线
+/// 或被防火墙阻断，后台 12s 一轮的触发会全部撞上并发锁被 Skipped，
+/// 表现为「点了立即同步没反应」且手机持续耗电。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// 同步引擎。D 为数据层存储，T 为可替换的传输层（局域网/mock）。
 pub struct SyncEngine<D: SyncDataStore, T: PeerTransport> {
@@ -150,22 +154,32 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             format!("发现对端 {} ({})", peer.device_id, peer.addr()),
         );
 
-        // 设备校验：已配对网络只信任信任列表内的设备。
+        // 自动信任：局域网发现到唯一对端就直接写入凭据，用户无需配对码。
+        // 两端各自用 {本机ID, 对端ID} 派生同一个 PSK，不会不一致。
         if let Some(pairings) = &self.pairings {
-            if pairings.psk().is_some() && !pairings.is_trusted(&peer.device_id) {
-                self.diag.log(
-                    SyncPhase::Connect,
-                    "warn",
-                    format!("对端 {} 未通过配对校验", peer.device_id),
-                );
-                return SyncResult::NotTrusted {
-                    reason: "对端设备未配对".into(),
-                };
+            if !pairings.is_trusted(&peer.device_id) {
+                match pairings.auto_pair(&local_id, &peer.device_id) {
+                    Ok(_) => self.diag.log(
+                        SyncPhase::Connect,
+                        "info",
+                        format!("已自动连接设备 {}（无需配对码）", peer.device_id),
+                    ),
+                    Err(e) => {
+                        self.diag.log(
+                            SyncPhase::Connect,
+                            "warn",
+                            format!("自动建立连接失败: {e}"),
+                        );
+                        return SyncResult::NotTrusted {
+                            reason: format!("自动建立连接失败: {e}"),
+                        };
+                    }
+                }
             }
         }
 
         let mut channel = match tokio::time::timeout(
-            STAGE_TIMEOUT,
+            CONNECT_TIMEOUT,
             self.transport.connect(&peer),
         )
         .await
@@ -497,11 +511,26 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         if !expected_peer.is_empty() && peer_id != expected_peer {
             return self.fail(SyncPhase::Connect, &SyncError::new("handshake", "对端设备 ID 与预期不符"));
         }
-        // 已配对网络只接受信任列表内的设备。
+        // 自动信任入站设备（与主动端对称），无需用户预先配对。
         if let Some(pairings) = &self.pairings {
-            if pairings.psk().is_some() && !pairings.is_trusted(&peer_id) {
-                self.diag.log(SyncPhase::Connect, "warn", format!("拒绝未配对设备 {peer_id} 的入站连接"));
-                return SyncResult::NotTrusted { reason: "入站设备未配对".into() };
+            if !pairings.is_trusted(&peer_id) {
+                match pairings.auto_pair(&local_id, &peer_id) {
+                    Ok(_) => self.diag.log(
+                        SyncPhase::Connect,
+                        "info",
+                        format!("已自动接受设备 {peer_id}（无需配对码）"),
+                    ),
+                    Err(e) => {
+                        self.diag.log(
+                            SyncPhase::Connect,
+                            "warn",
+                            format!("自动建立入站连接失败: {e}"),
+                        );
+                        return SyncResult::NotTrusted {
+                            reason: format!("自动建立入站连接失败: {e}"),
+                        };
+                    }
+                }
             }
         }
         if let Err(r) = self.send_env(channel, &Envelope::Hello { device_id: local_id.clone() }, SyncPhase::Connect).await {

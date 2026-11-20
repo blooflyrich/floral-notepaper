@@ -3,9 +3,10 @@
 //! 本文件是唯一同时依赖 tauri 与 sync/transport 的胶水层，
 //! sync/transport/data 三层保持零 tauri 依赖，可独立单测。
 //!
-//! 触发策略（需求 2.1）：
-//! - 桌面端：启动后、新设备上线、本地笔记变更后去抖、网络变化时触发；
-//! - 移动端：仅打开 App 时同步一次（不常驻后台、不请求常驻权限）。
+//! 触发策略（需求 2.1「同一 WiFi 下自动点对点同步」）：
+//! - 两端启动后常驻 UDP 发现 + TCP 监听，自动发现唯一对端并自动建立信任（无需配对码）；
+//! - 后台每 12s 一轮同步、本地笔记变更后去抖同步（桌面与手机一致）；
+//! - 不引入账号/云服务，设备 ID 即本机身份，凭据全部落在各自私有目录。
 
 use std::sync::{Arc, RwLock};
 
@@ -52,6 +53,8 @@ pub struct SyncRuntime {
     last_change: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     /// 去抖待触发任务句柄（新变更会 abort 上一个，重新计时）。
     debounce_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+    /// 后台「自动信任 + 周期同步」任务句柄，关闭总开关时一并中止。
+    background_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
     app: AppHandle,
 }
 
@@ -80,18 +83,17 @@ impl SyncRuntime {
 
         let diag = DiagLog::new(Some(sync_dir.join("diagnostics.log")));
 
-        // v1.2.3 及更早版本要求手填「对方设备 ID」，实测会被填成 6 位配对码，
-        // 使信任列表与 PSK 全部配错、每轮同步都「未通过配对校验」。升级后自动
-        // 清掉这类坏记录，让界面回到「未配对」，引导两端用同一个新码重新配对。
-        if pairings.has_legacy_invalid_trust() {
-            let bad = pairings.trusted_devices().join(", ");
+        // v1.2.5 及更早版本要求两端手填同一个 6 位配对码，实测两端各填各的
+        // （057620 / 420827）导致 PSK 不一致、每轮「密钥不匹配」。升级到自动
+        // 配对时清掉这类旧凭据，由后台发现对端后自动重建，用户无需任何操作。
+        if pairings.psk().is_some()
+            && (pairings.has_legacy_invalid_trust() || !pairings.is_auto_paired())
+        {
             match pairings.reset() {
                 Ok(()) => diag.log(
                     SyncPhase::Connect,
-                    "warn",
-                    format!(
-                        "检测到旧版错误配对记录（{bad}），已自动清除；请在两端用同一个配对码重新配对"
-                    ),
+                    "info",
+                    "检测到旧版配对码凭据，已自动切换到局域网自动连接（无需配对码）",
                 ),
                 Err(e) => diag.log(
                     SyncPhase::Connect,
@@ -121,17 +123,17 @@ impl SyncRuntime {
             accept_task: Arc::new(std::sync::Mutex::new(None)),
             last_change: Arc::new(std::sync::Mutex::new(None)),
             debounce_task: Arc::new(std::sync::Mutex::new(None)),
+            background_task: Arc::new(std::sync::Mutex::new(None)),
             app,
         })
     }
 
-    /// App 启动时调用。总开关开启则启动发现循环与被动 accept 循环，并触发首轮同步。
+    /// App 启动时调用。总开关开启则启动发现循环、被动 accept 循环、自动信任与周期同步。
     pub fn start(&self) {
         let enabled = self.settings.read().map(|s| s.enabled).unwrap_or(true);
         if enabled {
             self.start_runtime();
         }
-        // 移动端策略：仅打开 App 时同步一次，不常驻后台（此处 start 只在 App 打开时调用一次）。
     }
 
     /// 在 Tokio 运行时中启动局域网收发。
@@ -156,23 +158,40 @@ impl SyncRuntime {
         let pairings = self.pairings.clone();
         let diag = self.diag.clone();
         let accept_task = self.accept_task.clone();
-        let round_engine = self.engine.clone();
         let app = self.app.clone();
+        let bg_engine = self.engine.clone();
+        let bg_transport = self.transport.clone();
+        let bg_pairings = self.pairings.clone();
+        let bg_settings = self.settings.clone();
+        let bg_diag = self.diag.clone();
+        let bg_app = self.app.clone();
+        let bg_task = self.background_task.clone();
         tauri::async_runtime::spawn(async move {
             let _ = ready_rx.await;
             spawn_accept_loop(engine, pairings, diag, accept_task);
-            spawn_round(round_engine, app);
+            spawn_background_sync(
+                bg_engine.clone(),
+                bg_transport,
+                bg_pairings,
+                bg_settings,
+                bg_diag,
+                bg_app.clone(),
+                bg_task,
+            );
+            // 首轮稍等：两端需要几秒互相发现并写入自动信任凭据，避免第一帧
+            // 出现「一端已加密、另一端仍明文」的窗口期。周期轮次会持续重跑。
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            spawn_round(bg_engine, app);
         });
     }
 
-    /// 触发一轮主动同步（去抖由前端调用节奏控制，引擎并发锁负责防重）。
-    pub fn trigger(&self) {
-        spawn_round(self.engine.clone(), self.app.clone());
+    /// 手动触发一轮同步并**返回真实结果**（前端据此显示成功/失败，不再是空转）。
+    pub async fn trigger(&self) -> crate::sync::model::SyncResult {
+        self.engine.run_round().await
     }
 
     /// 本地笔记发生变更时调用：总开关开启则去抖后自动触发一轮同步。
-    /// 连续保存会取消上一个待触发任务并重新计时，避免频繁同步。
-    /// 移动端策略：仅打开 App 时同步一次，故移动端忽略变更通知（由前端不调用或关闭开关控制）。
+    /// 连续保存会取消上一个待触发任务并重新计时，避免频繁同步。桌面与手机一致。
     pub fn notify_local_change(&self) {
         let enabled = self.settings.read().map(|s| s.enabled).unwrap_or(false);
         if !enabled {
@@ -225,8 +244,13 @@ impl SyncRuntime {
         if enabled {
             self.start_runtime();
         } else {
-            // 关闭后完全不广播、不监听、不连接：取消待触发的去抖任务 + 停循环。
+            // 关闭后完全不广播、不监听、不连接：取消去抖与后台周期任务 + 停循环。
             if let Ok(mut guard) = self.debounce_task.lock() {
+                if let Some(handle) = guard.take() {
+                    handle.abort();
+                }
+            }
+            if let Ok(mut guard) = self.background_task.lock() {
                 if let Some(handle) = guard.take() {
                     handle.abort();
                 }
@@ -254,19 +278,11 @@ impl SyncRuntime {
         generate_pair_code()
     }
 
-    /// 用 6 位配对码建立配对。
+    /// 兼容旧版「配对」命令：忽略配对码，立即发现唯一对端并自动建立信任。
     ///
-    /// 关键：PSK 由「配对码 + 两端真实 device_id」派生，信任列表也按真实 ID 校验。
-    /// 旧版要求用户手抄 36 位对方 UUID，实测会被填成配对码本身，导致两端 PSK
-    /// 不同、信任列表里存的是 6 位数字，每轮同步都「未通过配对校验」。现在改为
-    /// 自动从局域网发现取对端真实 ID，用户只需在两端输入同一个码。
-    ///
-    /// `peer_id` 仅保留作高级/兼容用途；若为空、等于本机 ID 或看起来是 6 位配对码，
-    /// 一律忽略并走自动发现，避免错误值再次污染配对凭据。
-    pub async fn pair(&self, code: &str, peer_id: Option<&str>) -> Result<String, String> {
-        if !is_valid_pair_code(code) {
-            return Err("配对码必须是 6 位数字".into());
-        }
+    /// 正常流程下后台任务每轮都会自动完成这一步；此命令只在用户手动点
+    /// 「立即连接」时用，返回实际连上的对端真实 ID。
+    pub async fn pair(&self, _code: &str, peer_id: Option<&str>) -> Result<String, String> {
         let local_id = self
             .engine
             .settings_local_id_blocking()
@@ -280,26 +296,15 @@ impl SyncRuntime {
             None => self.discover_pair_peer(&local_id).await?,
         };
 
-        // 显式重新配对：先清掉可能配错的旧凭据。否则旧 PSK 会让 PairingStore::pair
-        // 以「配对码与已配对网络不一致」拒绝，用户无法从错误状态恢复。
-        self.pairings.reset().map_err(|e| e.to_string())?;
         self.pairings
-            .pair(code, &local_id, &peer)
+            .auto_pair(&local_id, &peer.device_id)
             .map_err(|e| e.to_string())?;
-
-        {
-            let mut s = self.settings.write().map_err(|e| e.to_string())?;
-            s.pair_code = Some(code.to_string());
-        }
-        save_settings(&self.settings_path, &self.settings)?;
         self.diag.log(
             SyncPhase::Connect,
             "info",
-            format!(
-                "配对完成：配对码 {code}，对端真实设备 {}（两端需使用同一个码）",
-                peer.device_id
-            ),
+            format!("已自动连接设备 {}（无需配对码）", peer.device_id),
         );
+        let _ = self.app.emit("sync-peers-changed", ());
         Ok(peer.device_id)
     }
 
@@ -342,6 +347,73 @@ fn spawn_round(engine: Arc<Engine>, app: AppHandle) {
         let result = engine.run_round().await;
         let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
     });
+}
+
+/// 后台「自动信任 + 周期同步」循环：两端打开 App 即互相发现、自动写入凭据，
+/// 之后每 12s 主动同步一轮。总开关关闭时循环自行退出。
+///
+/// 这就是「无感同步」的全部用户可见流程——没有任何账号、配对码或手动步骤。
+/// 两台设备各自执行 `auto_pair(本机ID, 对端ID)`，ID 排序后派生出同一个 PSK。
+fn spawn_background_sync(
+    engine: Arc<Engine>,
+    transport: Arc<LanTransport>,
+    pairings: PairingStore,
+    settings: Arc<RwLock<SyncSettings>>,
+    diag: DiagLog,
+    app: AppHandle,
+    task_slot: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+) {
+    if let Ok(mut slot) = task_slot.lock() {
+        if let Some(handle) = slot.take() {
+            handle.abort();
+        }
+    }
+    let handle = tauri::async_runtime::spawn(async move {
+        let local_id = engine.settings_local_id_blocking().unwrap_or_default();
+        loop {
+            let enabled = settings.read().map(|s| s.enabled).unwrap_or(false);
+            if !enabled {
+                break;
+            }
+            // UDP 广播间隔 2s，给两端互相发现与写盘留出时间，避免首帧
+            // 「一端已加密、另一端仍明文」的窗口期。
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            match transport.discover().await {
+                Ok(peers) => {
+                    if let Ok(peer) = select_unique_peer(peers, &local_id) {
+                        if !pairings.is_auto_paired() || !pairings.is_trusted(&peer.device_id) {
+                            match pairings.auto_pair(&local_id, &peer.device_id) {
+                                Ok(_) => {
+                                    diag.log(
+                                        SyncPhase::Connect,
+                                        "info",
+                                        format!("已自动连接设备 {}（无需配对码）", peer.device_id),
+                                    );
+                                    let _ = app.emit("sync-peers-changed", ());
+                                }
+                                Err(e) => diag.log(
+                                    SyncPhase::Connect,
+                                    "warn",
+                                    format!("自动建立连接失败: {e}"),
+                                ),
+                            }
+                        }
+                    }
+                    // 0 台或多台设备时静默等待下一轮，不打扰用户。
+                }
+                Err(e) => diag.log(
+                    SyncPhase::Connect,
+                    "warn",
+                    format!("发现对端失败: {e}"),
+                ),
+            }
+            spawn_round(engine.clone(), app.clone());
+            tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        }
+    });
+    if let Ok(mut slot) = task_slot.lock() {
+        *slot = Some(handle);
+    }
 }
 
 /// 启动被动 TCP 监听循环。与 self 解耦，便于在 runtime 就绪后统一调度。
