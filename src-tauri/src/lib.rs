@@ -94,6 +94,24 @@ fn notify_sync_of_local_change(app: &AppHandle) {
     }
 }
 
+/// 显式记录本地删除墓碑：同步层据此把删除传播到对端。
+/// 不依赖「文件消失」反推删除，避免并发写入或迁移场景下的误删扩散。
+fn record_local_deletion(store: &crate::services::notes::NoteStore, id: &str) {
+    use crate::data::state::{mark_deleted, SyncStateStore};
+    let state_store = SyncStateStore::new(store.data_dir().join("sync").join("state.json"));
+    let Ok(mut state) = state_store.load_or_init() else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    // +2 留出一轮完整同步窗口，避免墓碑在本轮 watermark 推进时被立即清理。
+    let clock = state.watermarks.values().copied().max().unwrap_or(0) + 2;
+    mark_deleted(&mut state, id, now, clock, "");
+    let _ = state_store.save(&state);
+}
+
 #[tauri::command]
 fn notes_create(app: AppHandle, request: SaveNoteRequest) -> Result<Note, AppError> {
     let note = default_store()?.create_note(request)?;
@@ -112,7 +130,9 @@ fn notes_update(app: AppHandle, id: String, request: SaveNoteRequest) -> Result<
 
 #[tauri::command]
 fn notes_delete(app: AppHandle, id: String) -> Result<(), AppError> {
-    default_store()?.delete_note(&id)?;
+    let store = default_store()?;
+    store.delete_note(&id)?;
+    record_local_deletion(&store, &id);
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(())
@@ -241,6 +261,23 @@ fn images_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
     let note_id = header("x-note-id")?;
     let extension = header("x-image-ext")?;
     default_store()?.save_image(&note_id, data, &extension)
+}
+
+/// Android WebView 的 IPC 不支持 raw binary body（`images_save` 会失败）。
+/// 提供 base64 参数版本作为回退；桌面端仍走 raw payload，零拷贝更省内存。
+#[tauri::command]
+fn images_save_base64(
+    note_id: String,
+    extension: String,
+    data_b64: String,
+) -> Result<String, AppError> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let data = STANDARD.decode(data_b64.as_bytes()).map_err(|e| AppError {
+        code: "invalidPayload".into(),
+        message: format!("图片数据解码失败: {e}"),
+        details: Default::default(),
+    })?;
+    default_store()?.save_image(&note_id, &data, &extension)
 }
 
 #[tauri::command]
@@ -753,6 +790,7 @@ pub fn run() {
             categories_rename,
             categories_delete,
             images_save,
+            images_save_base64,
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,
@@ -953,6 +991,7 @@ pub fn run() {
             categories_rename,
             categories_delete,
             images_save,
+            images_save_base64,
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,

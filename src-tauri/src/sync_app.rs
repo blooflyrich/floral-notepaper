@@ -103,7 +103,12 @@ impl SyncRuntime {
             }
         }
 
-        let data_store = Arc::new(FsSyncStore::new(data_dir.clone()));
+        // v1.2.7：同步正文直接读写 UI 使用的 notes/ + metadata.json，
+        // 并持有 AppHandle 以便合并结果落盘后刷新笔记列表。
+        let data_store = Arc::new(
+            FsSyncStore::new(data_dir.clone(), store.config_dir().to_path_buf())
+                .with_app(app.clone()),
+        );
         let engine = Arc::new(SyncEngine::new(
             data_store,
             transport.clone(),

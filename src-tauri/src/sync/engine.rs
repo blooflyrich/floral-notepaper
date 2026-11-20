@@ -548,6 +548,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         };
         let fixes = self_heal(&mut local, &disk_ids, self.data.now_ms());
         if !fixes.is_empty() {
+            // 被动端此前静默自愈，误把「状态表有、磁盘无」转成墓碑时
+            // 完全无迹可循；这里补日志，便于定位删除扩散。
+            self.diag.log(
+                SyncPhase::SelfHeal,
+                "warn",
+                format!("被动端自愈修复 {} 处: {}", fixes.len(), fixes.join("; ")),
+            );
             if let Err(e) = self.data.save_state(&local).await {
                 return self.fail(SyncPhase::SelfHeal, &e);
             }

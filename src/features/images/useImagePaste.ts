@@ -44,13 +44,31 @@ export function insertTextAtCursor(
   setContent: (value: string) => void,
   text: string,
 ) {
-  const before = textarea.value.slice(0, textarea.selectionStart);
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? start;
+  const before = textarea.value.slice(0, start);
+  const after = textarea.value.slice(end);
   const needsLeadingNewline = before.length > 0 && !before.endsWith("\n");
   const insertion = (needsLeadingNewline ? "\n" : "") + text + "\n";
 
   textarea.focus();
-  document.execCommand("insertText", false, insertion);
-  setContent(textarea.value);
+  let inserted = false;
+  try {
+    inserted = document.execCommand("insertText", false, insertion);
+  } catch {
+    inserted = false;
+  }
+  if (inserted && textarea.value === before + insertion + after) {
+    setContent(textarea.value);
+    return;
+  }
+  // 部分 Android WebView 的 execCommand 不可用或返回值不可靠：
+  // 直接拼值并同步 React 状态，保证插图后正文一定落到编辑器里。
+  const next = before + insertion + after;
+  textarea.value = next;
+  const caret = before.length + insertion.length;
+  textarea.setSelectionRange(caret, caret);
+  setContent(next);
 }
 
 function getImageFiles(dataTransfer: DataTransfer): File[] {
@@ -105,10 +123,14 @@ export function useImagePaste({
           markDirty();
         }
       } catch (error) {
+        const fallback =
+          t?.("errors.imagePasteFailed", { defaultValue: "图片粘贴失败" }) ?? "图片粘贴失败";
         const message =
           error instanceof Error
             ? error.message
-            : (t?.("errors.imagePasteFailed", { defaultValue: "图片粘贴失败" }) ?? "图片粘贴失败");
+            : typeof error === "string"
+              ? error
+              : `${fallback}：${String(error ?? "")}`;
         onError?.(message);
       } finally {
         processingRef.current = false;
@@ -153,5 +175,6 @@ export function useImagePaste({
     [disabled],
   );
 
-  return { handlePaste, handleDrop, handleDragOver };
+  // processFiles 同时供剪贴板粘贴、拖放与工具栏「插入图片」按钮复用。
+  return { handlePaste, handleDrop, handleDragOver, processFiles };
 }

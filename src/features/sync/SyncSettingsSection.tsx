@@ -297,9 +297,9 @@ export function SyncSettingsSection() {
           : tr("sync.syncNow", "立即同步")}
       </button>
 
-      {/* 以下为桌面端排障项，Android 上无意义（去抖仅桌面生效、日志面向开发者）。 */}
+      {/* 去抖项仅桌面展示以保持移动端精简；诊断日志与诊断报告两端都保留，
+          排障时用户需要在 App 内直接查看日志或复制报告。 */}
       {!capabilities.mobile && (
-        <>
           <div className="flex items-center gap-2">
             <label className="text-[10px] text-ink-faint shrink-0">
               {tr("sync.debounce", "变更后去抖(ms)")}
@@ -316,6 +316,7 @@ export function SyncSettingsSection() {
               {tr("sync.debounceHint", "笔记改动后延迟触发同步")}
             </span>
           </div>
+      )}
 
           <button
             type="button"
@@ -328,7 +329,7 @@ export function SyncSettingsSection() {
           </button>
 
           {showLogs && (
-            <div className="max-h-40 overflow-auto rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2 py-1.5 space-y-0.5">
+            <div className="max-h-56 overflow-auto rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2 py-1.5 space-y-0.5">
               {logs.length === 0 ? (
                 <p className="text-[10px] text-ink-ghost">
                   {tr("sync.noLogs", "暂无日志，触发一轮同步后查看")}
@@ -387,9 +388,6 @@ export function SyncSettingsSection() {
               />
             </div>
           )}
-        </>
-      )}
-
       {notice && <p className="text-[10px] text-ink-faint px-0.5">{notice}</p>}
     </section>
   );

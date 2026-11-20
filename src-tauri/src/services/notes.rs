@@ -898,6 +898,125 @@ impl NoteStore {
         Ok(())
     }
 
+    // ===== 同步桥接（v1.2.7）=====
+    // 同步引擎原先使用 data_dir/sync/docs/<id>.md 作为正文副本，但 UI 读的是
+    // notes/ + metadata.json。两套数据从未联动，导致 state.docs 恒为空、
+    // 每轮 diff 全 0（「同步成功」却一条笔记也不传）。这里把正文读写直接
+    // 接到 NoteStore 的主存储，让同步与 UI 始终看到同一份数据。
+    // 刻意不调用 ensure_storage()：它会读写 config.json 并可能触发目录迁移，
+    // 同步后台每 12s 一轮，不应产生这类副作用。
+
+    /// 列出磁盘上真实存在的笔记 (doc_id, 正文)，供同步层做内容哈希对账。
+    pub(crate) fn sync_snapshot(&self) -> Result<Vec<(String, String)>, AppError> {
+        let metadata = self.load_metadata()?;
+        let mut out = Vec::with_capacity(metadata.notes.len());
+        for note in metadata.notes {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if let Ok(content) = fs::read_to_string(&path) {
+                out.push((note.id, content));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 读取单篇正文；笔记不存在时返回 None（区别于读取失败）。
+    pub(crate) fn sync_read(&self, id: &str) -> Result<Option<String>, AppError> {
+        let metadata = self.load_metadata()?;
+        let Some(note) = metadata.notes.into_iter().find(|n| n.id == id) else {
+            return Ok(None);
+        };
+        let path = self.note_path_in_category(&note.file_name, &note.category);
+        if !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some(fs::read_to_string(&path)?))
+    }
+
+    /// 把同步合并结果写回用户真正看到的笔记。
+    /// 已存在：保留标题/分类（避免远端覆盖本地重命名），只更新正文与统计。
+    /// 不存在（对端新建）：生成一条最小元数据，标题取正文首个非空行。
+    pub(crate) fn sync_write(&self, id: &str, content: &str) -> Result<(), AppError> {
+        let notes_dir = self.notes_dir();
+        fs::create_dir_all(&notes_dir)?;
+        let mut metadata_file = self.load_metadata()?;
+        let now = Utc::now();
+        let plain = sync_plain_text(content);
+        let path = if let Some(note) = metadata_file.notes.iter_mut().find(|n| n.id == id) {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            note.updated_at = now;
+            note.word_count = count_words(content);
+            note.preview = plain.chars().take(80).collect();
+            // 自愈：早期版本把 HTML / Markdown 源码当标题，列表里全是 <p><br></p>。
+            if note.title.contains('<') || note.title.contains("![](") || note.title.trim().is_empty() {
+                let cleaned: String = plain.chars().take(60).collect();
+                note.title = if cleaned.is_empty() {
+                    "同步笔记".to_string()
+                } else {
+                    cleaned
+                };
+            }
+            path
+        } else {
+            let cleaned: String = plain.chars().take(60).collect();
+            let title = if cleaned.is_empty() {
+                "同步笔记".to_string()
+            } else {
+                cleaned
+            };
+            let file_name = format!("{id}.md");
+            metadata_file.notes.push(NoteMetadata {
+                id: id.to_string(),
+                title,
+                file_name: file_name.clone(),
+                category: String::new(),
+                created_at: now,
+                updated_at: now,
+                word_count: count_words(content),
+                preview: plain.chars().take(80).collect(),
+            });
+            notes_dir.join(file_name)
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // 原子替换：避免同步后台与编辑器同写时出现半截正文。
+        let tmp = path.with_extension("md.tmp");
+        fs::write(&tmp, content)?;
+        fs::rename(&tmp, &path)?;
+        self.save_metadata(&metadata_file)?;
+        Ok(())
+    }
+
+    /// 磁盘上真实存在的笔记 id（只判断文件存在，不读取内容）。
+    /// 供同步自愈使用：文件被其他进程短暂占用而读失败时，不应被误判为「已删除」。
+    pub(crate) fn sync_doc_ids(&self) -> Result<Vec<String>, AppError> {
+        let metadata = self.load_metadata()?;
+        Ok(metadata
+            .notes
+            .into_iter()
+            .filter(|note| {
+                self.note_path_in_category(&note.file_name, &note.category)
+                    .exists()
+            })
+            .map(|note| note.id)
+            .collect())
+    }
+
+    /// 同步侧物理删除：不进回收站（删除由墓碑机制负责传播），同时移除元数据。
+    pub(crate) fn sync_delete(&self, id: &str) -> Result<(), AppError> {
+        let mut metadata_file = self.load_metadata()?;
+        let Some(index) = metadata_file.notes.iter().position(|n| n.id == id) else {
+            return Ok(());
+        };
+        let note = metadata_file.notes.remove(index);
+        let path = self.note_path_in_category(&note.file_name, &note.category);
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        self.save_metadata(&metadata_file)?;
+        Ok(())
+    }
+
     // ===== 数据层附件能力（attachments/ 独立文件 + content hash 判重）=====
     // 旧的 images/{note_id}/ 逻辑完整保留以兼容历史数据与前端现有调用，
     // 新能力供后续图片编辑器与局域网增量同步使用。
@@ -1714,6 +1833,70 @@ fn preview(content: &str) -> String {
         .chars()
         .take(80)
         .collect()
+}
+
+/// 同步侧生成标题/摘要用的纯文本：剥离 HTML 标签与 Markdown 图片语法。
+/// 旧笔记正文常是 HTML 与 Markdown 混排，直接截取会把 `<p><br></p>`、
+/// `![](images/_shared/xxx.png)` 当成标题显示在列表里。
+fn sync_plain_text(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut chars = content.chars().peekable();
+    let mut in_html_tag = false;
+    while let Some(ch) = chars.next() {
+        if in_html_tag {
+            if ch == '>' {
+                in_html_tag = false;
+            }
+            continue;
+        }
+        match ch {
+            '<' => in_html_tag = true,
+            // Markdown 图片 ![alt](url)：整段丢弃，用「图片」占位。
+            '!' if chars.peek() == Some(&'[') => {
+                chars.next();
+                let mut depth = 1usize;
+                while let Some(c) = chars.next() {
+                    if c == '[' {
+                        depth += 1;
+                    } else if c == ']' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+                if chars.peek() == Some(&'(') {
+                    chars.next();
+                    let mut parens = 1usize;
+                    while let Some(c) = chars.next() {
+                        if c == '(' {
+                            parens += 1;
+                        } else if c == ')' {
+                            parens -= 1;
+                            if parens == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                out.push_str(" [图片] ");
+            }
+            '`' => {}
+            '\n' | '\r' => out.push(' '),
+            c if c.is_whitespace() => {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    let cleaned = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn id_from_file_name(file_name: &str) -> Option<String> {

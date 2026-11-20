@@ -8,7 +8,7 @@ import {
   Suspense,
   lazy,
 } from "react";
-import type { MouseEvent } from "react";
+import type { MouseEvent, ChangeEvent } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -1764,6 +1764,7 @@ export function MainWindow({
     handlePaste: imagePasteHandler,
     handleDrop: imageDropHandler,
     handleDragOver: imageDragOverHandler,
+    processFiles: processImageFiles,
   } = useImagePaste({
     noteId: selectedId,
     textareaRef: contentRef,
@@ -1774,6 +1775,24 @@ export function MainWindow({
     onError: showToast,
     t,
   });
+
+  // 移动端没有剪贴板/拖放入口，工具栏通过系统文件选择器插入图片。
+  // 复用 useImagePaste 的 processFiles，写盘与正文引用格式与桌面完全一致。
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const handlePickImages = useCallback(() => {
+    imageInputRef.current?.click();
+  }, []);
+  const handleImageInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(event.target.files ?? []).filter((file) =>
+        file.type.startsWith("image/"),
+      );
+      // 清空 value，允许连续选择同一个文件。
+      event.target.value = "";
+      if (files.length > 0) void processImageFiles(files);
+    },
+    [processImageFiles],
+  );
 
   const handleCleanUnusedImages = async () => {
     if (!selectedId || isExternal) return;
@@ -3164,6 +3183,46 @@ export function MainWindow({
                             {button.label}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          title={t("main.toolbar.insertImage", { defaultValue: "插入图片" })}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={handlePickImages}
+                          disabled={isExternal}
+                          className="w-6 h-6 flex items-center justify-center rounded text-[11px] text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer disabled:opacity-40 shrink-0"
+                        >
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <rect x="3" y="3" width="18" height="18" rx="2" />
+                            <circle cx="8.5" cy="8.5" r="1.5" />
+                            <path d="m21 15-5-5L5 21" />
+                          </svg>
+                        </button>
+                        <input
+                          ref={imageInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="pointer-events-none"
+                          style={{
+                            position: "fixed",
+                            left: -9999,
+                            top: 0,
+                            width: 1,
+                            height: 1,
+                            opacity: 0,
+                          }}
+                          onChange={handleImageInputChange}
+                        />
                       </div>
 
                       <div className="flex-1 overflow-hidden px-5 pb-4">
