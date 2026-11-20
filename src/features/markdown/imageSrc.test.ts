@@ -42,4 +42,24 @@ describe("resolveMarkdownImageSrc", () => {
   test("returns an empty string for missing sources", () => {
     expect(resolveMarkdownImageSrc(undefined, "/notes/note-1", convertFileSrc)).toBe("");
   });
+
+  test("resolves M2 attachment references with or without a leading slash", () => {
+    expect(resolveMarkdownImageSrc("/attachments/abc.png", "/notes", convertFileSrc)).toBe(
+      "asset:///notes/attachments/abc.png",
+    );
+    expect(resolveMarkdownImageSrc("attachments/abc.webp", "/notes", convertFileSrc)).toBe(
+      "asset:///notes/attachments/abc.webp",
+    );
+  });
+
+  test("rejects directory traversal in attachment references", () => {
+    const bad = "/attachments/../secret.png";
+    expect(resolveMarkdownImageSrc(bad, "/notes", convertFileSrc)).toBe(bad);
+    expect(convertFileSrc).not.toHaveBeenCalled();
+  });
+
+  test("keeps inline data URIs untouched for the preview renderer", () => {
+    const data = "data:image/png;base64,AAAA";
+    expect(resolveMarkdownImageSrc(data, "/notes", convertFileSrc)).toBe(data);
+  });
 });

@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useCallback, useMemo } from "react";
 import type { InputHTMLAttributes } from "react";
 import { useTranslation } from "react-i18next";
-import Markdown from "react-markdown";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -96,7 +96,25 @@ const sanitizeSchema = {
     font: ["color", "size", "face"],
     abbr: ["title"],
   },
+  // 开启「渲染 HTML」时 rehype-sanitize 也会过滤 data:，需一并放行图片协议。
+  protocols: {
+    ...defaultSchema.protocols,
+    // protocols 按「属性名」索引，而不是标签名。
+    src: [...(defaultSchema.protocols?.src ?? []), "data"],
+  },
 };
+/**
+ * react-markdown 的 defaultUrlTransform 会丢掉 `data:` 协议，导致内联 base64
+ * 图片变成 `<img src="">`（用户看到一串代码/破图）。这里放行图片 data URI 与
+ * Tauri 的 asset 协议，其余仍走默认白名单，不会放开 javascript: 之类危险链接。
+ */
+function allowImageUrlTransform(url: string): string {
+  const value = url.trim();
+  if (/^data:image\//i.test(value)) return value;
+  if (/^asset:\/\//i.test(value)) return value;
+  return defaultUrlTransform(value);
+}
+
 const rehypePluginsDefault = [rehypeKatex, rehypeSlug, rehypeTaskLists];
 const rehypePluginsWithHtml = [
   rehypeRaw,
@@ -356,6 +374,7 @@ export function MarkdownPreview({
           <Markdown
             remarkPlugins={remarkPlugins}
             rehypePlugins={renderHtml ? rehypePluginsWithHtml : rehypePluginsDefault}
+            urlTransform={allowImageUrlTransform}
             components={components}
           >
             {content}

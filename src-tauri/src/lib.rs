@@ -67,7 +67,18 @@ fn notes_list() -> Result<Vec<NoteMetadata>, AppError> {
 
 #[tauri::command]
 fn notes_get(id: String) -> Result<Note, AppError> {
-    default_store()?.read_note(&id)
+    let store = default_store()?;
+    let note = store.read_note(&id)?;
+    // 旧数据可能把图片内联成 base64（用户看到的一长串"代码"）。读取笔记时
+    // 一次性迁移为独立附件短引用：编辑区不再出现超长字符串，预览也能直接显示。
+    // 迁移是按内容哈希命名的幂等操作，两端各自迁移后正文一致，不会制造同步冲突。
+    if note.content.contains("data:image/") {
+        if let Ok(migrated) = store.migrate_note_images(&id) {
+            return Ok(migrated);
+        }
+        // 迁移失败不阻断阅读：保留原文，渲染层仍会尝试显示 data: 图片。
+    }
+    Ok(note)
 }
 
 /// 笔记本地变更后通知同步层（去抖触发）。同步运行时未初始化时静默跳过。
@@ -322,13 +333,15 @@ fn sync_generate_pair_code(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> 
     runtime.generate_code()
 }
 
+/// 配对：`peerId` 可选，缺省时后端自动从局域网发现取对端真实 device_id。
+/// 返回实际配对上的对端 ID，便于用户确认没有配错对象。
 #[tauri::command]
-fn sync_pair(
+async fn sync_pair(
     runtime: tauri::State<'_, sync_app::SyncRuntime>,
     code: String,
-    peer_id: String,
-) -> Result<(), String> {
-    runtime.pair(&code, &peer_id)
+    peer_id: Option<String>,
+) -> Result<String, String> {
+    runtime.pair(&code, peer_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -394,6 +407,15 @@ fn diagnostics_report(app: AppHandle) -> String {
         extra.push_str(&format!("去抖(ms): {}\n", s.debounce_ms));
         extra.push_str(&format!("已配对: {}\n", rt.is_paired()));
         extra.push_str(&format!("设备 ID: {}\n", rt.device_id()));
+        let trusted = rt.trusted_devices();
+        extra.push_str(&format!(
+            "已信任设备: {}\n",
+            if trusted.is_empty() {
+                "（无）".to_string()
+            } else {
+                trusted.join(", ")
+            }
+        ));
         extra.push_str("\n===== 同步诊断日志 =====\n");
         for e in rt.recent_logs(100) {
             extra.push_str(&format!(
@@ -482,6 +504,7 @@ fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppCo
     let scope = app.asset_protocol_scope();
     let _ = scope.allow_directory(new_path.join("images"), true);
     let _ = scope.allow_directory(new_path.join("backgrounds"), true);
+    let _ = scope.allow_directory(new_path.join("attachments"), true);
 
     let config = new_store.load_config()?;
     let _ = app.emit("config-changed", &config);
@@ -673,6 +696,7 @@ pub fn run() {
                 let scope = app.asset_protocol_scope();
                 let _ = scope.allow_directory(data.join("images"), true);
                 let _ = scope.allow_directory(data.join("backgrounds"), true);
+                let _ = scope.allow_directory(data.join("attachments"), true);
             }
             let updater_state = updater::UpdaterState::new(app.package_info().version.to_string());
             if let Err(error) = updater_state.initialize() {
@@ -880,6 +904,7 @@ pub fn run() {
                     let scope = app.asset_protocol_scope();
                     let _ = scope.allow_directory(data.join("images"), true);
                     let _ = scope.allow_directory(data.join("backgrounds"), true);
+                    let _ = scope.allow_directory(data.join("attachments"), true);
                 }
                 Err(e) => app_log::error(format!("获取 NoteStore 失败: {e}")),
             }

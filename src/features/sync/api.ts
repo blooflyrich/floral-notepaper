@@ -34,8 +34,9 @@ export function generatePairCode(): Promise<string> {
   return invoke("sync_generate_pair_code");
 }
 
-export function pairDevice(code: string, peerId: string): Promise<void> {
-  return invoke("sync_pair", { code, peerId });
+/** 用 6 位配对码配对；省略 peerId 时后端自动从局域网发现取对端真实设备 ID。 */
+export function pairDevice(code: string, peerId?: string): Promise<string> {
+  return invoke<string>("sync_pair", { code, peerId });
 }
 
 export function isPaired(): Promise<boolean> {

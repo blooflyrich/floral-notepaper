@@ -52,7 +52,6 @@ export function SyncSettingsSection() {
   const [deviceId, setDeviceId] = useState("");
   const [paired, setPaired] = useState(false);
   const [pairCode, setPairCode] = useState("");
-  const [peerId, setPeerId] = useState("");
   const [logs, setLogs] = useState<DiagEntry[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [report, setReport] = useState("");
@@ -111,7 +110,12 @@ export function SyncSettingsSection() {
     try {
       const code = await generatePairCode();
       setPairCode(code);
-      setNotice(tr("sync.codeHint", "把此配对码告诉另一台设备，并在对方设备输入本机设备 ID"));
+      setNotice(
+        tr(
+          "sync.codeHint",
+          "已生成配对码：请在两台设备都填入这同一个 6 位数字，并各自点一次『配对』",
+        ),
+      );
     } catch (e) {
       setNotice(`${tr("sync.codeFailed", "生成配对码失败")}: ${String(e)}`);
     } finally {
@@ -120,15 +124,21 @@ export function SyncSettingsSection() {
   };
 
   const doPair = async () => {
-    if (!peerId.trim() || !pairCode.trim()) {
-      setNotice(tr("sync.pairNeedBoth", "请填写对方设备 ID 和配对码"));
+    const code = pairCode.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setNotice(tr("sync.codeNeed6", "请先填写 6 位数字配对码"));
       return;
     }
     setBusy("pair");
     try {
-      await pairDevice(pairCode.trim(), peerId.trim());
+      const peer = await pairDevice(code);
       setPaired(true);
-      setNotice(tr("sync.pairOk", "配对成功"));
+      setNotice(
+        `${tr("sync.pairOk", "配对成功")}：${peer}。${tr(
+          "sync.pairOtherSide",
+          "请在另一台设备填入同一个配对码，也点一次『配对』",
+        )}`,
+      );
     } catch (e) {
       setNotice(`${tr("sync.pairFailed", "配对失败")}: ${String(e)}`);
     } finally {
@@ -237,19 +247,18 @@ export function SyncSettingsSection() {
 
       <div className="space-y-1.5">
         <label className="block text-[10px] text-ink-faint px-0.5">
-          {tr("sync.pairPeer", "与对方设备配对（输入对方的配对码与设备 ID）")}
+          {tr(
+            "sync.pairPeer",
+            "两台设备填入同一个 6 位配对码，各自点一次『配对』（自动识别同一 WiFi 下的对方设备，无需手填 ID；升级后或同步失败时请两端用同一个新码重新配对）",
+          )}
         </label>
         <div className="flex gap-2">
           <input
             value={pairCode}
             onChange={(e) => setPairCode(e.target.value)}
+            inputMode="numeric"
+            maxLength={6}
             placeholder={tr("sync.codePlaceholder", "6 位配对码")}
-            className="w-24 h-8 px-2 rounded-lg border border-paper-deep/45 bg-transparent text-[11px] text-ink-soft outline-none focus:border-bamboo"
-          />
-          <input
-            value={peerId}
-            onChange={(e) => setPeerId(e.target.value)}
-            placeholder={tr("sync.peerIdPlaceholder", "对方设备 ID")}
             className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-paper-deep/45 bg-transparent text-[11px] text-ink-soft outline-none focus:border-bamboo"
           />
           <button

@@ -19,8 +19,10 @@ use crate::sync::{
     model::{SyncPhase, SyncSettings},
 };
 use crate::transport::{
+    discovery::{select_unique_peer, Discovery},
     lan::LanTransport,
     pairing::{generate_pair_code, is_valid_pair_code, PairingStore},
+    peer::Peer,
     tcp::TcpAcceptor,
 };
 
@@ -77,6 +79,28 @@ impl SyncRuntime {
         ));
 
         let diag = DiagLog::new(Some(sync_dir.join("diagnostics.log")));
+
+        // v1.2.3 及更早版本要求手填「对方设备 ID」，实测会被填成 6 位配对码，
+        // 使信任列表与 PSK 全部配错、每轮同步都「未通过配对校验」。升级后自动
+        // 清掉这类坏记录，让界面回到「未配对」，引导两端用同一个新码重新配对。
+        if pairings.has_legacy_invalid_trust() {
+            let bad = pairings.trusted_devices().join(", ");
+            match pairings.reset() {
+                Ok(()) => diag.log(
+                    SyncPhase::Connect,
+                    "warn",
+                    format!(
+                        "检测到旧版错误配对记录（{bad}），已自动清除；请在两端用同一个配对码重新配对"
+                    ),
+                ),
+                Err(e) => diag.log(
+                    SyncPhase::Connect,
+                    "warn",
+                    format!("清除旧配对记录失败: {e}"),
+                ),
+            }
+        }
+
         let data_store = Arc::new(FsSyncStore::new(data_dir.clone()));
         let engine = Arc::new(SyncEngine::new(
             data_store,
@@ -230,8 +254,16 @@ impl SyncRuntime {
         generate_pair_code()
     }
 
-    /// 用配对码与对端设备 ID 建立配对（PSK 落盘、加入信任列表）。
-    pub fn pair(&self, code: &str, peer_id: &str) -> Result<(), String> {
+    /// 用 6 位配对码建立配对。
+    ///
+    /// 关键：PSK 由「配对码 + 两端真实 device_id」派生，信任列表也按真实 ID 校验。
+    /// 旧版要求用户手抄 36 位对方 UUID，实测会被填成配对码本身，导致两端 PSK
+    /// 不同、信任列表里存的是 6 位数字，每轮同步都「未通过配对校验」。现在改为
+    /// 自动从局域网发现取对端真实 ID，用户只需在两端输入同一个码。
+    ///
+    /// `peer_id` 仅保留作高级/兼容用途；若为空、等于本机 ID 或看起来是 6 位配对码，
+    /// 一律忽略并走自动发现，避免错误值再次污染配对凭据。
+    pub async fn pair(&self, code: &str, peer_id: Option<&str>) -> Result<String, String> {
         if !is_valid_pair_code(code) {
             return Err("配对码必须是 6 位数字".into());
         }
@@ -239,20 +271,60 @@ impl SyncRuntime {
             .engine
             .settings_local_id_blocking()
             .map_err(|e| e.to_string())?;
+
+        let manual = peer_id
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && *v != local_id && !is_valid_pair_code(v));
+        let peer = match manual {
+            Some(id) => Peer::new(id, "0.0.0.0", 0),
+            None => self.discover_pair_peer(&local_id).await?,
+        };
+
+        // 显式重新配对：先清掉可能配错的旧凭据。否则旧 PSK 会让 PairingStore::pair
+        // 以「配对码与已配对网络不一致」拒绝，用户无法从错误状态恢复。
+        self.pairings.reset().map_err(|e| e.to_string())?;
         self.pairings
-            .pair(code, &local_id, &crate::transport::peer::Peer::new(peer_id, "0.0.0.0", 0))
+            .pair(code, &local_id, &peer)
             .map_err(|e| e.to_string())?;
+
         {
             let mut s = self.settings.write().map_err(|e| e.to_string())?;
             s.pair_code = Some(code.to_string());
         }
         save_settings(&self.settings_path, &self.settings)?;
-        self.diag.log(SyncPhase::Connect, "info", format!("已与设备 {peer_id} 完成配对"));
-        Ok(())
+        self.diag.log(
+            SyncPhase::Connect,
+            "info",
+            format!(
+                "配对完成：配对码 {code}，对端真实设备 {}（两端需使用同一个码）",
+                peer.device_id
+            ),
+        );
+        Ok(peer.device_id)
+    }
+
+    /// 局域网发现取唯一对端。UDP 广播间隔 2s，给几次短重试，避免刚打开 App 就点配对。
+    async fn discover_pair_peer(&self, local_id: &str) -> Result<Peer, String> {
+        for attempt in 0..3 {
+            let peers = self.transport.discover().await.map_err(|e| e.to_string())?;
+            match select_unique_peer(peers, local_id) {
+                Ok(peer) => return Ok(peer),
+                Err(reason) if attempt == 2 || reason.contains("台设备") => return Err(reason),
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                }
+            }
+        }
+        Err("未发现对端".into())
     }
 
     pub fn is_paired(&self) -> bool {
         self.pairings.psk().is_some()
+    }
+
+    /// 已信任设备 ID（诊断报告用）。
+    pub fn trusted_devices(&self) -> Vec<String> {
+        self.pairings.trusted_devices()
     }
 
     pub fn recent_logs(&self, n: usize) -> Vec<crate::sync::diag::DiagEntry> {

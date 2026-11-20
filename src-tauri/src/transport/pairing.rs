@@ -53,6 +53,12 @@ pub fn is_valid_pair_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// 是否为本机使用的标准 UUID 设备 ID。
+/// 旧版允许手填「对方设备 ID」，实测被填成 6 位配对码；用形态即可识别坏记录。
+pub fn is_uuid_device_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok()
+}
+
 /// 加密一帧：nonce(12) || ciphertext。nonce 每次随机，杜绝重用。
 pub fn encrypt(psk: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, TransportError> {
     let cipher = ChaCha20Poly1305::new_from_slice(psk)
@@ -162,8 +168,36 @@ impl PairingStore {
         Ok(psk)
     }
 
+    /// 清除旧配对凭据，供「重新配对」使用。
+    ///
+    /// 用户可能输错过配对码、换过设备或重装过 App；旧 PSK 会让 `pair()` 以
+    /// 「配对码与已配对网络不一致」拒绝新码，导致永远无法自救。显式重新配对
+    /// 必须先清干净，再由两端用同一个新码各自重建。
+    pub fn reset(&self) -> Result<(), TransportError> {
+        if self.path.exists() {
+            fs::remove_file(&self.path).map_err(|e| {
+                TransportError::new("io", format!("清除旧配对信息失败: {e}"))
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn psk(&self) -> Option<[u8; 32]> {
         hex_decode(&self.load()?.psk_hex)
+    }
+
+    /// 已信任设备 ID 列表（诊断报告用，便于一眼看出配对是否配错对象）。
+    pub fn trusted_devices(&self) -> Vec<String> {
+        self.load()
+            .map(|r| r.trusted_devices.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// 是否残留旧版错误配对（信任列表里混入了配对码等非 UUID 值）。
+    pub fn has_legacy_invalid_trust(&self) -> bool {
+        self.trusted_devices()
+            .iter()
+            .any(|id| !is_uuid_device_id(id))
     }
 
     pub fn is_trusted(&self, device_id: &str) -> bool {
@@ -317,6 +351,69 @@ mod tests {
         store.pair("123456", "dev-a", &peer).unwrap();
         let result = store.pair("654321", "dev-a", &peer);
         assert!(result.is_err());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn reset_clears_wrong_pairing_and_allows_a_fresh_code() {
+        let path = std::env::temp_dir().join(format!(
+            "floral-pairing-reset-{}-{}.json",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let store = PairingStore::new(path.clone());
+        // 模拟用户把 6 位配对码误当成对方设备 ID 配错了。
+        let wrong_peer = Peer::new("324367", "192.168.1.9", 17321);
+        let wrong_psk = store.pair("324367", "dev-a", &wrong_peer).unwrap();
+        assert!(store.is_trusted("324367"));
+        assert_eq!(store.trusted_devices(), vec!["324367".to_string()]);
+
+        store.reset().unwrap();
+        assert!(store.psk().is_none(), "重置后不应再有 PSK");
+        assert!(store.trusted_devices().is_empty());
+
+        // 用真实对端 ID + 新码重新配对必须成功，且信任列表换成真实 ID。
+        let real_peer = Peer::new("dev-b-uuid", "192.168.1.9", 17321);
+        let new_psk = store.pair("854423", "dev-a", &real_peer).unwrap();
+        assert_ne!(new_psk, wrong_psk);
+        assert!(store.is_trusted("dev-b-uuid"));
+        assert!(!store.is_trusted("324367"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn both_sides_derive_same_psk_with_each_others_real_id() {
+        let a = derive_psk("854423", "dev-a", "dev-b-uuid");
+        let b = derive_psk("854423", "dev-b-uuid", "dev-a");
+        assert_eq!(a, b, "两端各自发现对方真实 ID 后必须派生出同一 PSK");
+    }
+
+    #[test]
+    fn detects_legacy_pair_code_written_as_device_id() {
+        assert!(is_uuid_device_id("e78a4c6d-819b-4ddf-8eda-fc181f9406c9"));
+        assert!(!is_uuid_device_id("324367"));
+        assert!(!is_uuid_device_id(""));
+        assert!(!is_uuid_device_id("dev-a"));
+    }
+
+    #[test]
+    fn legacy_invalid_trust_is_detected_and_clears_after_reset() {
+        let path = std::env::temp_dir().join(format!(
+            "floral-pairing-legacy-{}-{}.json",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let store = PairingStore::new(path.clone());
+        store
+            .pair(
+                "324367",
+                "b703bac9-7870-4a13-8736-afaf19459a42",
+                &Peer::new("324367", "192.168.1.9", 17321),
+            )
+            .unwrap();
+        assert!(store.has_legacy_invalid_trust());
+        store.reset().unwrap();
+        assert!(!store.has_legacy_invalid_trust());
         let _ = fs::remove_file(path);
     }
 }

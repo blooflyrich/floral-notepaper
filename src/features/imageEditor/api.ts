@@ -22,9 +22,11 @@ export function restoreOriginal(name: string): Promise<number[]> {
   return invoke("attachments_restore_original", { name });
 }
 
-/** 把正文里的 base64 图片迁移为独立文件引用，返回迁移后的正文。 */
-export function migrateImages(content: string): Promise<string> {
-  return invoke("notes_migrate_images", { content });
+/** 把指定笔记正文里的 base64 图片迁移为独立附件引用，返回迁移后的正文。 */
+export function migrateImages(noteId: string): Promise<string> {
+  return invoke<{ content: string }>("notes_migrate_images", { id: noteId }).then(
+    (note) => note.content,
+  );
 }
 
 /** 把附件引用解析为可在 <img>/Konva.Image 中加载的 src。 */
