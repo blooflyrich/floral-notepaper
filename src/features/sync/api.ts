@@ -21,15 +21,31 @@ export type SyncResult =
   | { status: "no_peer" }
   | { status: "not_trusted"; reason: string }
   | { status: "up_to_date" }
-  | { status: "completed"; pushed: number; pulled: number; merged: number; conflicts: number }
+  // 后端 SyncResult 只rename了 status，字段保持 Rust snake_case；v1.2.8 新增的
+  // 附件计数带 #[serde(default)]，旧端返回值里没有这两个字段，故标记可选。
+  | {
+      status: "completed";
+      pushed: number;
+      pulled: number;
+      merged: number;
+      conflicts: number;
+      attachments_pulled?: number;
+      attachments_pushed?: number;
+    }
   | { status: "aborted"; reason: string }
   | { status: "failed"; phase: string; reason: string };
 
 /** 把同步结果翻成用户能看懂的一句话（不再只弹「已触发一轮同步」）。 */
 export function describeSyncResult(result: SyncResult): string {
   switch (result.status) {
-    case "completed":
-      return `同步完成：推送 ${result.pushed}、拉取 ${result.pulled}、合并 ${result.merged}、冲突 ${result.conflicts}`;
+    case "completed": {
+      const base = `同步完成：推送 ${result.pushed}、拉取 ${result.pulled}、合并 ${result.merged}、冲突 ${result.conflicts}`;
+      const mediaPulled = result.attachments_pulled ?? 0;
+      const mediaPushed = result.attachments_pushed ?? 0;
+      return mediaPulled > 0 || mediaPushed > 0
+        ? `${base}、图片/录音补齐 ${mediaPulled} / 发出 ${mediaPushed}`
+        : base;
+    }
     case "up_to_date":
       return "两端已一致，无需传输";
     case "no_peer":

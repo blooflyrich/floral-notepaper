@@ -16,12 +16,19 @@ import {
   DEFAULT_TOOL,
   TOOL_ORDER,
   applyObjectSelection,
+  canRedo,
+  canUndo,
+  commitHistory,
+  createHistory,
   deleteSelected,
   isDrawingTool,
   marqueeSelect,
+  redoHistory,
   toolAfterDraw,
   toolAfterEscape,
+  undoHistory,
   type EditorTool,
+  type History,
   type Point,
 } from "./tools";
 
@@ -76,7 +83,15 @@ export function ImageEditor({
   onRestoreOriginal,
 }: ImageEditorProps) {
   const [tool, setTool] = useState<EditorTool>(DEFAULT_TOOL);
-  const [objects, setObjects] = useState<EditorObject[]>(initialObjects);
+  // 所有对象变更都必须经过 history，撤销/重做才能覆盖新建、删除、拖动、
+  // 缩放与文字修改，而不是只有其中一部分可回退。
+  const [history, setHistory] = useState<History<EditorObject[]>>(() =>
+    createHistory(initialObjects),
+  );
+  const objects = history.present;
+  const commitObjects = useCallback((next: EditorObject[]) => {
+    setHistory((h) => commitHistory(h, next));
+  }, []);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [stroke, setStroke] = useState("#c0392b");
   const [strokeWidth, setStrokeWidth] = useState(3);
@@ -85,12 +100,84 @@ export function ImageEditor({
   const [crop, setCrop] = useState(false);
   const [rotation, setRotation] = useState(0);
 
+  /** 文字输入浮层：新建时 id 为空，双击已有文字时带上对象 id。 */
+  const [textEdit, setTextEdit] = useState<
+    { x: number; y: number; value: string; id?: string } | null
+  >(null);
+  const [stageOffset, setStageOffset] = useState({ left: 0, top: 0 });
+  const textInputRef = useRef<HTMLTextAreaElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
   const stageRef = useRef<Konva.Stage>(null);
   const trRef = useRef<Konva.Transformer>(null);
   const imageNodeRef = useRef<Konva.Image>(null);
   const layerRef = useRef<Konva.Layer>(null);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 720, height: 520 });
+
+  /** 把画布(stage)坐标换算成 .image-editor-canvas-wrap 内的定位坐标。 */
+  const openTextEdit = (x: number, y: number, value = "", id?: string) => {
+    const wrap = wrapRef.current;
+    const stage = stageRef.current;
+    if (wrap && stage) {
+      const w = wrap.getBoundingClientRect();
+      const s = stage.container().getBoundingClientRect();
+      setStageOffset({
+        left: s.left - w.left + wrap.scrollLeft,
+        top: s.top - w.top + wrap.scrollTop,
+      });
+    }
+    setTextEdit({ x, y, value, id });
+  };
+
+  const textEditOpen = textEdit !== null;
+  useEffect(() => {
+    // 只在浮层打开时聚焦一次；输入过程中不重复 focus/select，否则光标会跳。
+    if (textEditOpen) {
+      textInputRef.current?.focus();
+      textInputRef.current?.select();
+    }
+  }, [textEditOpen]);
+
+  /** accept=false 表示放弃（Esc / 取消按钮）。 */
+  const finishTextEdit = (accept: boolean) => {
+    if (!textEdit) return;
+    const value = textEdit.value.trim();
+    // 取消（Esc / 「取消」按钮）必须完全不改动对象，包括双击编辑已有文字。
+    if (!accept) {
+      setTextEdit(null);
+      setTool(toolAfterDraw(tool));
+      return;
+    }
+    if (textEdit.id) {
+      if (value) {
+        commitObjects(
+          objects.map((o) => (o.id === textEdit.id ? { ...o, text: value } : o)),
+        );
+        setSelected(new Set([textEdit.id]));
+      } else {
+        // 把已有文字清空视为删除该标注。
+        commitObjects(objects.filter((o) => o.id !== textEdit.id));
+        setSelected(new Set());
+      }
+    } else if (value) {
+      const obj: EditorObject = {
+        id: nextId(),
+        kind: "text",
+        x: textEdit.x,
+        y: textEdit.y,
+        width: 220,
+        height: 28,
+        text: value,
+        stroke,
+        strokeWidth,
+      };
+      commitObjects([...objects, obj]);
+      setSelected(new Set([obj.id]));
+    }
+    setTextEdit(null);
+    setTool(toolAfterDraw(tool));
+  };
 
   // 加载底图
   useEffect(() => {
@@ -143,6 +230,8 @@ export function ImageEditor({
   );
 
   const handleMouseDown = (e: KonvaEventObject<MouseEvent>) => {
+    // 文字输入浮层打开期间画布不响应，避免一次失焦确认顺带又放置一个文字对象。
+    if (textEdit) return;
     const pos = pointerPos();
     const targetIsStage = e.target === e.target.getStage() || e.target === imageNodeRef.current;
     const shift = e.evt.shiftKey;
@@ -169,20 +258,9 @@ export function ImageEditor({
         strokeWidth,
       });
     } else if (tool === "text") {
-      const obj: EditorObject = {
-        id: nextId(),
-        kind: "text",
-        x: pos.x,
-        y: pos.y,
-        width: 120,
-        height: 28,
-        text: "标注",
-        stroke,
-        strokeWidth,
-      };
-      setObjects((prev) => [...prev, obj]);
-      setSelected(new Set([obj.id]));
-      setTool(toolAfterDraw(tool)); // 绘制完成自动切回选择工具
+      // 不再直接写死一个「标注」：先弹出文本框，用户输入后才创建对象。
+      // 输入完成（或取消）时统一切回选择工具。
+      openTextEdit(pos.x, pos.y);
     } else {
       setDrawing({
         id: nextId(),
@@ -236,7 +314,7 @@ export function ImageEditor({
         (drawing.kind === "rect" && Math.abs(drawing.width ?? 0) > 3 && Math.abs(drawing.height ?? 0) > 3) ||
         (drawing.kind === "ellipse" && Math.abs(drawing.width ?? 0) > 3 && Math.abs(drawing.height ?? 0) > 3);
       if (valid) {
-        setObjects((prev) => [...prev, drawing]);
+        commitObjects([...objects, drawing]);
         setSelected(new Set([drawing.id]));
       }
       setDrawing(null);
@@ -245,31 +323,66 @@ export function ImageEditor({
     }
   };
 
-  // 键盘：Esc 回选择工具；Delete/Backspace 删除选中对象
+  // 键盘：Ctrl/Cmd+Z 撤销、Ctrl+Shift+Z / Ctrl+Y 重做；
+  // Esc 回选择工具；Delete/Backspace 删除选中对象。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 文字输入框打开时，只有 Esc 由全局处理，其余交给 textarea 自身。
+      if (textEdit) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          finishTextEdit(false);
+        }
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return; // 颜色/粗细/旋转控件聚焦时不劫持快捷键
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === "z") {
+        e.preventDefault();
+        setHistory((h) => (e.shiftKey ? redoHistory(h) : undoHistory(h)));
+        setSelected(new Set());
+        return;
+      }
+      if (mod && key === "y") {
+        e.preventDefault();
+        setHistory((h) => redoHistory(h));
+        setSelected(new Set());
+        return;
+      }
       if (e.key === "Escape") {
         setTool(toolAfterEscape(tool));
         setSelected(new Set());
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (selected.size > 0) {
           e.preventDefault();
-          setObjects((prev) => deleteSelected(prev.map((o) => o.id), selected).length === prev.length
-            ? prev
-            : prev.filter((o) => !selected.has(o.id)));
+          const remaining = deleteSelected(objects.map((o) => o.id), selected);
+          if (remaining.length !== objects.length) {
+            commitObjects(objects.filter((o) => !selected.has(o.id)));
+          }
           setSelected(new Set());
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tool, selected]);
+  }, [tool, selected, objects, textEdit, stroke, strokeWidth]);
 
   const commitTransform = () => {
     const layer = layerRef.current;
     if (!layer) return;
-    setObjects((prev) =>
-      prev.map((o) => {
+    // 拖动 / 控制点缩放旋转结束后提交一份快照，撤销可回到变换前的位置。
+    commitObjects(
+      objects.map((o) => {
         const node = layer.findOne(`#${o.id}`) as Konva.Node | undefined;
         if (!node) return o;
         return {
@@ -309,6 +422,30 @@ export function ImageEditor({
           ))}
         </div>
         <div className="image-editor-options">
+          <button
+            type="button"
+            className="image-editor-history-btn"
+            title="撤销上一步（Ctrl+Z）"
+            disabled={!canUndo(history)}
+            onClick={() => {
+              setHistory((h) => undoHistory(h));
+              setSelected(new Set());
+            }}
+          >
+            撤销
+          </button>
+          <button
+            type="button"
+            className="image-editor-history-btn"
+            title="重做（Ctrl+Shift+Z / Ctrl+Y）"
+            disabled={!canRedo(history)}
+            onClick={() => {
+              setHistory((h) => redoHistory(h));
+              setSelected(new Set());
+            }}
+          >
+            重做
+          </button>
           <label>
             颜色
             <input type="color" value={stroke} onChange={(e) => setStroke(e.target.value)} />
@@ -359,7 +496,7 @@ export function ImageEditor({
         </div>
       )}
 
-      <div className="image-editor-canvas-wrap">
+      <div className="image-editor-canvas-wrap" ref={wrapRef}>
         <Stage
           ref={stageRef}
           width={stageSize.width}
@@ -415,7 +552,26 @@ export function ImageEditor({
               if (o.kind === "ellipse") {
                 return <Ellipse key={o.id} {...common} x={(o.x ?? 0) + (o.width ?? 0) / 2} y={(o.y ?? 0) + (o.height ?? 0) / 2} radiusX={Math.abs((o.width ?? 0) / 2)} radiusY={Math.abs((o.height ?? 0) / 2)} />;
               }
-              return <Text key={o.id} {...common} x={o.x} y={o.y} width={o.width} text={o.text ?? ""} fontSize={20} fill={o.stroke} />;
+              return (
+                <Text
+                  key={o.id}
+                  {...common}
+                  x={o.x}
+                  y={o.y}
+                  width={o.width}
+                  text={o.text ?? ""}
+                  fontSize={20}
+                  fill={o.stroke}
+                  onDblClick={() => {
+                    if (tool !== "select") return;
+                    openTextEdit(o.x ?? 0, o.y ?? 0, o.text ?? "", o.id);
+                  }}
+                  onDblTap={() => {
+                    if (tool !== "select") return;
+                    openTextEdit(o.x ?? 0, o.y ?? 0, o.text ?? "", o.id);
+                  }}
+                />
+              );
             })}
             {drawing && drawing.kind === "brush" && (
               <Line points={drawing.points ?? []} stroke={drawing.stroke} strokeWidth={drawing.strokeWidth} lineCap="round" tension={0.4} />
@@ -451,12 +607,62 @@ export function ImageEditor({
             />
           </Layer>
         </Stage>
+        {textEdit && (
+          <div
+            className="image-editor-text-overlay"
+            style={{
+              left: stageOffset.left + textEdit.x,
+              top: stageOffset.top + textEdit.y,
+            }}
+          >
+            <textarea
+              ref={textInputRef}
+              className="image-editor-text-input"
+              value={textEdit.value}
+              placeholder="输入标注文字…"
+              spellCheck={false}
+              onChange={(e) =>
+                setTextEdit((prev) =>
+                  prev ? { ...prev, value: e.target.value } : prev,
+                )
+              }
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  finishTextEdit(true);
+                }
+              }}
+              onBlur={() => finishTextEdit(true)}
+            />
+            <div className="image-editor-text-actions">
+              {/* 阻止 mousedown 默认行为，避免 textarea 先 blur 触发确认 */}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => finishTextEdit(true)}
+              >
+                确定
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => finishTextEdit(false)}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        )}
       </div>
       <div className="image-editor-hint">
         当前工具：<strong>{TOOL_LABELS[tool]}</strong>
-        {tool === "select"
-          ? " · 左键选中/拖动对象，Shift 多选，拖空白处框选，Delete 删除，Esc 保持选择工具"
-          : " · 左键落笔/放置，完成后自动切回选择工具，按 Esc 立即返回"}
+        {textEdit
+          ? " · 输入文字后按 Enter 或点「确定」，Shift+Enter 换行，Esc 取消"
+          : tool === "select"
+            ? " · 左键选中/拖动对象，Shift 多选，拖空白处框选，双击文字可修改，Delete 删除，Ctrl+Z 撤销，Esc 保持选择工具"
+            : tool === "text"
+              ? " · 在画布上点击要放文字的位置，会弹出输入框"
+              : " · 左键落笔/放置，完成后自动切回选择工具，按 Esc 立即返回"}
       </div>
     </div>
   );

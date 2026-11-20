@@ -42,6 +42,12 @@ pub enum SyncResult {
         pulled: usize,
         merged: usize,
         conflicts: usize,
+        /// v1.2.8：本轮补齐 / 发出的媒体附件文件数。带默认值以便旧端
+        /// 或旧前端解析结果时按 0 处理，不会因为缺字段反序列化失败。
+        #[serde(default)]
+        attachments_pulled: usize,
+        #[serde(default)]
+        attachments_pushed: usize,
     },
     /// 写保护触发：本轮放弃写入，等待下一轮重跑。
     Aborted { reason: String },
@@ -114,7 +120,9 @@ mod tests {
             pushed: 0,
             pulled: 0,
             merged: 0,
-            conflicts: 0
+            conflicts: 0,
+            attachments_pulled: 0,
+            attachments_pushed: 0,
         }
         .did_write());
         assert!(!SyncResult::Aborted {

@@ -63,7 +63,8 @@
 
 .image-editor-tool,
 .image-editor-actions button,
-.image-editor-options button {
+.image-editor-options button,
+.image-editor-text-actions button {
   padding: 6px 12px;
   border: 1px solid var(--paper-deep, #d8cfb8);
   border-radius: 7px;
@@ -76,8 +77,18 @@
 
 .image-editor-tool:hover,
 .image-editor-actions button:hover,
-.image-editor-options button:hover {
+.image-editor-options button:hover,
+.image-editor-text-actions button:hover {
   background: var(--paper-deep, #e2d8bf);
+}
+
+.image-editor-options button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.image-editor-history-btn {
+  min-width: 52px;
 }
 
 .image-editor-tool.active,
@@ -107,6 +118,8 @@
 }
 
 .image-editor-canvas-wrap {
+  /* 文字输入浮层按画布坐标绝对定位，必须建立定位上下文 */
+  position: relative;
   max-width: 100%;
   max-height: 68vh;
   overflow: auto;
@@ -118,6 +131,49 @@
 
 .image-editor-canvas-wrap canvas {
   display: block;
+}
+
+/* 文字工具：点击画布后弹出的真实输入框（此前是写死一个「标注」文本）。 */
+.image-editor-text-overlay {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--bamboo, #5a7d5a);
+  border-radius: 8px;
+  background: var(--paper, #f6f1e4);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+
+.image-editor-text-input {
+  width: 220px;
+  min-height: 64px;
+  padding: 6px 8px;
+  border: 1px solid var(--paper-deep, #d8cfb8);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink, #33352c);
+  font-size: 16px;
+  line-height: 1.4;
+  resize: both;
+}
+
+.image-editor-text-input:focus {
+  outline: 2px solid var(--bamboo, #5a7d5a);
+  outline-offset: -1px;
+}
+
+.image-editor-text-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.image-editor-text-actions button {
+  padding: 3px 10px;
+  font-size: 12px;
 }
 
 .image-editor-hint {

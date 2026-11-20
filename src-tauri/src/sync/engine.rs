@@ -12,10 +12,16 @@ use std::{
 use tokio::sync::Mutex;
 
 use crate::data::{
+    hash::sha256_hex,
     merge::merge_blocks,
+    model::AttachmentMeta,
     state::{apply_local_change, diff_states, mark_converged, self_heal},
 };
 use crate::sync::{
+    attachments::{
+        self, default_frame_budget, missing_paths, plan_frames, wire_from_meta,
+        MAX_SINGLE_ATTACHMENT_BYTES,
+    },
     diag::DiagLog,
     envelope::{self, Envelope, NotePayload},
     error::SyncError,
@@ -195,6 +201,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 &mut *channel,
                 &Envelope::Hello {
                     device_id: local_id.clone(),
+                    attachments: true,
                 },
                 SyncPhase::Connect,
             )
@@ -206,15 +213,18 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(r) => return r,
         };
-        match hello_reply {
-            Envelope::Hello { device_id } if device_id == peer.device_id => {}
+        let peer_attachments = match hello_reply {
+            Envelope::Hello {
+                device_id,
+                attachments,
+            } if device_id == peer.device_id => attachments,
             other => {
                 return self.fail(
                     SyncPhase::Connect,
                     &SyncError::new("handshake", format!("握手身份不符: {other:?}")),
                 )
             }
-        }
+        };
 
         // 交换状态表（阶段 2 收尾）。
         let state_env = match envelope::state_envelope(&local) {
@@ -288,6 +298,24 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 diff.in_sync.len()
             ),
         );
+
+        // ---------- 阶段 3b：媒体附件清单交换与字节补齐 ----------
+        // 放在正文合并之后、写保护之前：附件清单不进状态表，落盘也不改
+        // 笔记状态，因此不会触发写保护指纹变化；即便本轮后续 Abort，
+        // 已补齐的字节也是内容寻址的幂等文件，不会污染笔记数据。
+        let (attachments_pulled, attachments_pushed) = if peer_attachments {
+            match self.exchange_attachments(&mut *channel, true).await {
+                Ok(v) => v,
+                Err(r) => return r,
+            }
+        } else {
+            self.diag.log(
+                SyncPhase::Merge,
+                "info",
+                "对端为旧版本（不支持附件同步），本轮跳过图片/录音文件传输",
+            );
+            (0, 0)
+        };
 
         // ---------- 阶段 5：写保护（落盘前二次确认） ----------
         let round_id = uuid::Uuid::new_v4().to_string();
@@ -370,11 +398,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             SyncPhase::Commit,
             "info",
             format!(
-                "本轮完成: push={} pull={} merge={} conflict={}",
+                "本轮完成: push={} pull={} merge={} conflict={} 附件拉={} 附件推={}",
                 my_payloads.len(),
                 remote_notes.len(),
                 merged,
-                conflicts
+                conflicts,
+                attachments_pulled,
+                attachments_pushed
             ),
         );
         SyncResult::Completed {
@@ -382,6 +412,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             pulled: remote_notes.len(),
             merged,
             conflicts,
+            attachments_pulled,
+            attachments_pushed,
         }
     }
 
@@ -428,6 +460,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
 
             if let Err(e) = self.data.save_note(doc_id, &content).await {
                 return Err(self.fail(SyncPhase::Commit, &e));
+            }
+            // 类型随正文一起同步：普通笔记到对端仍按富文本打开，
+            // 否则 `<img>` 会被当 Markdown 源码显示。旧端传空串时不覆盖本地。
+            if !payload.kind.is_empty() {
+                if let Err(e) = self.data.save_note_kind(doc_id, &payload.kind).await {
+                    return Err(self.fail(SyncPhase::Commit, &e));
+                }
             }
             if let Err(e) = self.data.save_base(doc_id, &content).await {
                 return Err(self.fail(SyncPhase::Commit, &e));
@@ -503,8 +542,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(r) => return r,
         };
-        let peer_id = match hello_env {
-            Envelope::Hello { device_id } => device_id,
+        let (peer_id, peer_attachments) = match hello_env {
+            Envelope::Hello { device_id, attachments } => (device_id, attachments),
             other => return self.fail(SyncPhase::Connect, &SyncError::new("handshake", format!("期望 Hello，收到 {other:?}"))),
         };
         // 若调用方指定了预期对端，必须一致；发现层已选好的对端不可被顶替。
@@ -533,7 +572,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 }
             }
         }
-        if let Err(r) = self.send_env(channel, &Envelope::Hello { device_id: local_id.clone() }, SyncPhase::Connect).await {
+        if let Err(r) = self.send_env(channel, &Envelope::Hello { device_id: local_id.clone(), attachments: true }, SyncPhase::Connect).await {
             return r;
         }
 
@@ -606,6 +645,21 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             return r;
         }
 
+        // 3b) 附件交换：与主动端严格镜像（被动端先应答对端请求，再请求本机缺失）。
+        let (attachments_pulled, attachments_pushed) = if peer_attachments {
+            match self.exchange_attachments(channel, false).await {
+                Ok(v) => v,
+                Err(r) => return r,
+            }
+        } else {
+            self.diag.log(
+                SyncPhase::Merge,
+                "info",
+                "对端为旧版本（不支持附件同步），本轮跳过图片/录音文件传输",
+            );
+            (0, 0)
+        };
+
         // 4) 写保护：收 Verify，复核本机状态期间是否变更
         let verify_env = match self.recv_frame(channel, SyncPhase::WriteGuard).await {
             Ok(v) => v,
@@ -664,12 +718,253 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     Err(r) => return r,
                 };
                 let _ = channel.close().await;
-                self.diag.log(SyncPhase::Commit, "info", format!("被动端完成: 合并={merged} 冲突={conflicts}"));
-                SyncResult::Completed { pushed: reply_notes.len(), pulled: incoming_notes.len(), merged, conflicts }
+                self.diag.log(
+                    SyncPhase::Commit,
+                    "info",
+                    format!(
+                        "被动端完成: 合并={merged} 冲突={conflicts} 附件拉={attachments_pulled} 附件推={attachments_pushed}"
+                    ),
+                );
+                SyncResult::Completed {
+                    pushed: reply_notes.len(),
+                    pulled: incoming_notes.len(),
+                    merged,
+                    conflicts,
+                    attachments_pulled,
+                    attachments_pushed,
+                }
             }
             Envelope::Abort { reason } => SyncResult::Aborted { reason },
             other => self.fail(SyncPhase::Commit, &SyncError::new("protocol", format!("期望 CommitDone/Abort: {other:?}"))),
         }
+    }
+
+    // ---------- 辅助：v1.2.8 媒体附件交换 ----------------------------------
+
+    /// 双向媒体附件交换，返回 (本机新增文件数, 本端发出文件数)。
+    ///
+    /// 收发顺序严格镜像，任何一端都不能自作主张多发/少发一帧：
+    ///   主动端：catalog 发→收 / request 发→data 收 / request 收→data 发
+    ///   被动端：catalog 收→发 / request 收→data 发 / request 发→data 收
+    ///
+    /// 清单按路径比较；附件不入状态表、不改笔记正文，因此不参与写保护指纹。
+    async fn exchange_attachments(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        initiator: bool,
+    ) -> Result<(usize, usize), SyncResult> {
+        let local_catalog = match self.data.list_attachments().await {
+            Ok(v) => v,
+            Err(e) => {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!("读取本机附件清单失败，按空清单处理: {e}"),
+                );
+                Vec::new()
+            }
+        };
+        let catalog_env = Envelope::AttachmentCatalog {
+            items: local_catalog.clone(),
+        };
+        let recv_catalog = |env: Envelope, me: &Self| -> Result<Vec<AttachmentMeta>, SyncResult> {
+            match env {
+                Envelope::AttachmentCatalog { items } => Ok(items),
+                Envelope::Abort { reason } => Err(SyncResult::Aborted { reason }),
+                other => Err(me.fail(
+                    SyncPhase::Exchange,
+                    &SyncError::new(
+                        "protocol",
+                        format!("期望 AttachmentCatalog，收到 {other:?}"),
+                    ),
+                )),
+            }
+        };
+        let remote_catalog = if initiator {
+            self.send_env(channel, &catalog_env, SyncPhase::Exchange).await?;
+            recv_catalog(self.recv_frame(channel, SyncPhase::Exchange).await?, self)?
+        } else {
+            let items = recv_catalog(self.recv_frame(channel, SyncPhase::Exchange).await?, self)?;
+            self.send_env(channel, &catalog_env, SyncPhase::Exchange).await?;
+            items
+        };
+
+        let (needed, conflicts) = missing_paths(&local_catalog, &remote_catalog);
+        if !conflicts.is_empty() {
+            self.diag.log(
+                SyncPhase::Merge,
+                "warn",
+                format!(
+                    "{} 个附件路径两端内容不同，保持本地文件不覆盖: {}",
+                    conflicts.len(),
+                    conflicts.join(", ")
+                ),
+            );
+        }
+
+        let recv_request = |env: Envelope, me: &Self| -> Result<Vec<String>, SyncResult> {
+            match env {
+                Envelope::AttachmentRequest { paths } => Ok(paths),
+                Envelope::Abort { reason } => Err(SyncResult::Aborted { reason }),
+                other => Err(me.fail(
+                    SyncPhase::Merge,
+                    &SyncError::new(
+                        "protocol",
+                        format!("期望 AttachmentRequest，收到 {other:?}"),
+                    ),
+                )),
+            }
+        };
+        let (pulled, pushed) = if initiator {
+            self.send_env(
+                channel,
+                &Envelope::AttachmentRequest { paths: needed },
+                SyncPhase::Merge,
+            )
+            .await?;
+            let pulled = self.receive_attachment_data(channel).await?;
+            let requested =
+                recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
+            let pushed = self.send_attachment_data(channel, requested).await?;
+            (pulled, pushed)
+        } else {
+            let requested =
+                recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
+            let pushed = self.send_attachment_data(channel, requested).await?;
+            self.send_env(
+                channel,
+                &Envelope::AttachmentRequest { paths: needed },
+                SyncPhase::Merge,
+            )
+            .await?;
+            let pulled = self.receive_attachment_data(channel).await?;
+            (pulled, pushed)
+        };
+        if pulled > 0 || pushed > 0 {
+            self.diag.log(
+                SyncPhase::Merge,
+                "info",
+                format!("附件补齐: 本机新增={pulled} 发给对端={pushed}"),
+            );
+        }
+        Ok((pulled, pushed))
+    }
+
+    /// 响应对端的附件请求，按帧预算切分后逐帧发送；空请求也发一个空帧。
+    ///
+    /// 安全要点：绝不用对端给的路径直接读磁盘。只响应「本机清单里确实存在」
+    /// 且大小/哈希复核通过的条目，避免被诱导读取任意文件或发送过期字节。
+    async fn send_attachment_data(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        requested: Vec<String>,
+    ) -> Result<usize, SyncResult> {
+        let catalog = self.data.list_attachments().await.unwrap_or_default();
+        let by_path: std::collections::BTreeMap<&str, &AttachmentMeta> = catalog
+            .iter()
+            .map(|m| (m.path.as_str(), m))
+            .collect();
+        let mut wires = Vec::new();
+        for path in &requested {
+            let Some(meta) = by_path.get(path.as_str()) else {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!("对端请求了本机清单外的附件 {path}，忽略"),
+                );
+                continue;
+            };
+            if meta.size > MAX_SINGLE_ATTACHMENT_BYTES {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!(
+                        "附件 {} 超过 {} 字节单帧上限，本轮跳过（可在两端手动拷贝）",
+                        meta.path, MAX_SINGLE_ATTACHMENT_BYTES
+                    ),
+                );
+                continue;
+            }
+            let bytes = match self.data.read_attachment(&meta.path).await {
+                Ok(b) => b,
+                Err(e) => {
+                    self.diag.log(
+                        SyncPhase::Merge,
+                        "warn",
+                        format!("读取附件 {} 失败，跳过: {e}", meta.path),
+                    );
+                    continue;
+                }
+            };
+            // 枚举之后本地文件可能又被改动，发送前复核一次，避免把对端写坏。
+            if bytes.len() as u64 != meta.size || sha256_hex(&bytes) != meta.hash {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!("附件 {} 发送前哈希复核不一致，跳过", meta.path),
+                );
+                continue;
+            }
+            wires.push(wire_from_meta(meta, &bytes));
+        }
+        let count = wires.len();
+        let frames = plan_frames(wires, default_frame_budget());
+        let total = frames.len();
+        for (i, items) in frames.into_iter().enumerate() {
+            let remaining = (total - i - 1) as u32;
+            self.send_env(
+                channel,
+                &Envelope::AttachmentData { items, remaining },
+                SyncPhase::Merge,
+            )
+            .await?;
+        }
+        Ok(count)
+    }
+
+    /// 接收若干帧附件并落盘。单个文件校验失败只告警跳过，不让一张坏图
+    /// 卡死整轮笔记同步；协议层错误（收错信封 / 超时）才终止本轮。
+    async fn receive_attachment_data(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+    ) -> Result<usize, SyncResult> {
+        let mut added = 0usize;
+        loop {
+            match self.recv_frame(channel, SyncPhase::Merge).await? {
+                Envelope::AttachmentData { items, remaining } => {
+                    for wire in &items {
+                        match attachments::decode_wire(wire) {
+                            Ok((meta, bytes)) => {
+                                match self.data.write_attachment(&meta, &bytes).await {
+                                    Ok(true) => added += 1,
+                                    Ok(false) => {}
+                                    Err(e) => self.diag.log(
+                                        SyncPhase::Merge,
+                                        "warn",
+                                        format!("附件 {} 落盘失败，跳过: {e}", meta.path),
+                                    ),
+                                }
+                            }
+                            Err(e) => self.diag.log(SyncPhase::Merge, "warn", &e),
+                        }
+                    }
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                Envelope::Abort { reason } => return Err(SyncResult::Aborted { reason }),
+                other => {
+                    return Err(self.fail(
+                        SyncPhase::Merge,
+                        &SyncError::new(
+                            "protocol",
+                            format!("期望 AttachmentData，收到 {other:?}"),
+                        ),
+                    ))
+                }
+            }
+        }
+        Ok(added)
     }
 
     // ---------- 辅助 ----------
@@ -751,6 +1046,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             updated_at: doc.updated_at,
             deleted: doc.deleted,
             deleted_clock: doc.deleted_clock,
+            kind: self.data.note_kind(doc_id).await,
         })
     }
 }
@@ -980,7 +1276,7 @@ mod tests {
         apply_local_change(&mut remote_at_verify, "n1", "hash-new-from-remote", 200);
 
         let scripts = vec![
-            frame(Envelope::Hello { device_id: "dev-b".into() }),
+            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false }),
             frame(envelope::state_envelope(&remote_at_exchange).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
             frame(Envelope::Abort {
@@ -1023,7 +1319,7 @@ mod tests {
 
         let verify_fingerprint = crate::sync::guard::state_fingerprint(&remote2);
         let scripts = vec![
-            frame(Envelope::Hello { device_id: "dev-b".into() }),
+            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false }),
             frame(envelope::state_envelope(&remote).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
             frame(Envelope::VerifyAck {

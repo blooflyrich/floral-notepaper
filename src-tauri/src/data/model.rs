@@ -8,6 +8,31 @@ use std::collections::BTreeMap;
 
 pub const SYNC_STATE_VERSION: u32 = 1;
 
+/// 一个本地媒体附件（图片 / 录音）的元数据，用于双端同步清单交换。
+///
+/// v1.2.8 采用「相对路径原样同步」：正文里的 `![](images/...)` 引用不做任何
+/// 迁移或重写，对端把同一个相对路径下的字节补齐即可正常渲染。这样既不动
+/// 笔记正文格式、不动 content_hash / 状态表，也兼容历史两种布局：
+///   - `images/_shared/<sha256>.png`（旧笔记 / 图片编辑器）
+///   - `images/<note_id>/<uuid>.png`（v1.2.7 起粘贴与移动端插图）
+///   - `audio/<note_id>/<uuid>.webm`（v1.2.8 起录音 / 插入音频）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentMeta {
+    /// 相对 `data_dir` 的 POSIX 风格路径，恒以 `images/` 或 `audio/` 开头。
+    pub path: String,
+    /// 文件字节的 SHA-256（小写十六进制），接收端落盘前必须校验。
+    pub hash: String,
+    /// 文件字节数，用于分批与校验。
+    pub size: u64,
+    /// 小写扩展名（不含点），如 `png` / `jpg` / `webm`。
+    pub ext: String,
+}
+
+/// 单帧附件负载的字节预算。JSON + base64 会膨胀约 4/3，留足余量后
+/// 远低于 `sync::envelope::MAX_FRAME_BYTES`（32MB）。
+pub const ATTACHMENT_FRAME_BUDGET: u64 = 4 * 1024 * 1024;
+
 /// 单条笔记（或图片附件组）的同步状态。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

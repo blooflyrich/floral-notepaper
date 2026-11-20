@@ -22,6 +22,8 @@ interface UseImagePasteOptions {
   disabled?: boolean;
   onError?: (message: string) => void;
   t?: TFunction;
+  /** 自定义插入（v1.2.8 普通笔记富文本）：提供时不再往 textarea 写 Markdown 源码。 */
+  insert?: (relativePaths: string[]) => void;
 }
 
 async function processImageFile(file: File, noteId: string, t?: TFunction): Promise<string | null> {
@@ -92,6 +94,7 @@ export function useImagePaste({
   disabled,
   onError,
   t,
+  insert,
 }: UseImagePasteOptions) {
   const processingRef = useRef(false);
 
@@ -108,18 +111,25 @@ export function useImagePaste({
         }
 
         const textarea = textareaRef.current;
-        if (!textarea) return;
+        // 普通笔记没有 textarea，靠 insert 回调把 <img> 插进 contenteditable。
+        if (!textarea && !insert) return;
 
-        const markdownLines: string[] = [];
+        const savedPaths: string[] = [];
         for (const file of files) {
           const relativePath = await processImageFile(file, resolvedId, t);
-          if (relativePath) {
-            markdownLines.push(`![](${relativePath})`);
-          }
+          if (relativePath) savedPaths.push(relativePath);
         }
 
-        if (markdownLines.length > 0) {
-          insertTextAtCursor(textarea, setContent, markdownLines.join("\n"));
+        if (savedPaths.length > 0) {
+          if (insert) {
+            insert(savedPaths);
+          } else if (textarea) {
+            insertTextAtCursor(
+              textarea,
+              setContent,
+              savedPaths.map((path) => `![](${path})`).join("\n"),
+            );
+          }
           markDirty();
         }
       } catch (error) {
@@ -136,7 +146,7 @@ export function useImagePaste({
         processingRef.current = false;
       }
     },
-    [noteId, textareaRef, setContent, markDirty, onEnsureNoteSaved, onError, t],
+    [noteId, textareaRef, setContent, markDirty, onEnsureNoteSaved, onError, t, insert],
   );
 
   const handlePaste = useCallback(

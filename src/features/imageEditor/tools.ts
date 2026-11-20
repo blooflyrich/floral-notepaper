@@ -115,3 +115,64 @@ export function marqueeSelect(
 export function shouldStartDrawing(tool: EditorTool, isEmptyArea: boolean): boolean {
   return isDrawingTool(tool) && isEmptyArea;
 }
+
+/**
+ * 撤销/重做历史（纯函数，不依赖 DOM / Konva）。
+ *
+ * 快照就是对象数组本身：`present` 为当前画布内容，`past` 保存此前状态，
+ * `future` 保存被撤销掉的状态。任何"新建 / 删除 / 移动 / 缩放 / 改文字"
+ * 都必须经 `commitHistory` 才能进入历史，避免部分操作可撤销、部分不可撤销。
+ */
+export interface History<T> {
+  past: T[];
+  present: T;
+  future: T[];
+}
+
+/** 最多保留 50 步，避免长会话里无限增长。 */
+export const HISTORY_LIMIT = 50;
+
+export function createHistory<T>(present: T): History<T> {
+  return { past: [], present, future: [] };
+}
+
+function sameSnapshot<T>(a: T, b: T): boolean {
+  // 对象数组规模很小（几十个标注），JSON 比较足够且不用引入结构共享依赖。
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** 提交一个新快照；内容未变时不产生历史记录，也不清空 redo 栈。 */
+export function commitHistory<T>(history: History<T>, next: T): History<T> {
+  if (sameSnapshot(history.present, next)) return history;
+  return {
+    past: [...history.past, history.present].slice(-HISTORY_LIMIT),
+    present: next,
+    future: [],
+  };
+}
+
+export function canUndo<T>(history: History<T>): boolean {
+  return history.past.length > 0;
+}
+
+export function canRedo<T>(history: History<T>): boolean {
+  return history.future.length > 0;
+}
+
+export function undoHistory<T>(history: History<T>): History<T> {
+  if (!canUndo(history)) return history;
+  return {
+    past: history.past.slice(0, -1),
+    present: history.past[history.past.length - 1],
+    future: [history.present, ...history.future],
+  };
+}
+
+export function redoHistory<T>(history: History<T>): History<T> {
+  if (!canRedo(history)) return history;
+  return {
+    past: [...history.past, history.present].slice(-HISTORY_LIMIT),
+    present: history.future[0],
+    future: history.future.slice(1),
+  };
+}

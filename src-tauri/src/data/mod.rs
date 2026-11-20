@@ -16,4 +16,7 @@ pub mod tombstone;
 pub use error::DataError;
 pub use hash::{attachment_hash, content_hash, sha256_hex};
 pub use merge::merge_blocks;
-pub use model::{ConflictBlock, DocState, MergeOutcome, StateDiff, SyncState, SYNC_STATE_VERSION};
+pub use model::{
+    AttachmentMeta, ConflictBlock, DocState, MergeOutcome, StateDiff, SyncState,
+    ATTACHMENT_FRAME_BUDGET, SYNC_STATE_VERSION,
+};

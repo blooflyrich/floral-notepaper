@@ -1,4 +1,6 @@
 use crate::data::attachments::AttachmentStore;
+use crate::data::hash::sha256_hex;
+use crate::data::model::AttachmentMeta;
 use crate::json_io::write_json_atomic;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -103,6 +105,19 @@ pub struct SaveNoteRequest {
     pub content: String,
     #[serde(default)]
     pub category: String,
+    /// 笔记类型：`markdown`（默认，源码编辑）或 `plain`（普通笔记，富文本内联图片）。
+    /// 空字符串视为未指定，保留原有类型，兼容 v1.2.7 及更早前端。
+    #[serde(default)]
+    pub kind: String,
+}
+
+/// 归一化笔记类型，杜绝任意字符串进入渲染分支。
+pub fn normalize_kind(kind: &str) -> String {
+    if kind == "plain" {
+        "plain".to_string()
+    } else {
+        "markdown".to_string()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,6 +132,8 @@ pub struct NoteMetadata {
     pub updated_at: DateTime<Utc>,
     pub word_count: usize,
     pub preview: String,
+    #[serde(default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -131,6 +148,8 @@ pub struct Note {
     pub updated_at: DateTime<Utc>,
     pub word_count: usize,
     pub content: String,
+    #[serde(default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -780,6 +799,7 @@ impl NoteStore {
             updated_at: metadata.updated_at,
             word_count: metadata.word_count,
             content,
+            kind: metadata.kind,
         })
     }
 
@@ -803,6 +823,7 @@ impl NoteStore {
             updated_at: now,
             word_count,
             preview: preview(&request.content),
+            kind: normalize_kind(&request.kind),
         };
 
         fs::write(&note_path, &request.content)?;
@@ -819,6 +840,7 @@ impl NoteStore {
             updated_at: now,
             word_count,
             content: request.content,
+            kind: metadata.kind.clone(),
         })
     }
 
@@ -853,6 +875,10 @@ impl NoteStore {
         note.updated_at = now;
         note.word_count = word_count;
         note.preview = preview(&request.content);
+        // 旧前端不传 kind（空串），此时保持原类型，避免把普通笔记降级成 Markdown。
+        if !request.kind.is_empty() {
+            note.kind = normalize_kind(&request.kind);
+        }
 
         let result = Note {
             id: note.id.clone(),
@@ -863,6 +889,7 @@ impl NoteStore {
             updated_at: note.updated_at,
             word_count: note.word_count,
             content: request.content,
+            kind: note.kind.clone(),
         };
 
         self.save_metadata(&metadata_file)?;
@@ -973,6 +1000,7 @@ impl NoteStore {
                 updated_at: now,
                 word_count: count_words(content),
                 preview: plain.chars().take(80).collect(),
+                kind: "markdown".to_string(),
             });
             notes_dir.join(file_name)
         };
@@ -984,6 +1012,31 @@ impl NoteStore {
         fs::write(&tmp, content)?;
         fs::rename(&tmp, &path)?;
         self.save_metadata(&metadata_file)?;
+        Ok(())
+    }
+
+    /// 同步层读取笔记类型。历史 metadata 缺字段时按 Markdown 处理。
+    pub(crate) fn sync_get_kind(&self, id: &str) -> String {
+        self.load_metadata()
+            .ok()
+            .and_then(|m| m.notes.into_iter().find(|n| n.id == id).map(|n| n.kind))
+            .filter(|k| !k.is_empty())
+            .unwrap_or_else(|| "markdown".to_string())
+    }
+
+    /// 同步落盘后写入对端声明的类型。空值表示旧版对端，不覆盖本机已有类型。
+    pub(crate) fn sync_set_kind(&self, id: &str, kind: &str) -> Result<(), AppError> {
+        if kind.is_empty() {
+            return Ok(());
+        }
+        let normalized = normalize_kind(kind);
+        let mut metadata_file = self.load_metadata()?;
+        if let Some(note) = metadata_file.notes.iter_mut().find(|n| n.id == id) {
+            if note.kind != normalized {
+                note.kind = normalized;
+                self.save_metadata(&metadata_file)?;
+            }
+        }
         Ok(())
     }
 
@@ -1071,6 +1124,12 @@ impl NoteStore {
     /// 两步都是幂等纯转换，两端各自迁移后正文一致，不会制造同步冲突。
     pub fn migrate_note_images(&self, id: &str) -> Result<Note, AppError> {
         let note = self.read_note(id)?;
+        // v1.2.8：普通笔记的正文就是富文本 HTML 片段，`<p>/<img>/<audio>`
+        // 是内容而不是需要清理的编辑器残留。绝不能走 Markdown 化迁移，
+        // 否则用户打开一次笔记，内联图片和排版就被改坏并写回磁盘。
+        if note.kind == "plain" {
+            return Ok(note);
+        }
         let without_html_tags = migrate_html_image_tags(&note.content);
         let without_html = cleanup_html_markup(&without_html_tags);
         let isolated = isolate_markdown_images(&without_html);
@@ -1087,6 +1146,7 @@ impl NoteStore {
         self.update_note(
             id,
             SaveNoteRequest {
+                kind: note.kind.clone(),
                 title: note.title,
                 content: normalized,
                 category: note.category,
@@ -1096,6 +1156,47 @@ impl NoteStore {
 
     pub fn images_dir(&self, note_id: &str) -> PathBuf {
         self.data_dir.join("images").join(note_id)
+    }
+
+    /// 录音文件按笔记分组，与 images/ 并列：正文只引用 `audio/<note_id>/...`，
+    /// 字节由 v1.2.8 附件同步通道跨端补齐（安全路径白名单已放行 audio/）。
+    pub fn audio_dir(&self, note_id: &str) -> PathBuf {
+        self.data_dir.join("audio").join(note_id)
+    }
+
+    /// 保存一段录音字节，返回正文可引用的相对路径。
+    pub fn save_audio(
+        &self,
+        note_id: &str,
+        data: &[u8],
+        extension: &str,
+    ) -> Result<String, AppError> {
+        self.ensure_storage()?;
+        self.find_metadata(note_id)?;
+        // note_id 会拼进路径，来自前端不可信；只接受 UUID/字母数字，杜绝穿越。
+        if note_id.is_empty()
+            || note_id.len() > 200
+            || !note_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AppError::new("invalidNoteId", "非法笔记 ID"));
+        }
+        const ALLOWED_EXTENSIONS: &[&str] = &[
+            "webm", "m4a", "mp3", "wav", "ogg", "oga", "opus", "aac", "3gp", "amr", "mp4",
+        ];
+        let ext = extension.to_ascii_lowercase();
+        if !ALLOWED_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(AppError::new(
+                "unsupportedAudioFormat",
+                format!("不支持的音频格式: {ext}"),
+            ));
+        }
+        let dir = self.audio_dir(note_id);
+        fs::create_dir_all(&dir)?;
+        let file_name = format!("{}.{}", Uuid::new_v4(), ext);
+        fs::write(dir.join(&file_name), data)?;
+        Ok(format!("audio/{note_id}/{file_name}"))
     }
 
     pub fn save_image(
@@ -1123,6 +1224,191 @@ impl NoteStore {
         fs::write(dir.join(&file_name), data)?;
 
         Ok(format!("images/{note_id}/{file_name}"))
+    }
+
+    /// 同步认可的媒体根目录。图片与录音共用一条附件通道，正文引用原样保留：
+    ///   - `images/_shared/<sha256>.png`、`images/<note_id>/<uuid>.png`
+    ///   - `audio/<note_id>/<uuid>.webm`（录音 / 插入的音频文件）
+    pub(crate) fn sync_media_roots(&self) -> [(&'static str, PathBuf); 2] {
+        [
+            ("images", self.data_dir.join("images")),
+            ("audio", self.data_dir.join("audio")),
+        ]
+    }
+
+    /// 校验同步用的媒体相对路径，返回拼接后的绝对路径。
+    ///
+    /// 这是不可信输入（来自对端设备）：必须杜绝 `..`、绝对路径、Windows
+    /// 分隔符与奇怪字符，否则一次同步就能写到笔记目录之外的任意位置。
+    /// 扩展名白名单按前缀区分，避免音频目录下塞进可执行文件。
+    pub(crate) fn safe_media_path(&self, rel: &str) -> Result<PathBuf, AppError> {
+        const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+        const AUDIO_EXT: &[&str] = &[
+            "webm", "m4a", "mp3", "wav", "ogg", "oga", "opus", "aac", "3gp", "amr", "mp4",
+        ];
+        let reject = |reason: &str| {
+            AppError::new(
+                "invalidAttachmentPath",
+                format!("非法媒体路径 {rel:?}: {reason}"),
+            )
+        };
+        if rel.is_empty() || rel.len() > 300 || rel.contains('\\') || rel.starts_with('/') {
+            return Err(reject("路径格式不合法"));
+        }
+        let parts: Vec<&str> = rel.split('/').collect();
+        if parts.len() < 2 || parts.len() > 3 {
+            return Err(reject("必须位于媒体根目录下且不超过两级"));
+        }
+        let allowed = match parts[0] {
+            "images" => IMAGE_EXT,
+            "audio" => AUDIO_EXT,
+            _ => return Err(reject("只允许 images/ 或 audio/ 前缀")),
+        };
+        for part in &parts[1..] {
+            if part.is_empty()
+                || *part == "."
+                || *part == ".."
+                || !part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+            {
+                return Err(reject("路径段含非法字符"));
+            }
+        }
+        let file_name = parts[parts.len() - 1];
+        let ext = file_name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !allowed.contains(&ext.as_str()) {
+            return Err(reject("扩展名不在白名单"));
+        }
+        if file_name.starts_with('.') || file_name.ends_with(".tmp") {
+            return Err(reject("不接受隐藏文件或临时文件"));
+        }
+        Ok(parts
+            .iter()
+            .fold(self.data_dir.clone(), |acc, part| acc.join(part)))
+    }
+
+    /// 枚举本机 `images/` 与 `audio/` 下所有媒体，生成同步清单（路径 + 内容哈希 + 大小）。
+    /// 结果按路径排序，保证两端清单比较确定；读取失败的单文件跳过而不中断整轮。
+    pub fn sync_list_media(&self) -> Result<Vec<AttachmentMeta>, AppError> {
+        let mut out = Vec::new();
+        for (prefix, root) in self.sync_media_roots() {
+            if !root.exists() {
+                continue;
+            }
+            let mut stack = vec![(root.clone(), String::new())];
+            while let Some((dir, rel_dir)) = stack.pop() {
+                let entries = fs::read_dir(&dir)?;
+                for entry in entries {
+                    let entry = entry?;
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') || name.ends_with(".tmp") {
+                        continue;
+                    }
+                    let rel_part = if rel_dir.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{rel_dir}/{name}")
+                    };
+                    if path.is_dir() {
+                        // 只允许根目录下再有一层（_shared 或 note_id）。
+                        if rel_dir.is_empty() {
+                            stack.push((path, rel_part));
+                        }
+                        continue;
+                    }
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let rel = format!("{prefix}/{rel_part}");
+                    // 用同一套白名单过滤，避免把历史遗留的怪文件带进协议。
+                    if self.safe_media_path(&rel).is_err() {
+                        continue;
+                    }
+                    let bytes = match fs::read(&path) {
+                        Ok(b) => b,
+                        Err(_) => continue,
+                    };
+                    let ext = name
+                        .rsplit_once('.')
+                        .map(|(_, e)| e.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    out.push(AttachmentMeta {
+                        path: rel,
+                        hash: sha256_hex(&bytes),
+                        size: bytes.len() as u64,
+                        ext,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
+    /// 读取一个媒体附件的原始字节（同步发送用）。
+    pub fn sync_read_media(&self, rel: &str) -> Result<Vec<u8>, AppError> {
+        let path = self.safe_media_path(rel)?;
+        Ok(fs::read(path)?)
+    }
+
+    /// 落盘对端发来的媒体附件，返回是否真的新增了文件。
+    ///
+    /// 落盘前强制校验 SHA-256 与字节数，防止传输损坏或被篡改；
+    /// 已存在且哈希一致时直接返回 false（幂等，不重写、不触发 UI 刷新）。
+    /// 同名但内容不同时不覆盖本地文件，明确报错交给诊断日志暴露。
+    pub fn sync_write_media(
+        &self,
+        meta: &AttachmentMeta,
+        bytes: &[u8],
+    ) -> Result<bool, AppError> {
+        let path = self.safe_media_path(&meta.path)?;
+        let actual_hash = sha256_hex(bytes);
+        if actual_hash != meta.hash || bytes.len() as u64 != meta.size {
+            return Err(AppError::new(
+                "attachmentHashMismatch",
+                format!(
+                    "媒体 {} 校验失败：声明 {}/{} 字节，实际 {}/{} 字节",
+                    meta.path,
+                    meta.hash,
+                    meta.size,
+                    actual_hash,
+                    bytes.len()
+                ),
+            ));
+        }
+        let ext = meta
+            .path
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !ext.is_empty() && ext != meta.ext.to_ascii_lowercase() {
+            return Err(AppError::new(
+                "invalidAttachmentPath",
+                format!("媒体 {} 的扩展名与元数据不一致", meta.path),
+            ));
+        }
+        if path.exists() {
+            let existing = fs::read(&path)?;
+            if sha256_hex(&existing) == meta.hash {
+                return Ok(false);
+            }
+            return Err(AppError::new(
+                "attachmentConflict",
+                format!("媒体 {} 本地已存在且内容不同，拒绝覆盖", meta.path),
+            ));
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension(format!("{ext}.tmp"));
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, &path)?;
+        Ok(true)
     }
 
     pub fn delete_note_images(&self, note_id: &str) -> Result<(), AppError> {
@@ -1176,6 +1462,7 @@ impl NoteStore {
         let content = fs::read_to_string(path)?;
         let title = imported_markdown_title(path, &content);
         self.create_note(SaveNoteRequest {
+            kind: String::new(),
             title,
             content,
             category: category.to_string(),
@@ -1650,6 +1937,7 @@ impl NoteStore {
                 updated_at: modified,
                 word_count: count_words(&content),
                 preview: preview(&content),
+                kind: "markdown".to_string(),
             });
         }
         Ok(())
@@ -1826,7 +2114,9 @@ fn count_words(content: &str) -> usize {
 }
 
 fn preview(content: &str) -> String {
-    content
+    // v1.2.8：普通笔记正文是 HTML 片段，Markdown 笔记也可能含图片语法。
+    // 先剥成纯文本，避免列表摘要里出现 `<p>` 或 `![](images/...)` 这类代码。
+    sync_plain_text(content)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -2272,6 +2562,7 @@ mod tests {
 
         let created = store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "A/B:Test".into(),
                 content: "hello\nworld".into(),
                 category: String::new(),
@@ -2296,6 +2587,7 @@ mod tests {
             .update_note(
                 &created.id,
                 SaveNoteRequest {
+                    kind: String::new(),
                     title: "".into(),
                     content: "# 新标题\nsecond line".into(),
                     category: String::new(),
@@ -2317,6 +2609,7 @@ mod tests {
         let store = test_store("repair");
         let first = store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "第一条".into(),
                 content: "# 第一条\n正文".into(),
                 category: String::new(),
@@ -2324,6 +2617,7 @@ mod tests {
             .expect("create first");
         let second = store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "第二条".into(),
                 content: "第二条正文".into(),
                 category: String::new(),
@@ -2640,6 +2934,7 @@ mod tests {
         let old_store = NoteStore::new(config_dir.clone(), old_data.clone());
         let created = old_store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "重定位".into(),
                 content: "# 重定位\n正文".into(),
                 category: String::new(),
@@ -2677,6 +2972,7 @@ mod tests {
         let old_store = NoteStore::new(config_dir.clone(), old_data.clone());
         old_store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "旧数据".into(),
                 content: "旧正文".into(),
                 category: String::new(),
@@ -2688,6 +2984,7 @@ mod tests {
         let seed_store = NoteStore::new(root.join("seed-config"), new_data.clone());
         let kept = seed_store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "新数据".into(),
                 content: "新正文".into(),
                 category: String::new(),
@@ -2715,6 +3012,7 @@ mod tests {
             .expect("write default config");
         let note = store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "迁移测试".into(),
                 content: "# 迁移测试\n正文".into(),
                 category: String::new(),
@@ -2754,6 +3052,7 @@ mod tests {
             .expect("write default config");
         store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "防护测试".into(),
                 content: "正文".into(),
                 category: String::new(),
@@ -2919,6 +3218,7 @@ mod tests {
         let content = "# 原始标题\n正文\n- 列表";
         let note = store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "导出标题".into(),
                 content: content.into(),
                 category: String::new(),
@@ -2963,6 +3263,7 @@ mod tests {
         let store = test_store("attachments-migrate");
         let note = store
             .create_note(SaveNoteRequest {
+                kind: String::new(),
                 title: "含旧图".into(),
                 content: "![图](data:image/png;base64,aGVsbG8=)".into(),
                 category: String::new(),

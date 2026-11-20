@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::data::model::SyncState;
+use crate::data::model::{AttachmentMeta, SyncState};
 use crate::sync::error::SyncError;
 
 /// 单帧最大 32MB（容纳较大图片附件；超过则拒绝，避免内存攻击）。
@@ -26,24 +26,41 @@ pub struct NotePayload {
     pub deleted: bool,
     #[serde(default)]
     pub deleted_clock: Option<u64>,
+    /// v1.2.8 笔记类型（markdown / plain）。带默认值：旧端没有该字段时
+    /// 解析为空串，接收端保持本地已有类型，不会把富文本笔记降级。
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// 同步会话中的一条消息。tag=kind 便于诊断日志阅读。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Envelope {
-    /// 握手：声明本机设备 ID。
-    Hello { device_id: String },
+    /// 握手：声明本机设备 ID 与附件能力。
+    ///
+    /// `attachments` 带 `#[serde(default)]`：v1.2.7 及更早的端没有这个字段，
+    /// 新端解析为 false 后会**整段跳过附件交换**，保持旧协议顺序不变。
+    /// 这样「PC 已升级 / 手机还没升级」也不会握手失败或卡死。
+    Hello {
+        device_id: String,
+        #[serde(default)]
+        attachments: bool,
+    },
     /// 交换状态表（不透明 JSON 字符串，由数据层解释）。
     StateExchange { state_json: String },
     /// 请求指定 doc_id 的正文。
     Want { doc_ids: Vec<String> },
     /// 笔记正文负载（回应 Want，或主动推送）。
     Notes { notes: Vec<NotePayload> },
-    /// 请求指定附件的 content_hash。
-    WantAttachments { hashes: Vec<String> },
-    /// 附件负载（content_hash + base64 字节）。
-    Attachments { items: Vec<AttachmentWire> },
+    /// 附件清单交换：双端各发一次，列出本机已有的媒体相对路径与内容哈希。
+    /// 放在 Notes/Want 之后、写保护之前；清单不入状态表，因此不触发写保护指纹。
+    AttachmentCatalog { items: Vec<AttachmentMeta> },
+    /// 请求对端补齐本机缺失的附件（按相对路径，而不是哈希：
+    /// 正文引用的是路径，同哈希不同路径仍需各自补齐）。
+    AttachmentRequest { paths: Vec<String> },
+    /// 附件字节帧。`remaining` 表示本帧之后还有几帧，0 表示这个方向传输结束；
+    /// 即使一个文件都不需要，也必须发一个空帧保持双端收发顺序确定。
+    AttachmentData { items: Vec<AttachmentWire>, remaining: u32 },
     /// 写保护二次确认：附本轮开始时的对端状态指纹。
     /// 对端若发现自身状态指纹已变，必须回 Abort。
     Verify { round_id: String, expected_remote_fingerprint: u64 },
@@ -59,13 +76,27 @@ pub enum Envelope {
     CommitDone,
 }
 
+/// 单个媒体附件在线上的形态：元数据 + base64 字节。
+/// 接收端用 `hash` / `size` 校验后才允许落盘。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentWire {
+    pub path: String,
     pub hash: String,
+    pub size: u64,
     pub ext: String,
-    /// base64 编码的文件字节。
     pub bytes_b64: String,
+}
+
+impl AttachmentWire {
+    pub fn meta(&self) -> AttachmentMeta {
+        AttachmentMeta {
+            path: self.path.clone(),
+            hash: self.hash.clone(),
+            size: self.size,
+            ext: self.ext.clone(),
+        }
+    }
 }
 
 /// 把状态表打包成 StateExchange 信封。

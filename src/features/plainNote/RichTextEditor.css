@@ -1,0 +1,69 @@
+/* 普通笔记的记事本式富文本编辑区。图片/录音直接内联，不显示 Markdown 源码。 */
+.floral-rich-editor {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  outline: none;
+  line-height: 1.9;
+  color: var(--ink-soft, #3d3a33);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.floral-rich-editor:empty::before {
+  content: attr(data-placeholder);
+  color: rgb(120 113 100 / 0.45);
+  pointer-events: none;
+}
+
+.floral-rich-editor:focus {
+  outline: none;
+}
+
+.floral-rich-editor img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 10px 0;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+
+.floral-rich-editor audio {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  margin: 10px 0;
+}
+
+.floral-rich-editor p,
+.floral-rich-editor div {
+  margin: 0 0 0.6em;
+  min-height: 1em;
+}
+
+.floral-rich-editor h1,
+.floral-rich-editor h2,
+.floral-rich-editor h3 {
+  font-weight: 600;
+  margin: 0.8em 0 0.4em;
+}
+
+.floral-rich-editor blockquote {
+  border-left: 3px solid rgb(120 150 110 / 0.45);
+  padding-left: 12px;
+  margin: 8px 0;
+  color: var(--ink-faint, #6b6559);
+}
+
+.floral-rich-editor ul,
+.floral-rich-editor ol {
+  padding-left: 24px;
+  margin: 6px 0;
+}
+
+.floral-rich-editor a {
+  color: #4b7a52;
+  text-decoration: underline;
+}

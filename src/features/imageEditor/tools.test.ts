@@ -3,12 +3,19 @@ import {
   DEFAULT_TOOL,
   TOOL_ORDER,
   applyObjectSelection,
+  canRedo,
+  canUndo,
+  commitHistory,
+  createHistory,
   deleteSelected,
   isDrawingTool,
   marqueeSelect,
+  redoHistory,
   shouldStartDrawing,
   toolAfterDraw,
   toolAfterEscape,
+  undoHistory,
+  HISTORY_LIMIT,
 } from "./tools";
 
 describe("工具状态机（需求 3.3）", () => {
@@ -65,5 +72,56 @@ describe("工具状态机（需求 3.3）", () => {
     expect(marqueeSelect(boxes, { x: 60, y: 60, width: -60, height: -60 }, false)).toEqual(
       new Set(["in"]),
     );
+  });
+});
+
+describe("撤销 / 重做历史", () => {
+  const a = [{ id: "a" }];
+  const ab = [{ id: "a" }, { id: "b" }];
+
+  it("初始状态无可撤销/可重做", () => {
+    const h = createHistory(a);
+    expect(canUndo(h)).toBe(false);
+    expect(canRedo(h)).toBe(false);
+    expect(h.present).toBe(a);
+  });
+
+  it("提交后逐步撤销，再逐步重做，内容完全一致", () => {
+    let h = commitHistory(createHistory(a), ab);
+    expect(canUndo(h)).toBe(true);
+    expect(h.present).toEqual(ab);
+    h = undoHistory(h);
+    expect(h.present).toEqual(a);
+    expect(canRedo(h)).toBe(true);
+    h = redoHistory(h);
+    expect(h.present).toEqual(ab);
+    expect(canRedo(h)).toBe(false);
+  });
+
+  it("撤销后产生新提交会清空 redo 栈（分支不残留）", () => {
+    let h = commitHistory(createHistory(a), ab);
+    h = undoHistory(h);
+    h = commitHistory(h, [{ id: "c" }]);
+    expect(canRedo(h)).toBe(false);
+    expect(undoHistory(h).present).toEqual(a);
+  });
+
+  it("内容未变的提交不产生空快照，也不清空 redo 栈", () => {
+    const h0 = commitHistory(createHistory(a), ab);
+    const undone = undoHistory(h0);
+    const again = commitHistory(undone, [...a]);
+    expect(again).toBe(undone);
+    expect(canRedo(again)).toBe(true);
+  });
+
+  it("边界：空栈撤销/重做是幂等的，历史不超过上限", () => {
+    const empty = createHistory(a);
+    expect(undoHistory(empty)).toBe(empty);
+    expect(redoHistory(empty)).toBe(empty);
+    let h = createHistory<number[]>([]);
+    for (let i = 1; i <= HISTORY_LIMIT + 10; i += 1) {
+      h = commitHistory(h, [i]);
+    }
+    expect(h.past.length).toBe(HISTORY_LIMIT);
   });
 });

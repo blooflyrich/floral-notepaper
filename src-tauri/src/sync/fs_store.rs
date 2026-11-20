@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use tauri::Emitter;
 
-use crate::data::model::SyncState;
+use crate::data::model::{AttachmentMeta, SyncState};
 use crate::data::state::{apply_local_change, SyncStateStore};
 use crate::services::notes::NoteStore;
 use crate::sync::error::SyncError;
@@ -240,6 +240,38 @@ impl SyncDataStore for FsSyncStore {
         Ok(removed)
     }
 
+    async fn list_attachments(&self) -> Result<Vec<AttachmentMeta>, SyncError> {
+        self.note_store
+            .sync_list_media()
+            .map_err(|e| SyncError::new("data", e.message))
+    }
+
+    async fn read_attachment(&self, path: &str) -> Result<Vec<u8>, SyncError> {
+        self.note_store
+            .sync_read_media(path)
+            .map_err(|e| SyncError::new("data", e.message))
+    }
+
+    async fn write_attachment(
+        &self,
+        meta: &AttachmentMeta,
+        bytes: &[u8],
+    ) -> Result<bool, SyncError> {
+        self.note_store
+            .sync_write_media(meta, bytes)
+            .map_err(|e| SyncError::new("data", e.message))
+    }
+
+    async fn note_kind(&self, doc_id: &str) -> String {
+        self.note_store.sync_get_kind(doc_id)
+    }
+
+    async fn save_note_kind(&self, doc_id: &str, kind: &str) -> Result<(), SyncError> {
+        self.note_store
+            .sync_set_kind(doc_id, kind)
+            .map_err(|e| SyncError::new("data", e.message))
+    }
+
     fn now_ms(&self) -> i64 {
         Utc::now().timestamp_millis()
     }
@@ -348,5 +380,72 @@ mod tests {
         store.delete_note("n-2").await.unwrap();
         assert!(store.disk_doc_ids().await.unwrap().is_empty());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// v1.2.8 回归：附件清单必须是「磁盘上真实存在的图片」，且落盘前
+    /// 强制校验哈希、拒绝路径穿越、重复写入幂等。正文引用保持原样不动。
+    #[tokio::test]
+    async fn attachment_catalog_round_trip_hash_and_path_guards() {
+        use crate::data::hash::sha256_hex;
+
+        let dir_a = temp_dir("attach-a");
+        let dir_b = temp_dir("attach-b");
+        let store_a = FsSyncStore::new(dir_a.clone(), dir_a.clone());
+        let store_b = FsSyncStore::new(dir_b.clone(), dir_b.clone());
+
+        let bytes = b"fake-png-bytes-\x00\x01\x02".to_vec();
+        let meta = AttachmentMeta {
+            path: "images/_shared/abc123.png".into(),
+            hash: sha256_hex(&bytes),
+            size: bytes.len() as u64,
+            ext: "png".into(),
+        };
+
+        // A 端原本无图；写入后清单出现该项，读取字节一致，重复写幂等。
+        assert!(store_a.list_attachments().await.unwrap().is_empty());
+        assert!(store_a.write_attachment(&meta, &bytes).await.unwrap());
+        assert!(!store_a.write_attachment(&meta, &bytes).await.unwrap());
+        let catalog = store_a.list_attachments().await.unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0], meta);
+        assert_eq!(store_a.read_attachment(&meta.path).await.unwrap(), bytes);
+
+        // 哈希或字节数不符必须拒绝，避免传输损坏被静默落盘。
+        let bad_hash = AttachmentMeta {
+            hash: "deadbeef".into(),
+            ..meta.clone()
+        };
+        assert!(store_a.write_attachment(&bad_hash, &bytes).await.is_err());
+        let bad_size = AttachmentMeta { size: 1, ..meta.clone() };
+        assert!(store_a.write_attachment(&bad_size, &bytes).await.is_err());
+
+        // 对端路径是不可信输入，目录穿越/非法扩展名必须拒绝。
+        for path in [
+            "images/../../etc/passwd.png",
+            "images/_shared/a\\b.png",
+            "/images/x.png",
+            "images/x.exe",
+            "images/../notes/n1.md",
+        ] {
+            let evil = AttachmentMeta {
+                path: path.into(),
+                hash: sha256_hex(&bytes),
+                size: bytes.len() as u64,
+                ext: "png".into(),
+            };
+            assert!(
+                store_b.write_attachment(&evil, &bytes).await.is_err(),
+                "非法路径必须拒绝: {path}"
+            );
+        }
+
+        // B 端通过同步接口补齐同一相对路径后，正文引用即可直接渲染。
+        assert!(store_b.write_attachment(&meta, &bytes).await.unwrap());
+        assert_eq!(store_b.read_attachment(&meta.path).await.unwrap(), bytes);
+        assert_eq!(store_b.list_attachments().await.unwrap().len(), 1);
+        assert_eq!(store_b.list_attachments().await.unwrap()[0], meta);
+
+        let _ = fs::remove_dir_all(dir_a);
+        let _ = fs::remove_dir_all(dir_b);
     }
 }

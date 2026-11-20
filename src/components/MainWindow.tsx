@@ -68,6 +68,11 @@ import {
 import { cleanUnusedImages, saveImageFromPath } from "../features/images/api";
 import { useImagePaste, insertTextAtCursor } from "../features/images/useImagePaste";
 import { useImageBaseDir } from "../features/images/useImageBaseDir";
+import type { NoteKind } from "../features/notes/types";
+import { RichTextEditor, type RichTextEditorHandle } from "../features/plainNote/RichTextEditor";
+import { mediaSnippet } from "../features/plainNote/html";
+import { audioExtensionFromFile, saveAudio } from "../features/media/audio";
+import { useAudioRecorder } from "../features/media/useAudioRecorder";
 import { ImageEditor } from "../features/imageEditor/ImageEditor";
 import {
   bytesToDataUrl,
@@ -382,6 +387,10 @@ export function MainWindow({
     hasOriginal: boolean;
   } | null>(null);
   const [title, setTitle] = useState("");
+  /** v1.2.8：当前笔记类型。plain 走富文本编辑器，图片内联显示。 */
+  const [noteKind, setNoteKind] = useState<NoteKind>("markdown");
+  /** 新建笔记时选择类型的下拉菜单。 */
+  const [newNoteMenuOpen, setNewNoteMenuOpen] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -462,6 +471,8 @@ export function MainWindow({
   contentValueRef.current = content;
   const titleValueRef = useRef(title);
   titleValueRef.current = title;
+  const noteKindRef = useRef<NoteKind>(noteKind);
+  noteKindRef.current = noteKind;
   const notesRef = useRef(notes);
   notesRef.current = notes;
   const externalFilesRef = useRef(externalFiles);
@@ -654,6 +665,9 @@ export function MainWindow({
       setSelectedId(note.id);
       setTitle(note.title);
       setContent(note.content);
+      const kind: NoteKind = note.kind === "plain" ? "plain" : "markdown";
+      noteKindRef.current = kind;
+      setNoteKind(kind);
       setSaveState("saved");
       setNoteTransitionKey((k) => k + 1);
     },
@@ -699,6 +713,8 @@ export function MainWindow({
     setSelectedId(null);
     setTitle("");
     setContent("");
+    noteKindRef.current = "markdown";
+    setNoteKind("markdown");
     setSaveState("idle");
   }, [loadEpoch]);
 
@@ -1215,6 +1231,7 @@ export function MainWindow({
             title: titleSnapshot,
             content: contentSnapshot,
             category,
+            kind: noteKindRef.current,
           });
           replaceNoteMetadata(note);
           const contentChanged =
@@ -1318,11 +1335,12 @@ export function MainWindow({
     settingsConfig?.externalFileAutoSave,
   ]);
 
-  const handleNewNote = async () => {
+  const handleNewNote = async (kind: NoteKind = "markdown") => {
     if (isMobile) setMobilePane("editor");
+    setNewNoteMenuOpen(false);
     await saveCurrentNote();
     try {
-      const note = await createNote({ title: "", content: "", category: activeCategory });
+      const note = await createNote({ title: "", content: "", category: activeCategory, kind });
       replaceNoteMetadata(note);
       applyNote(note);
     } catch (error) {
@@ -1751,7 +1769,12 @@ export function MainWindow({
   const ensureNoteSaved = useCallback(async (): Promise<string | null> => {
     if (selectedId) return selectedId;
     try {
-      const note = await createNote({ title, content, category: activeCategory });
+      const note = await createNote({
+        title,
+        content,
+        category: activeCategory,
+        kind: noteKindRef.current,
+      });
       replaceNoteMetadata(note);
       applyNote(note);
       return note.id;
@@ -1759,6 +1782,91 @@ export function MainWindow({
       return null;
     }
   }, [selectedId, title, content, activeCategory, replaceNoteMetadata, applyNote]);
+
+  /** 普通笔记的富文本编辑器句柄，供工具栏插入图片/录音。 */
+  const richEditorRef = useRef<RichTextEditorHandle>(null);
+  const isPlainNote = noteKind === "plain" && !isExternal;
+  const insertImagePaths = useCallback(
+    (paths: string[]) => {
+      const editor = richEditorRef.current;
+      if (!editor) return;
+      editor.insertHtml(paths.map((path) => mediaSnippet("image", path)).join(""));
+    },
+    [],
+  );
+
+  const recorder = useAudioRecorder();
+  useEffect(() => {
+    if (recorder.error) showToast(recorder.error, "error");
+  }, [recorder.error]);
+
+  /** 两类笔记都能插入录音：普通笔记内联 <audio>，Markdown 笔记插入独立 HTML 块。 */
+  const insertAudioPaths = useCallback(
+    (paths: string[]) => {
+      if (paths.length === 0) return;
+      if (isPlainNote) {
+        richEditorRef.current?.insertHtml(
+          paths.map((path) => mediaSnippet("audio", path)).join("<p><br></p>"),
+        );
+      } else {
+        // CommonMark 会把含标签的整行当 HTML 块，必须用空行隔离成独立段落。
+        const snippet = paths
+          .map((path) => `\n\n<audio controls src="${path}"></audio>\n\n`)
+          .join("");
+        const textarea = contentRef.current;
+        if (textarea) insertTextAtCursor(textarea, setContent, snippet);
+        else setContent(content + snippet);
+      }
+      markDirty();
+    },
+    [isPlainNote, content, markDirty],
+  );
+
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const handlePickAudio = useCallback(() => {
+    audioInputRef.current?.click();
+  }, []);
+  const handleAudioInputChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(event.target.files ?? []).filter(
+        (file) =>
+          file.type.startsWith("audio/") ||
+          /\.(webm|m4a|mp3|wav|ogg|oga|opus|aac|3gp|amr|mp4)$/i.test(file.name),
+      );
+      event.target.value = "";
+      if (files.length === 0) return;
+      try {
+        const id = selectedId ?? (await ensureNoteSaved());
+        if (!id) return;
+        const paths: string[] = [];
+        for (const file of files) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          paths.push(await saveAudio(id, bytes, audioExtensionFromFile(file)));
+        }
+        insertAudioPaths(paths);
+      } catch (error) {
+        showToast(getErrorMessage(error), "error");
+      }
+    },
+    [selectedId, ensureNoteSaved, insertAudioPaths],
+  );
+
+  const handleToggleRecording = useCallback(async () => {
+    if (recorder.isRecording) {
+      const result = await recorder.stop();
+      if (!result) return;
+      try {
+        const id = selectedId ?? (await ensureNoteSaved());
+        if (!id) return;
+        const path = await saveAudio(id, result.bytes, result.extension);
+        insertAudioPaths([path]);
+      } catch (error) {
+        showToast(getErrorMessage(error), "error");
+      }
+    } else {
+      await recorder.start();
+    }
+  }, [recorder, selectedId, ensureNoteSaved, insertAudioPaths]);
 
   const {
     handlePaste: imagePasteHandler,
@@ -1774,6 +1882,8 @@ export function MainWindow({
     disabled: isExternal,
     onError: showToast,
     t,
+    // 只有普通笔记才接管插入；Markdown 笔记仍写 ![](images/...) 源码。
+    insert: isPlainNote ? insertImagePaths : undefined,
   });
 
   // 移动端没有剪贴板/拖放入口，工具栏通过系统文件选择器插入图片。
@@ -2406,24 +2516,58 @@ export function MainWindow({
               </div>
 
               <div className="px-3 pb-2 shrink-0 space-y-1">
-                <button
-                  onClick={handleNewNote}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] font-body text-bamboo hover:bg-bamboo-mist/60 transition-all cursor-pointer group"
-                >
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    className="group-hover:rotate-90 transition-transform duration-200"
-                  >
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
-                  <span>{t("main.sidebar.newNote", { defaultValue: "新建笔记" })}</span>
-                </button>
+                {/* v1.2.8：主按钮保持「一键新建 Markdown 笔记」，旁边箭头展开类型选择。
+                    普通笔记用富文本编辑器，图片直接内联显示而不是 ![](images/...) 源码。 */}
+                <div className="relative">
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => void handleNewNote("markdown")}
+                      className="min-w-0 flex-1 flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] font-body text-bamboo hover:bg-bamboo-mist/60 transition-all cursor-pointer group"
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        className="group-hover:rotate-90 transition-transform duration-200 shrink-0"
+                      >
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
+                      <span className="truncate">{t("main.sidebar.newNote", { defaultValue: "新建笔记" })}</span>
+                    </button>
+                    <button
+                      type="button"
+                      title={t("main.sidebar.chooseNoteKind", { defaultValue: "选择笔记类型" })}
+                      onClick={() => setNewNoteMenuOpen((open) => !open)}
+                      className="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg text-[12px] text-bamboo hover:bg-bamboo-mist/60 transition-all cursor-pointer"
+                    >
+                      ▾
+                    </button>
+                  </div>
+                  {newNoteMenuOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-lg border border-paper-deep/40 bg-paper shadow-lg py-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleNewNote("markdown")}
+                        className="w-full text-left px-3 py-2 hover:bg-bamboo-mist/40 cursor-pointer"
+                      >
+                        <span className="block text-[12px] text-ink-soft">{t("main.sidebar.kindMarkdown", { defaultValue: "Markdown 笔记" })}</span>
+                        <span className="block text-[10px] text-ink-ghost/70">{t("main.sidebar.kindMarkdownHint", { defaultValue: "源码编辑，兼容已有笔记" })}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleNewNote("plain")}
+                        className="w-full text-left px-3 py-2 hover:bg-bamboo-mist/40 cursor-pointer"
+                      >
+                        <span className="block text-[12px] text-ink-soft">{t("main.sidebar.kindPlain", { defaultValue: "普通笔记" })}</span>
+                        <span className="block text-[10px] text-ink-ghost/70">{t("main.sidebar.kindPlainHint", { defaultValue: "记事本式，图片直接显示" })}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <button
                   onClick={() => void handleImportNote()}
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] font-body text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer group"
@@ -3156,33 +3300,66 @@ export function MainWindow({
                 </div>
               ) : (
                 <>
-                  {(renderMode === "edit" || renderMode === "split") && (
+                  {(isPlainNote || renderMode === "edit" || renderMode === "split") && (
                     <div
                       className="flex flex-col min-h-0 shrink-0"
-                      style={{ width: renderMode === "split" ? `${splitRatio * 100}%` : "100%" }}
+                      style={{ width: !isPlainNote && renderMode === "split" ? `${splitRatio * 100}%` : "100%" }}
                     >
                       <div className="flex items-center gap-0.5 px-4 pt-2 pb-1 shrink-0">
-                        {toolbarButtons.map((button) => (
-                          <button
-                            key={button.label}
-                            title={button.title}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              if (contentRef.current) {
-                                applyFormat(
-                                  contentRef.current,
-                                  button.action,
-                                  t,
-                                  setContent,
-                                  markDirty,
-                                );
-                              }
-                            }}
-                            className={`w-6 h-6 flex items-center justify-center rounded text-[11px] text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer ${button.style}`}
-                          >
-                            {button.label}
-                          </button>
-                        ))}
+                        {isPlainNote ? (
+                          <>
+                            {(
+                              [
+                                { label: "B", cmd: "bold", value: "", title: "加粗" },
+                                { label: "I", cmd: "italic", value: "", title: "斜体" },
+                                { label: "U", cmd: "underline", value: "", title: "下划线" },
+                                { label: "H", cmd: "formatBlock", value: "h2", title: "标题" },
+                                { label: "P", cmd: "formatBlock", value: "p", title: "正文" },
+                                { label: "•", cmd: "insertUnorderedList", value: "", title: "项目符号" },
+                              ] as const
+                            ).map((item) => (
+                              <button
+                                key={`${item.cmd}-${item.label}`}
+                                type="button"
+                                title={item.title}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  richEditorRef.current?.focus();
+                                  try {
+                                    document.execCommand(item.cmd, false, item.value);
+                                  } catch {
+                                    // 个别 WebView 不支持某条命令，忽略即可，不影响正文。
+                                  }
+                                }}
+                                className="w-6 h-6 flex items-center justify-center rounded text-[11px] text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer shrink-0"
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </>
+                        ) : (
+                          toolbarButtons.map((button) => (
+                            <button
+                              key={button.label}
+                              title={button.title}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                if (contentRef.current) {
+                                  applyFormat(
+                                    contentRef.current,
+                                    button.action,
+                                    t,
+                                    setContent,
+                                    markDirty,
+                                  );
+                                }
+                              }}
+                              className={`w-6 h-6 flex items-center justify-center rounded text-[11px] text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer ${button.style}`}
+                            >
+                              {button.label}
+                            </button>
+                          ))
+                        )}
                         <button
                           type="button"
                           title={t("main.toolbar.insertImage", { defaultValue: "插入图片" })}
@@ -3207,6 +3384,41 @@ export function MainWindow({
                             <path d="m21 15-5-5L5 21" />
                           </svg>
                         </button>
+                        <button
+                          type="button"
+                          title={t("main.toolbar.insertAudio", { defaultValue: "插入录音文件" })}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={handlePickAudio}
+                          disabled={isExternal}
+                          className="w-6 h-6 flex items-center justify-center rounded text-[11px] text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer disabled:opacity-40 shrink-0"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M9 18V5l10-2v13" />
+                            <circle cx="6" cy="18" r="3" />
+                            <circle cx="16" cy="16" r="3" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          title={
+                            recorder.isRecording
+                              ? t("main.toolbar.stopRecording", { defaultValue: "停止录音" })
+                              : t("main.toolbar.startRecording", { defaultValue: "开始录音" })
+                          }
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void handleToggleRecording()}
+                          disabled={isExternal}
+                          className={`w-6 h-6 flex items-center justify-center rounded text-[11px] transition-all cursor-pointer disabled:opacity-40 shrink-0 ${
+                            recorder.isRecording
+                              ? "text-red-600 bg-red-50"
+                              : "text-ink-ghost hover:text-ink-faint hover:bg-paper-warm"
+                          }`}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="9" y="2" width="6" height="12" rx="3" />
+                            <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                          </svg>
+                        </button>
                         <input
                           ref={imageInputRef}
                           type="file"
@@ -3223,37 +3435,72 @@ export function MainWindow({
                           }}
                           onChange={handleImageInputChange}
                         />
+                        <input
+                          ref={audioInputRef}
+                          type="file"
+                          accept="audio/*"
+                          multiple
+                          className="pointer-events-none"
+                          style={{
+                            position: "fixed",
+                            left: -9999,
+                            top: 0,
+                            width: 1,
+                            height: 1,
+                            opacity: 0,
+                          }}
+                          onChange={(event) => void handleAudioInputChange(event)}
+                        />
                       </div>
 
                       <div className="flex-1 overflow-hidden px-5 pb-4">
-                        <textarea
-                          ref={contentRef}
-                          data-tab-indent="true"
-                          value={content}
-                          onChange={(event) => {
-                            setContent(event.target.value);
-                            markDirty();
-                          }}
-                          onPaste={imagePasteHandler}
-                          onDrop={imageDropHandler}
-                          onDragOver={imageDragOverHandler}
-                          onScroll={handleEditorScroll}
-                          className="w-full h-full leading-[1.9] text-ink-soft font-body placeholder:text-ink-ghost/40"
-                          style={{
-                            fontSize: `${settingsConfig?.fontSize ?? 14}px`,
-                            tabSize: `var(--tab-indent-size, 2)`,
-                          }}
-                          placeholder={t("main.editor.contentPlaceholder", {
-                            defaultValue: "开始写作……",
-                          })}
-                          spellCheck={false}
-                          disabled={!selectedId}
-                        />
+                        {isPlainNote ? (
+                          <RichTextEditor
+                            key={selectedId ?? "empty"}
+                            ref={richEditorRef}
+                            content={content}
+                            onChange={(html) => {
+                              setContent(html);
+                              markDirty();
+                            }}
+                            imageBaseDir={imageBaseDir ?? undefined}
+                            fontSize={settingsConfig?.fontSize ?? 14}
+                            disabled={!selectedId}
+                            onImageClick={(src) => void handleImageClick(src)}
+                            placeholder={t("main.editor.contentPlaceholder", {
+                              defaultValue: "开始写作……",
+                            })}
+                          />
+                        ) : (
+                          <textarea
+                            ref={contentRef}
+                            data-tab-indent="true"
+                            value={content}
+                            onChange={(event) => {
+                              setContent(event.target.value);
+                              markDirty();
+                            }}
+                            onPaste={imagePasteHandler}
+                            onDrop={imageDropHandler}
+                            onDragOver={imageDragOverHandler}
+                            onScroll={handleEditorScroll}
+                            className="w-full h-full leading-[1.9] text-ink-soft font-body placeholder:text-ink-ghost/40"
+                            style={{
+                              fontSize: `${settingsConfig?.fontSize ?? 14}px`,
+                              tabSize: `var(--tab-indent-size, 2)`,
+                            }}
+                            placeholder={t("main.editor.contentPlaceholder", {
+                              defaultValue: "开始写作……",
+                            })}
+                            spellCheck={false}
+                            disabled={!selectedId}
+                          />
+                        )}
                       </div>
                     </div>
                   )}
 
-                  {renderMode === "split" && (
+                  {!isPlainNote && renderMode === "split" && (
                     <div
                       className={`w-1.5 shrink-0 cursor-col-resize group relative flex items-center justify-center ${isResizingSplit ? "bg-bamboo/30" : "hover:bg-bamboo/20"} transition-colors`}
                       onMouseDown={(e) => {
@@ -3273,7 +3520,7 @@ export function MainWindow({
                     </div>
                   )}
 
-                  {(renderMode === "preview" || renderMode === "split") && (
+                  {!isPlainNote && (renderMode === "preview" || renderMode === "split") && (
                     <div className="flex flex-col min-h-0 min-w-0 flex-1">
                       {renderMode === "split" && (
                         <div className="px-4 pt-2.5 pb-1 shrink-0">
@@ -3306,7 +3553,7 @@ export function MainWindow({
                           fontSize={settingsConfig?.fontSize ?? 14}
                           renderHtml={
                             settingsConfig?.renderHtmlMarkdown ||
-                            /<\s*(?:div|span|table|br|p|center|font|u|mark|img|section|blockquote|h[1-6])\b/i.test(
+                            /<\s*(?:div|span|table|br|p|center|font|u|mark|img|audio|source|section|blockquote|h[1-6])\b/i.test(
                               deferredContent,
                             )
                           }

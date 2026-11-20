@@ -3,6 +3,7 @@
 //! 把数据层与传输层串成"一轮同步"的状态机：触发时机、自愈、加锁、写保护、收尾。
 //! 只通过明确接口调用 data 与 transport，UI 不直接碰网络，数据层不碰 socket。
 
+pub mod attachments;
 pub mod diag;
 pub mod engine;
 pub mod envelope;

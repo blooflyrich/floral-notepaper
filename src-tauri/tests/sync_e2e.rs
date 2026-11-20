@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use floral_notepaper_lib::data::hash::content_hash;
-use floral_notepaper_lib::data::model::{DocState, SyncState};
+use floral_notepaper_lib::data::hash::{content_hash, sha256_hex};
+use floral_notepaper_lib::data::model::{AttachmentMeta, DocState, SyncState};
 use floral_notepaper_lib::data::state::{apply_local_change, mark_deleted};
 use floral_notepaper_lib::sync::diag::DiagLog;
 use floral_notepaper_lib::sync::engine::SyncEngine;
 use floral_notepaper_lib::sync::error::SyncError;
+use floral_notepaper_lib::sync::fs_store::FsSyncStore;
 use floral_notepaper_lib::sync::model::{SyncResult, SyncSettings};
 use floral_notepaper_lib::sync::store::SyncDataStore;
 use floral_notepaper_lib::transport::channel::Channel;
@@ -565,4 +566,165 @@ async fn e2e_auto_trusts_unknown_peer_without_pair_code() {
     assert_eq!(b_store.conflict_count(), 0, "不应产生冲突副本");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ==================== v1.2.8：真实 FsSyncStore 媒体附件 e2e ====================
+//
+// 上面 8 个场景全部用内存 MemStore，v1.2.7 的「同步每轮 Completed 但
+// diff 全 0」正是因为这种 mock 掩盖了主存储断链。附件同步必须再用一次
+// 真实文件系统存储验证：正文引用、字节落盘、幂等、删除不误删。
+
+type FsEngine = SyncEngine<FsSyncStore, MemTransport>;
+
+fn make_fs_engine(
+    device_id: &str,
+    peer_id: &str,
+    store: Arc<FsSyncStore>,
+    hub: Arc<LoopbackHub>,
+) -> Arc<FsEngine> {
+    let peer = Peer::new(peer_id, "127.0.0.1", 17321);
+    let transport = Arc::new(MemTransport {
+        device_id: device_id.into(),
+        peer,
+        hub,
+    });
+    let settings = Arc::new(RwLock::new(SyncSettings::default()));
+    Arc::new(SyncEngine::new(
+        store,
+        transport,
+        None,
+        DiagLog::new(None),
+        settings,
+        device_id,
+    ))
+}
+
+async fn run_round_fs(
+    a: Arc<FsEngine>,
+    b: Arc<FsEngine>,
+    hub: &LoopbackHub,
+) -> (SyncResult, SyncResult) {
+    let a2 = a.clone();
+    let a_task = tokio::spawn(async move { a2.run_round().await });
+    let passive = loop {
+        if let Some(ch) = hub.incoming.lock().unwrap().pop() {
+            break ch;
+        }
+        tokio::task::yield_now().await;
+    };
+    let mut passive = passive;
+    let b_result = b.serve_incoming(&mut passive, "dev-a").await;
+    let a_result = a_task.await.unwrap();
+    (a_result, b_result)
+}
+
+#[tokio::test]
+async fn e2e_real_fs_store_syncs_image_and_audio_bytes() {
+    let dir = std::env::temp_dir().join(format!(
+        "floral-fs-attach-e2e-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let dir_a = dir.join("a");
+    let dir_b = dir.join("b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let hub = Arc::new(LoopbackHub::new());
+    let a_store = Arc::new(FsSyncStore::new(dir_a.clone(), dir_a.clone()));
+    let b_store = Arc::new(FsSyncStore::new(dir_b.clone(), dir_b.clone()));
+
+    let image = b"PNGDATA-\x00\x01\x02-fake-image".to_vec();
+    let audio = b"WEBMDATA-\x00\x03\x04-fake-audio".to_vec();
+    let image_meta = AttachmentMeta {
+        path: "images/_shared/pic.png".into(),
+        hash: sha256_hex(&image),
+        size: image.len() as u64,
+        ext: "png".into(),
+    };
+    let audio_meta = AttachmentMeta {
+        path: "audio/note-a/rec.webm".into(),
+        hash: sha256_hex(&audio),
+        size: audio.len() as u64,
+        ext: "webm".into(),
+    };
+
+    // A 端：真实笔记正文只引用相对路径，字节真实存在于各自媒体目录。
+    let content = "![图片](images/_shared/pic.png)\n\n<audio controls src=\"audio/note-a/rec.webm\"></audio>";
+    a_store.save_note("note-a", content).await.unwrap();
+    assert!(a_store.write_attachment(&image_meta, &image).await.unwrap());
+    assert!(a_store.write_attachment(&audio_meta, &audio).await.unwrap());
+    assert_eq!(a_store.list_attachments().await.unwrap().len(), 2);
+
+    // B 端起始既没有笔记，也没有任何附件文件。
+    assert!(b_store.list_attachments().await.unwrap().is_empty());
+    assert!(b_store.load_note("note-a").await.unwrap().is_none());
+
+    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
+    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &hub).await;
+
+    assert!(matches!(ra, SyncResult::Completed { .. }), "主动端应完成: {ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "被动端应完成: {rb:?}");
+    assert!(
+        matches!(ra, SyncResult::Completed { attachments_pushed: 2, .. }),
+        "A 应发出 2 个媒体附件: {ra:?}"
+    );
+    assert!(
+        matches!(rb, SyncResult::Completed { attachments_pulled: 2, .. }),
+        "B 应补齐 2 个媒体附件: {rb:?}"
+    );
+
+    // 正文引用一字不改，字节真实落到同一个相对路径（两端都能直接渲染）。
+    assert_eq!(
+        b_store.load_note("note-a").await.unwrap().as_deref(),
+        Some(content),
+        "同步不得改写正文里的图片/录音引用"
+    );
+    assert_eq!(b_store.read_attachment(&image_meta.path).await.unwrap(), image);
+    assert_eq!(b_store.read_attachment(&audio_meta.path).await.unwrap(), audio);
+    let b_catalog = b_store.list_attachments().await.unwrap();
+    assert_eq!(b_catalog.len(), 2);
+    assert!(b_catalog.contains(&image_meta) && b_catalog.contains(&audio_meta));
+
+    // 第二轮：清单完全一致，附件不得重传。
+    let (ra2, rb2) = run_round_fs(a, b, &hub).await;
+    assert!(
+        matches!(ra2, SyncResult::Completed { attachments_pushed: 0, .. }),
+        "第二轮不应重复推送附件: {ra2:?}"
+    );
+    assert!(
+        matches!(rb2, SyncResult::Completed { attachments_pulled: 0, .. }),
+        "第二轮不应重复拉取附件: {rb2:?}"
+    );
+
+    // 删除笔记只移除正文文件，不连带删掉图片/录音字节。
+    a_store.delete_note("note-a").await.unwrap();
+    assert_eq!(
+        a_store.list_attachments().await.unwrap().len(),
+        2,
+        "删除笔记不应误删媒体附件字节"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 能力协商：一端是旧版（Hello 无 attachments 字段）时，新端必须整段跳过
+/// 附件交换，保持旧协议帧顺序，不能因为多收/少收一帧把同步卡死。
+#[tokio::test]
+async fn e2e_old_peer_without_attachment_support_still_synchronizes() {
+    // 直接验证信封层的向后兼容：老 JSON 缺字段时解析为 false。
+    let old_hello = br#"{"kind":"hello","device_id":"dev-b"}"#;
+    let env: floral_notepaper_lib::sync::envelope::Envelope =
+        serde_json::from_slice(old_hello).unwrap();
+    match env {
+        floral_notepaper_lib::sync::envelope::Envelope::Hello {
+            device_id,
+            attachments,
+        } => {
+            assert_eq!(device_id, "dev-b");
+            assert!(!attachments, "旧端 Hello 缺字段时必须降级为不支持附件");
+        }
+        other => panic!("解析出了错误的信封: {other:?}"),
+    }
 }

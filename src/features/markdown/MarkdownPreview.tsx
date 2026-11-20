@@ -83,7 +83,11 @@ const TaskListContext = createContext<((offset: number, checked: boolean) => voi
 const remarkPlugins = [remarkGfm, remarkMath, remarkAlerts];
 const sanitizeSchema = {
   ...defaultSchema,
-  tagNames: [...(defaultSchema.tagNames ?? []), "mark", "center", "font", "u", "abbr"],
+  // v1.2.8：录音在 Markdown 笔记里以 <audio> 标签内联播放。
+  tagNames: [
+    ...(defaultSchema.tagNames ?? []),
+    "mark", "center", "font", "u", "abbr", "audio", "source",
+  ],
   attributes: {
     ...defaultSchema.attributes,
     "*": [
@@ -99,6 +103,8 @@ const sanitizeSchema = {
     ],
     font: ["color", "size", "face"],
     abbr: ["title"],
+    audio: ["src", "controls", "preload", "loop"],
+    source: ["src", "type"],
   },
   // 开启「渲染 HTML」时 rehype-sanitize 也会过滤 data:，需一并放行图片协议。
   protocols: {
@@ -342,6 +348,19 @@ export function MarkdownPreview({
   const components = useMemo<Components>(
     () => ({
       ...staticComponents,
+      // 录音与图片共用同一套相对路径 → asset URL 解析。
+      audio: ({ src, node: _node, ...props }) => (
+        <audio
+          controls
+          preload="metadata"
+          src={resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc)}
+          className="w-full max-w-[420px] my-2 block"
+          {...props}
+        />
+      ),
+      source: ({ src, node: _node, ...props }) => (
+        <source src={resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc)} {...props} />
+      ),
       img: ({ src, alt, node: _node, ...props }) => {
         const resolvedSrc = resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc);
         return (

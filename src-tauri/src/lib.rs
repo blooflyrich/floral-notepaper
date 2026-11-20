@@ -73,10 +73,11 @@ fn notes_get(id: String) -> Result<Note, AppError> {
     // 用户看到的都是「一串代码」。读取时一次性转成短 Markdown 引用：
     // 编辑区不再出现长标签/长字符串，预览直接出图。迁移是幂等纯转换，
     // 两端各自执行后正文一致，不会制造同步冲突。
-    let needs_image_migration = note.content.contains("data:image/")
+    let needs_image_migration = note.kind != "plain"
+        && (note.content.contains("data:image/")
         || note.content.to_ascii_lowercase().contains("<img")
         || note.content.contains("images/")
-        || note.content.contains("attachments/");
+        || note.content.contains("attachments/"));
     if needs_image_migration {
         if let Ok(migrated) = store.migrate_note_images(&id) {
             return Ok(migrated);
@@ -278,6 +279,23 @@ fn images_save_base64(
         details: Default::default(),
     })?;
     default_store()?.save_image(&note_id, &data, &extension)
+}
+
+/// v1.2.8：录音 / 音频文件写盘。Android WebView 不支持 Tauri raw payload，
+/// 因此与图片一样统一走 base64 命令，桌面/Android 双端注册。
+#[tauri::command]
+fn audio_save_base64(
+    note_id: String,
+    extension: String,
+    data_b64: String,
+) -> Result<String, AppError> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let data = STANDARD.decode(data_b64.as_bytes()).map_err(|e| AppError {
+        code: "invalidPayload".into(),
+        message: format!("音频数据解码失败: {e}"),
+        details: Default::default(),
+    })?;
+    default_store()?.save_audio(&note_id, &data, &extension)
 }
 
 #[tauri::command]
@@ -556,6 +574,7 @@ fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppCo
     let _ = scope.allow_directory(new_path.join("images"), true);
     let _ = scope.allow_directory(new_path.join("backgrounds"), true);
     let _ = scope.allow_directory(new_path.join("attachments"), true);
+    let _ = scope.allow_directory(new_path.join("audio"), true);
 
     let config = new_store.load_config()?;
     let _ = app.emit("config-changed", &config);
@@ -748,6 +767,7 @@ pub fn run() {
                 let _ = scope.allow_directory(data.join("images"), true);
                 let _ = scope.allow_directory(data.join("backgrounds"), true);
                 let _ = scope.allow_directory(data.join("attachments"), true);
+                let _ = scope.allow_directory(data.join("audio"), true);
             }
             let updater_state = updater::UpdaterState::new(app.package_info().version.to_string());
             if let Err(error) = updater_state.initialize() {
@@ -791,6 +811,7 @@ pub fn run() {
             categories_delete,
             images_save,
             images_save_base64,
+            audio_save_base64,
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,
@@ -958,6 +979,7 @@ pub fn run() {
                     let _ = scope.allow_directory(data.join("images"), true);
                     let _ = scope.allow_directory(data.join("backgrounds"), true);
                     let _ = scope.allow_directory(data.join("attachments"), true);
+                let _ = scope.allow_directory(data.join("audio"), true);
                 }
                 Err(e) => app_log::error(format!("获取 NoteStore 失败: {e}")),
             }
@@ -992,6 +1014,7 @@ pub fn run() {
             categories_delete,
             images_save,
             images_save_base64,
+            audio_save_base64,
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,

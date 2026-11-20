@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 
-use crate::data::model::SyncState;
+use crate::data::model::{AttachmentMeta, SyncState};
 use crate::sync::error::SyncError;
 
 #[async_trait]
@@ -40,6 +40,44 @@ pub trait SyncDataStore: Send + Sync {
     async fn cleanup_conflict_copies(&self, _max_age_days: u64) -> Result<Vec<String>, SyncError> {
         Ok(Vec::new())
     }
+
+    // ---- v1.2.8 媒体附件同步（图片 + 录音） -----------------------------------
+    // 三个方法都给默认实现，保证内存 store（8 个 e2e）无需改动即可编译：
+    // 它们会走「清单为空、无附件可传」的分支，不影响既有协议测试。
+
+    /// 枚举本机已有媒体附件（相对路径 + SHA-256 + 字节数）。
+    async fn list_attachments(&self) -> Result<Vec<AttachmentMeta>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    /// 读取一个媒体附件的原始字节，供对端请求时发送。
+    async fn read_attachment(&self, _path: &str) -> Result<Vec<u8>, SyncError> {
+        Err(SyncError::new("attachment", "该存储未实现附件读取"))
+    }
+
+    /// 校验并落盘对端发来的媒体附件，返回是否真的新增了文件（幂等）。
+    async fn write_attachment(
+        &self,
+        _meta: &AttachmentMeta,
+        _bytes: &[u8],
+    ) -> Result<bool, SyncError> {
+        Ok(false)
+    }
+
+    // ---- v1.2.8 笔记类型（markdown / plain） --------------------------------
+    // 同步只传正文字符串，类型必须随协议一起走，否则「普通笔记」同步到
+    // 另一端会被当 Markdown 打开，图片又变回一串源码。两个方法都给默认实现。
+
+    /// 读取笔记类型，供 build_payload 随正文一起发给对端。
+    async fn note_kind(&self, _doc_id: &str) -> String {
+        "markdown".to_string()
+    }
+
+    /// 落盘后写入对端声明的类型；空串表示旧端，不覆盖本机。
+    async fn save_note_kind(&self, _doc_id: &str, _kind: &str) -> Result<(), SyncError> {
+        Ok(())
+    }
+
     /// 当前时间（Unix 毫秒）。可注入以便单测确定性。
     fn now_ms(&self) -> i64;
 }

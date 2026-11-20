@@ -1,6 +1,7 @@
 export type FileSrcConverter = (path: string) => string;
 
-const NOTE_IMAGE_PREFIX = "images/";
+/** v1.2.8：录音与图片共用同一条相对路径解析，正文引用原样同步。 */
+const MEDIA_PREFIXES = ["images/", "audio/"];
 const ATTACHMENT_DIR = "attachments";
 /** M2/M4 附件引用：保存时可能带前导斜杠，也可能不带。 */
 const ATTACHMENT_PREFIXES = ["attachments/", "/attachments/"];
@@ -28,8 +29,9 @@ export function resolveMarkdownImageSrc(
   }
   const base = imageBaseDir.replace(/[\\/]+$/, "");
 
-  if (normalizedSrc.startsWith(NOTE_IMAGE_PREFIX)) {
-    return convertFileSrc(`${base}/${normalizedSrc}`);
+  const mediaSrc = normalizedSrc.startsWith("/") ? normalizedSrc.slice(1) : normalizedSrc;
+  if (MEDIA_PREFIXES.some((prefix) => mediaSrc.startsWith(prefix))) {
+    return convertFileSrc(`${base}/${mediaSrc}`);
   }
 
   const prefix = ATTACHMENT_PREFIXES.find((candidate) => normalizedSrc.startsWith(candidate));
