@@ -1061,8 +1061,17 @@ impl NoteStore {
             fs::create_dir_all(parent)?;
         }
         // 无变化时不写盘、不触发 notes-changed，避免后台同步每 12s 刷新 UI。
-        let old_content = fs::read_to_string(&path).unwrap_or_default();
-        let body_changed = old_content != content;
+        // **文件不存在必须视为有变化**：空正文的新笔记 `old_content` 与
+        // `content` 都是空串，若只比内容就会跳过创建文件；主存储里没有
+        // 正文文件 → sync_snapshot 读不到 → 状态表被自愈清掉 → 每轮重新
+        // 拉取，形成新的 push/pull 振荡（v1.2.9 真机验证抓到）。
+        let file_exists = path.exists();
+        let old_content = if file_exists {
+            fs::read_to_string(&path).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let body_changed = !file_exists || old_content != content;
         if body_changed {
             // 原子替换：避免同步后台与编辑器同写时出现半截正文。
             let tmp = path.with_extension("md.tmp");

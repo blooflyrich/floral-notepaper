@@ -420,6 +420,40 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// v1.2.9 真机回归：空正文的新笔记也必须真实落盘。
+    /// 只比内容会把「文件不存在 + 空内容」误判为无变化，导致正文文件
+    /// 从未创建 → sync_snapshot 读不到 → 状态表被自愈清掉 → 每轮重复拉取。
+    #[tokio::test]
+    async fn empty_note_with_metadata_still_creates_body_file() {
+        let dir = temp_dir("empty-note");
+        let store = FsSyncStore::new(dir.clone(), dir.clone());
+        let meta = NoteSyncMeta {
+            title: "空正文笔记".into(),
+            category: String::new(),
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            kind: "plain".into(),
+        };
+        store
+            .save_note_with_meta("n-empty", "", &meta)
+            .await
+            .unwrap();
+        assert_eq!(store.load_note("n-empty").await.unwrap().as_deref(), Some(""));
+        assert!(store.disk_doc_ids().await.unwrap().contains("n-empty"));
+        let state = store.load_state().await.unwrap();
+        assert!(
+            state.docs.contains_key("n-empty"),
+            "空正文笔记必须留在状态表里，不能被自愈清掉"
+        );
+        assert_eq!(state.docs["n-empty"].meta_updated_at, 1_700_000_000_000);
+        let again = store.load_state().await.unwrap();
+        assert_eq!(
+            again.docs["n-empty"].rev, state.docs["n-empty"].rev,
+            "重复对账不得制造虚假变更"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
     /// v1.2.8 回归：附件清单必须是「磁盘上真实存在的图片」，且落盘前
     /// 强制校验哈希、拒绝路径穿越、重复写入幂等。正文引用保持原样不动。
     #[tokio::test]
