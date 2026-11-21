@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use tauri::Emitter;
 
-use crate::data::model::{AttachmentMeta, SyncState};
+use crate::data::model::{AttachmentMeta, NoteSyncMeta, SyncState};
 use crate::data::state::{apply_local_change, SyncStateStore};
 use crate::services::notes::NoteStore;
 use crate::sync::error::SyncError;
@@ -111,6 +111,12 @@ impl SyncDataStore for FsSyncStore {
             changed = true;
         }
 
+        // v1.2.9：元数据 LWW 时钟参与对账。用户只改标题时正文哈希不变，
+        // 若状态表不记录这个时钟，两端会判 in_sync，标题永远同步不过去。
+        // 这里**静默对齐、不制造 rev**：同步写入胜者元数据后，两端状态表
+        // 各自贴着磁盘时钟，靠 diff_states 比较 meta_updated_at 触发
+        // 「只改标题」的 needs_merge，再由字段级 LWW 一轮收敛。
+        let meta_clocks = self.note_store.sync_meta_clocks();
         for (id, content) in &snapshot {
             let hash = crate::data::hash::content_hash(content);
             let stale = match state.docs.get(id) {
@@ -126,6 +132,13 @@ impl SyncDataStore for FsSyncStore {
                     doc.deleted_clock = None;
                 }
                 changed = true;
+            }
+            if let Some(doc) = state.docs.get_mut(id) {
+                let clock = meta_clocks.get(id).copied().unwrap_or(0);
+                if doc.meta_updated_at != clock {
+                    doc.meta_updated_at = clock;
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -270,6 +283,31 @@ impl SyncDataStore for FsSyncStore {
         self.note_store
             .sync_set_kind(doc_id, kind)
             .map_err(|e| SyncError::new("data", e.message))
+    }
+
+    async fn note_meta(&self, doc_id: &str) -> NoteSyncMeta {
+        match Self::safe_name(doc_id) {
+            Ok(name) => self.note_store.sync_get_meta(name),
+            Err(_) => NoteSyncMeta::default(),
+        }
+    }
+
+    async fn save_note_with_meta(
+        &self,
+        doc_id: &str,
+        content: &str,
+        meta: &NoteSyncMeta,
+    ) -> Result<(), SyncError> {
+        let name = Self::safe_name(doc_id)?;
+        let changed = self
+            .note_store
+            .sync_write_with_meta(name, content, Some(meta))
+            .map_err(|e| SyncError::new("data", e.message))?;
+        // 只在真的改了正文或元数据时通知 UI，避免后台每 12s 打断编辑。
+        if changed {
+            self.notify_ui();
+        }
+        Ok(())
     }
 
     fn now_ms(&self) -> i64 {

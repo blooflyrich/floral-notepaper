@@ -81,6 +81,7 @@ pub fn apply_local_change(
         deleted: false,
         deleted_at: None,
         deleted_clock: None,
+        meta_updated_at: 0,
     });
     entry.rev += 1;
     entry.device_id = device;
@@ -113,6 +114,42 @@ pub fn mark_converged(state: &mut SyncState, doc_id: &str, hash: &str) {
     if let Some(entry) = state.docs.get_mut(doc_id) {
         entry.base_hash = hash.to_string();
     }
+}
+
+/// v1.2.9：构造「两端共同版本」的状态条目。
+///
+/// 与 `apply_local_change` 的区别至关重要：后者会无条件 `rev += 1` 并写入
+/// **本机** device_id / now_ms，两端各自调用必然得到不同的状态，下一轮
+/// `diff_states` 又判分叉 —— 这正是 v1.2.8 每轮 `merge=1` 永不收敛的根因。
+/// 这里由双方协商出的绝对量（max(rev)+1 / 共同 hash / 约定 device_id）
+/// 直接赋值，保证两端写入逐字节相同的条目。
+pub fn converged_doc_state(
+    doc_id: &str,
+    rev: u64,
+    content_hash: &str,
+    device_id: &str,
+    updated_at: i64,
+    meta_updated_at: i64,
+) -> DocState {
+    DocState {
+        doc_id: doc_id.to_string(),
+        rev,
+        device_id: device_id.to_string(),
+        content_hash: content_hash.to_string(),
+        updated_at,
+        // 两端此刻内容一致，这个版本就是下一轮三方合并的共同祖先。
+        base_hash: content_hash.to_string(),
+        deleted: false,
+        deleted_at: None,
+        deleted_clock: None,
+        meta_updated_at,
+    }
+}
+
+/// 把某个文档直接设为两端共同版本，并清除熔断计数。
+pub fn set_converged_doc(state: &mut SyncState, doc_id: &str, doc: DocState) {
+    state.docs.insert(doc_id.to_string(), doc);
+    state.merge_streak.remove(doc_id);
 }
 
 /// 同步前自愈（需求 2.5 阶段 1）：根据磁盘实际存在的 doc_id 集合纠正状态表。
@@ -164,6 +201,7 @@ pub fn self_heal(
                     deleted: false,
                     deleted_at: None,
                     deleted_clock: None,
+                    meta_updated_at: 0,
                 },
             );
             fixes.push(format!("{id}: 磁盘有文件但状态表缺失，已补建状态"));
@@ -189,7 +227,12 @@ pub fn diff_states(local: &SyncState, remote: &SyncState) -> StateDiff {
             (Some(_), None) => diff.to_push.push(id.to_string()),
             (None, Some(_)) => diff.to_pull.push(id.to_string()),
             (Some(l), Some(r)) => {
-                if l.rev == r.rev && l.content_hash == r.content_hash {
+                // 正文、版本、元数据时钟都一致才算收敛；只改标题也会通过
+                // meta_updated_at 进入 needs_merge，走字段级 LWW 同步过去。
+                if l.rev == r.rev
+                    && l.content_hash == r.content_hash
+                    && l.meta_updated_at == r.meta_updated_at
+                {
                     diff.in_sync.push(id.to_string());
                 } else if l.rev > r.rev {
                     diff.to_push.push(id.to_string());
@@ -358,5 +401,44 @@ mod tests {
 
         let diff = diff_states(&local, &remote);
         assert!(diff.needs_merge.contains(&"n".to_string()));
+    }
+
+    // ---------- v1.2.9 确定性收敛 ----------
+    #[test]
+    fn converged_doc_state_is_byte_identical_on_both_devices() {
+        let a = converged_doc_state("n1", 7, "h", "dev-a", 123, 456);
+        let b = converged_doc_state("n1", 7, "h", "dev-a", 123, 456);
+        assert_eq!(a, b);
+        assert_eq!(a.base_hash, "h", "两端一致的版本就是新的共同祖先");
+        assert_eq!(a.meta_updated_at, 456);
+        assert!(!a.deleted);
+    }
+
+    #[test]
+    fn diff_states_detects_metadata_only_divergence() {
+        let mut local = SyncState::new("dev-a".into());
+        let mut remote = SyncState::new("dev-b".into());
+        apply_local_change(&mut local, "n1", "same-hash", 100);
+        apply_local_change(&mut remote, "n1", "same-hash", 100);
+        local.docs.get_mut("n1").unwrap().meta_updated_at = 100;
+        remote.docs.get_mut("n1").unwrap().meta_updated_at = 200;
+
+        let diff = diff_states(&local, &remote);
+        assert!(
+            diff.needs_merge.contains(&"n1".to_string()),
+            "正文相同但只在一端改了标题，也必须触发同步"
+        );
+        assert!(!diff.in_sync.contains(&"n1".to_string()));
+    }
+
+    #[test]
+    fn set_converged_doc_replaces_state_and_clears_streak() {
+        let mut state = SyncState::new("dev-a".into());
+        apply_local_change(&mut state, "n1", "old", 100);
+        state.merge_streak.insert("n1".into(), 3);
+        let doc = converged_doc_state("n1", 9, "new", "dev-a", 200, 300);
+        set_converged_doc(&mut state, "n1", doc.clone());
+        assert_eq!(state.docs["n1"], doc);
+        assert!(state.merge_streak.is_empty(), "收敛后熔断计数必须清零");
     }
 }

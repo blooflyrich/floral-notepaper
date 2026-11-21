@@ -5,6 +5,7 @@
 //! 写保护在落盘前二次读取两端状态，任一端期间变更即放弃本轮。
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -12,10 +13,12 @@ use std::{
 use tokio::sync::Mutex;
 
 use crate::data::{
-    hash::sha256_hex,
+    hash::{content_hash, sha256_hex},
     merge::merge_blocks,
-    model::AttachmentMeta,
-    state::{apply_local_change, diff_states, mark_converged, self_heal},
+    model::{AttachmentMeta, DocState, NoteSyncMeta, SyncState},
+    state::{
+        converged_doc_state, diff_states, self_heal, set_converged_doc,
+    },
 };
 use crate::sync::{
     attachments::{
@@ -41,6 +44,10 @@ const STAGE_TIMEOUT: Duration = Duration::from_secs(20);
 /// 或被防火墙阻断，后台 12s 一轮的触发会全部撞上并发锁被 Skipped，
 /// 表现为「点了立即同步没反应」且手机持续耗电。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+/// 同一文档连续发生并发分叉的轮数上限。超过后不再尝试块级合并，
+/// 直接按确定性 LWW 选一版并把另一版留成冲突副本，强制一轮收敛。
+/// 参考方案（中心裁判式同步）的纪律：没有可信基准就不硬合并。
+const MERGE_STREAK_LIMIT: u32 = 2;
 
 /// 同步引擎。D 为数据层存储，T 为可替换的传输层（局域网/mock）。
 pub struct SyncEngine<D: SyncDataStore, T: PeerTransport> {
@@ -383,7 +390,14 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
 
         // ---------- 阶段 6：合并落盘与收尾 ----------
         let (merged, conflicts) = match self
-            .commit_merge(&remote_notes, &peer.device_id, &local_id, &remote, current_local)
+            .commit_merge(
+                &remote_notes,
+                &my_payloads,
+                &peer.device_id,
+                &local_id,
+                &remote,
+                current_local,
+            )
             .await
         {
             Ok(v) => v,
@@ -417,74 +431,276 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         }
     }
 
-    /// 合并远端笔记并落盘（主动/被动端共用）。返回 (合并数, 冲突数)。
+    /// 合并对端笔记并落盘（主动/被动端共用，v1.2.9 确定性收敛版）。
+    ///
+    /// `incoming` = 对端发来的 payload，`outgoing` = 本端发给对端的 payload。
+    /// 主动端与被动端拿到的恰好是同一批数据的两个视角，因此本函数所有决策
+    /// 只依赖绝对量（rev / hash / updated_at / device_id），不依赖「谁是本地」。
+    /// 两端各自算出相同的 (content, DocState, meta)，下一轮 diff_states 才会
+    /// 判 in_sync —— 这是消除 v1.2.8 永久振荡的关键。
+    ///
+    /// v1.2.8 的三个致命点已全部移除：两端各自用相反参数跑 merge_blocks、
+    /// 每轮把本端合并结果写进 save_base 污染共同祖先、每轮 apply_local_change
+    /// 无条件 rev+1 且写本机 device_id 导致必然分叉。
     async fn commit_merge(
         &self,
-        remote_notes: &[NotePayload],
+        incoming: &[NotePayload],
+        outgoing: &[NotePayload],
         peer_id: &str,
         local_id: &str,
-        remote_state: &crate::data::model::SyncState,
-        current_local: crate::data::model::SyncState,
+        remote_state: &SyncState,
+        current_local: SyncState,
     ) -> Result<(usize, usize), SyncResult> {
-        let mut new_state = current_local;
+        // 写前 CAS：另一条（主动/被动）会话可能已经改过状态表。
+        let latest = match self.data.load_state().await {
+            Ok(s) => s,
+            Err(e) => return Err(self.fail(SyncPhase::Commit, &e)),
+        };
+        if state_fingerprint(&latest) != state_fingerprint(&current_local) {
+            return Err(SyncResult::Aborted {
+                reason: "提交前状态又变，跳过落盘等待下一轮".into(),
+            });
+        }
+        let mut new_state = latest;
         let mut merged = 0usize;
         let mut conflicts = 0usize;
-        for payload in remote_notes {
-            let doc_id = &payload.doc_id;
-            let local_content = self.data.load_note(doc_id).await.unwrap_or(None);
 
-            if payload.deleted {
-                let _ = self.data.delete_note(doc_id).await;
-                crate::data::state::mark_deleted(
-                    &mut new_state,
-                    doc_id,
-                    self.data.now_ms(),
-                    payload.deleted_clock.unwrap_or(payload.rev),
-                    payload.content_hash.as_str(),
-                );
+        // 把「本地 / 对端」归一化成「设备 ID 字典序小 / 大」两侧。
+        // 两端算出的 (lo, hi) 指向同一对物理版本，所有比较因此对称。
+        let lo_first = local_id <= peer_id;
+        let lo_id = if lo_first { local_id } else { peer_id };
+        let hi_id = if lo_first { peer_id } else { local_id };
+
+        let mine: BTreeMap<&str, &NotePayload> =
+            outgoing.iter().map(|p| (p.doc_id.as_str(), p)).collect();
+        let theirs: BTreeMap<&str, &NotePayload> =
+            incoming.iter().map(|p| (p.doc_id.as_str(), p)).collect();
+        let ids: BTreeSet<String> = incoming
+            .iter()
+            .chain(outgoing.iter())
+            .map(|p| p.doc_id.clone())
+            .collect();
+
+        for doc_id in &ids {
+            let m = mine.get(doc_id.as_str()).copied();
+            let t = theirs.get(doc_id.as_str()).copied();
+            let (lo, hi) = if lo_first { (m, t) } else { (t, m) };
+            if lo.is_none() && hi.is_none() {
                 continue;
             }
 
-            let base = self.data.load_base(doc_id).await.unwrap_or(None).unwrap_or_default();
-            let local_text = local_content.clone().unwrap_or_default();
-            let outcome = if local_content.is_none() || local_text.is_empty() {
-                crate::data::model::MergeOutcome::Clean {
-                    content: payload.content.clone(),
-                }
-            } else {
-                merged += 1;
-                merge_blocks(&base, &local_text, &payload.content)
-            };
-            let content = outcome.content().to_string();
-            let new_hash = crate::data::hash::content_hash(&content);
-
-            if let Err(e) = self.data.save_note(doc_id, &content).await {
-                return Err(self.fail(SyncPhase::Commit, &e));
-            }
-            // 类型随正文一起同步：普通笔记到对端仍按富文本打开，
-            // 否则 `<img>` 会被当 Markdown 源码显示。旧端传空串时不覆盖本地。
-            if !payload.kind.is_empty() {
-                if let Err(e) = self.data.save_note_kind(doc_id, &payload.kind).await {
+            // 墓碑优先：任一端删除就删除，两端写入完全相同的墓碑状态。
+            if lo.filter(|p| p.deleted).is_some() || hi.filter(|p| p.deleted).is_some() {
+                let rev = lo
+                    .map(|p| p.rev)
+                    .unwrap_or(0)
+                    .max(hi.map(|p| p.rev).unwrap_or(0));
+                let stamp = lo
+                    .map(|p| p.updated_at)
+                    .unwrap_or(0)
+                    .max(hi.map(|p| p.updated_at).unwrap_or(0));
+                if let Err(e) = self.data.delete_note(doc_id).await {
                     return Err(self.fail(SyncPhase::Commit, &e));
                 }
+                new_state.docs.insert(
+                    doc_id.clone(),
+                    DocState {
+                        doc_id: doc_id.clone(),
+                        rev: rev.saturating_add(1),
+                        device_id: lo_id.to_string(),
+                        content_hash: String::new(),
+                        updated_at: stamp,
+                        base_hash: String::new(),
+                        deleted: true,
+                        deleted_at: Some(stamp),
+                        deleted_clock: Some(rev),
+                        meta_updated_at: 0,
+                    },
+                );
+                new_state.merge_streak.remove(doc_id);
+                continue;
             }
-            if let Err(e) = self.data.save_base(doc_id, &content).await {
-                return Err(self.fail(SyncPhase::Commit, &e));
-            }
-            apply_local_change(&mut new_state, doc_id, &new_hash, self.data.now_ms());
-            mark_converged(&mut new_state, doc_id, &new_hash);
 
-            if outcome.is_conflict() {
-                conflicts += 1;
+            // 元数据字段级 LWW：两端用 (updated_at, device_id) 绝对值裁决。
+            let lo_meta = lo.map(|p| p.meta.clone()).unwrap_or_default();
+            let hi_meta = hi.map(|p| p.meta.clone()).unwrap_or_default();
+            let winner_meta = if NoteSyncMeta::a_wins(&lo_meta, lo_id, &hi_meta, hi_id) {
+                lo_meta
+            } else {
+                hi_meta
+            };
+            let max_stamp = lo
+                .map(|p| p.updated_at)
+                .unwrap_or(0)
+                .max(hi.map(|p| p.updated_at).unwrap_or(0));
+
+            // 情况 A：正文与版本都一致，只需把元数据（标题/类型）LWW 收敛。
+            let same_body = matches!((lo, hi), (Some(x), Some(y))
+                if x.content_hash == y.content_hash && x.rev == y.rev);
+            if same_body {
+                let content = lo.unwrap().content.clone();
                 if let Err(e) = self
                     .data
-                    .save_conflict_copy(doc_id, &content, peer_id)
+                    .save_note_with_meta(doc_id, &content, &winner_meta)
                     .await
                 {
                     return Err(self.fail(SyncPhase::Commit, &e));
                 }
+                if let Some(doc) = new_state.docs.get_mut(doc_id) {
+                    doc.meta_updated_at = winner_meta.updated_at;
+                } else {
+                    let doc = converged_doc_state(
+                        doc_id,
+                        lo.unwrap().rev,
+                        &content_hash(&content),
+                        lo_id,
+                        max_stamp,
+                        winner_meta.updated_at,
+                    );
+                    new_state.docs.insert(doc_id.clone(), doc);
+                }
+                new_state.merge_streak.remove(doc_id);
+                continue;
+            }
+
+            // 情况 B：一端缺失或 rev 领先 → 直接采纳该版，不再做三方合并。
+            // v1.2.8 对所有收到的 payload 都合并，把「单向拉取」也搞成了分叉。
+            let adopt = match (lo, hi) {
+                (Some(p), None) | (None, Some(p)) => Some(p),
+                (Some(x), Some(y)) if x.rev > y.rev => Some(x),
+                (Some(x), Some(y)) if y.rev > x.rev => Some(y),
+                _ => None,
+            };
+            if let Some(w) = adopt {
+                let content = w.content.clone();
+                let hash = content_hash(&content);
+                let doc = converged_doc_state(
+                    doc_id,
+                    w.rev,
+                    &hash,
+                    lo_id,
+                    max_stamp,
+                    winner_meta.updated_at,
+                );
+                if let Err(e) = self
+                    .data
+                    .save_note_with_meta(doc_id, &content, &winner_meta)
+                    .await
+                {
+                    return Err(self.fail(SyncPhase::Commit, &e));
+                }
+                // base 只在双方此刻一致时推进：这份 content 就是共同祖先。
+                if let Err(e) = self.data.save_base(doc_id, &content).await {
+                    return Err(self.fail(SyncPhase::Commit, &e));
+                }
+                set_converged_doc(&mut new_state, doc_id, doc);
+                continue;
+            }
+
+            // 情况 C：rev 相同、hash 不同 —— 真并发分叉。
+            let x = lo.unwrap();
+            let y = hi.unwrap();
+            merged += 1;
+            let streak = new_state.merge_streak.get(doc_id).copied().unwrap_or(0);
+
+            // 可信 base：双方 base_hash 一致，且至少一侧带来的 base 正文
+            // 哈希复核通过。没有可信基准就绝不硬合并。
+            let trusted_base = if x.base_hash == y.base_hash && !x.base_hash.is_empty() {
+                x.base_content
+                    .as_deref()
+                    .filter(|b| content_hash(b) == x.base_hash)
+                    .or_else(|| {
+                        y.base_content
+                            .as_deref()
+                            .filter(|b| content_hash(b) == y.base_hash)
+                    })
+                    .map(str::to_string)
+            } else {
+                None
+            };
+
+            let degraded = trusted_base.is_none() || streak >= MERGE_STREAK_LIMIT;
+            let (content, outcome_conflict) = if degraded {
+                // 确定性 LWW：选 (updated_at, rev, hash) 最大者，两端结果相同。
+                let winner = if (x.updated_at, x.rev, &x.content_hash)
+                    >= (y.updated_at, y.rev, &y.content_hash)
+                {
+                    x
+                } else {
+                    y
+                };
+                (winner.content.clone(), true)
+            } else {
+                let outcome =
+                    merge_blocks(trusted_base.as_deref().unwrap(), &x.content, &y.content);
+                let conflict = outcome.is_conflict();
+                (outcome.content().to_string(), conflict)
+            };
+
+            if degraded || outcome_conflict {
+                conflicts += 1;
+                let copy = if degraded {
+                    // 两版都留档，绝不静默丢数据。
+                    format!(
+                        "<<<<<<< 版本 A\n{}\n=======\n{}\n>>>>>>> 版本 B",
+                        x.content, y.content
+                    )
+                } else {
+                    content.clone()
+                };
+                if let Err(e) = self.data.save_conflict_copy(doc_id, &copy, lo_id).await {
+                    return Err(self.fail(SyncPhase::Commit, &e));
+                }
+            }
+
+            let hash = content_hash(&content);
+            let rev = x.rev.max(y.rev).saturating_add(1);
+            let doc = converged_doc_state(
+                doc_id,
+                rev,
+                &hash,
+                lo_id,
+                max_stamp,
+                winner_meta.updated_at,
+            );
+            if let Err(e) = self
+                .data
+                .save_note_with_meta(doc_id, &content, &winner_meta)
+                .await
+            {
+                return Err(self.fail(SyncPhase::Commit, &e));
+            }
+            if let Err(e) = self.data.save_base(doc_id, &content).await {
+                return Err(self.fail(SyncPhase::Commit, &e));
+            }
+            set_converged_doc(&mut new_state, doc_id, doc);
+            if degraded {
+                // 强制收敛：清掉熔断计数，本轮结果就是双方共同版本。
+                new_state.merge_streak.remove(doc_id);
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!(
+                        "{doc_id} 无可信基准或连续分叉 {streak} 轮，已确定性裁决强制收敛并保留冲突副本"
+                    ),
+                );
+            } else {
+                new_state
+                    .merge_streak
+                    .insert(doc_id.clone(), streak.saturating_add(1));
             }
         }
+
+        self.diag.log(
+            SyncPhase::Commit,
+            "info",
+            format!(
+                "收敛裁决: 处理={} 合并={} 冲突={}",
+                ids.len(),
+                merged,
+                conflicts
+            ),
+        );
 
         let my_clock = new_state.watermarks.get(local_id).copied().unwrap_or(0) + 1;
         crate::data::tombstone::advance_watermark(&mut new_state, local_id, my_clock);
@@ -503,7 +719,6 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         if let Err(e) = self.data.save_state(&new_state).await {
             return Err(self.fail(SyncPhase::Commit, &e));
         }
-        // 收尾：清理超过 30 天的冲突副本（需求 2.3），不无限堆积。
         match self.data.cleanup_conflict_copies(30).await {
             Ok(removed) if !removed.is_empty() => {
                 self.diag.log(
@@ -512,7 +727,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     format!("清理过期冲突副本 {} 个: {}", removed.len(), removed.join(", ")),
                 );
             }
-            Err(e) => self.diag.log(SyncPhase::Cleanup, "warn", format!("清理冲突副本失败: {e}")),
+            Err(e) => self
+                .diag
+                .log(SyncPhase::Cleanup, "warn", format!("清理冲突副本失败: {e}")),
             _ => {}
         }
         Ok((merged, conflicts))
@@ -711,7 +928,14 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     return SyncResult::Aborted { reason: "提交前本机状态变更".into() };
                 }
                 let (merged, conflicts) = match self
-                    .commit_merge(&incoming_notes, &peer_id, &local_id, &remote, now)
+                    .commit_merge(
+                        &incoming_notes,
+                        &reply_notes,
+                        &peer_id,
+                        &local_id,
+                        &remote,
+                        now,
+                    )
                     .await
                 {
                     Ok(v) => v,
@@ -1047,6 +1271,15 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             deleted: doc.deleted,
             deleted_clock: doc.deleted_clock,
             kind: self.data.note_kind(doc_id).await,
+            // v1.2.9：标题/分类/时间/类型随正文一起走，接收端不再猜标题。
+            meta: self.data.note_meta(doc_id).await,
+            // 基准正文随帧带上，接收端用 content_hash 复核后才敢做块级合并；
+            // 缺基准就降级为确定性 LWW，绝不拿脏 base 硬拼。
+            base_content: if doc.deleted {
+                None
+            } else {
+                self.data.load_base(doc_id).await.ok().flatten()
+            },
         })
     }
 }
@@ -1267,13 +1500,13 @@ mod tests {
     #[tokio::test]
     async fn aborts_write_when_remote_changes_mid_round() {
         let mut local = crate::data::model::SyncState::new("dev-a".into());
-        apply_local_change(&mut local, "n1", "hash-local", 100);
+        crate::data::state::apply_local_change(&mut local, "n1", "hash-local", 100);
         let mut remote_at_exchange = crate::data::model::SyncState::new("dev-b".into());
-        apply_local_change(&mut remote_at_exchange, "n1", "hash-old", 100);
+        crate::data::state::apply_local_change(&mut remote_at_exchange, "n1", "hash-old", 100);
 
         // 对端在 Verify 阶段返回"已变更"的状态：rev 更大、hash 不同
         let mut remote_at_verify = remote_at_exchange.clone();
-        apply_local_change(&mut remote_at_verify, "n1", "hash-new-from-remote", 200);
+        crate::data::state::apply_local_change(&mut remote_at_verify, "n1", "hash-new-from-remote", 200);
 
         let scripts = vec![
             frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false }),
@@ -1309,9 +1542,9 @@ mod tests {
     #[tokio::test]
     async fn aborts_write_when_local_changes_mid_round() {
         let mut local_v1 = crate::data::model::SyncState::new("dev-a".into());
-        apply_local_change(&mut local_v1, "n1", "hash-v1", 100);
+        crate::data::state::apply_local_change(&mut local_v1, "n1", "hash-v1", 100);
         let mut local_v2 = local_v1.clone();
-        apply_local_change(&mut local_v2, "n1", "hash-local-new", 250); // 本机中途又改
+        crate::data::state::apply_local_change(&mut local_v2, "n1", "hash-local-new", 250); // 本机中途又改
 
         let remote = crate::data::model::SyncState::new("dev-b".into());
         let mut remote2 = remote.clone();

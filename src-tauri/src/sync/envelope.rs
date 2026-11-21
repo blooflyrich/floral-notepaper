@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::data::model::{AttachmentMeta, SyncState};
+use crate::data::model::{AttachmentMeta, NoteSyncMeta, SyncState};
 use crate::sync::error::SyncError;
 
 /// 单帧最大 32MB（容纳较大图片附件；超过则拒绝，避免内存攻击）。
@@ -30,6 +30,16 @@ pub struct NotePayload {
     /// 解析为空串，接收端保持本地已有类型，不会把富文本笔记降级。
     #[serde(default)]
     pub kind: String,
+    /// v1.2.9：随正文一起同步的元数据（标题 / 分类 / 时间 / 类型）。
+    /// 带默认值：旧端缺字段时为空，接收端保留本地标题，不会退化成
+    /// 写死的「同步笔记」。
+    #[serde(default)]
+    pub meta: NoteSyncMeta,
+    /// v1.2.9：三方合并基准正文。仅当双方 base_hash 一致且本字段哈希
+    /// 复核通过时才是「可信基准」；否则按参考方案的纪律——没有可信
+    /// 基准就不做块级合并，退化为确定性 LWW + 冲突副本。
+    #[serde(default)]
+    pub base_content: Option<String>,
 }
 
 /// 同步会话中的一条消息。tag=kind 便于诊断日志阅读。
@@ -170,5 +180,51 @@ mod tests {
         let mut frame = encode(&Envelope::CommitDone).unwrap();
         frame[3] ^= 0xff; // 破坏长度
         assert!(decode(&frame).is_err(), "长度不符必须拒绝");
+    }
+
+    #[test]
+    fn old_peer_payload_without_metadata_still_decodes() {
+        // v1.2.8 及更早的端没有 meta / baseContent 字段，必须能正常解析，
+        // 否则升级过程中新旧端混用会直接握手失败。
+        let json = r#"{"kind":"notes","notes":[{"docId":"n1","content":"hi","rev":1,"contentHash":"h","baseHash":"b","deviceId":"dev-a","updatedAt":1,"deleted":false,"deletedClock":null,"kind":"markdown"}]}"#;
+        let env: Envelope = serde_json::from_str(json).unwrap();
+        match env {
+            Envelope::Notes { notes } => {
+                assert_eq!(notes[0].meta, NoteSyncMeta::default());
+                assert!(notes[0].base_content.is_none());
+                assert_eq!(notes[0].kind, "markdown");
+            }
+            other => panic!("解析出了错误的信封: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn metadata_and_base_content_survive_round_trip() {
+        let payload = NotePayload {
+            doc_id: "n1".into(),
+            content: "正文".into(),
+            rev: 3,
+            content_hash: "h".into(),
+            base_hash: "b".into(),
+            device_id: "dev-a".into(),
+            updated_at: 100,
+            deleted: false,
+            deleted_clock: None,
+            kind: "plain".into(),
+            meta: NoteSyncMeta {
+                title: "真实标题".into(),
+                category: "工作".into(),
+                created_at: 10,
+                updated_at: 20,
+                kind: "plain".into(),
+            },
+            base_content: Some("旧正文".into()),
+        };
+        let env = Envelope::Notes { notes: vec![payload.clone()] };
+        let decoded = decode(&encode(&env).unwrap()).unwrap();
+        match decoded {
+            Envelope::Notes { notes } => assert_eq!(notes[0], payload),
+            other => panic!("{other:?}"),
+        }
     }
 }

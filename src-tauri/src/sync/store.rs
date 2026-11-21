@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 
-use crate::data::model::{AttachmentMeta, SyncState};
+use crate::data::model::{AttachmentMeta, NoteSyncMeta, SyncState};
 use crate::sync::error::SyncError;
 
 #[async_trait]
@@ -76,6 +76,24 @@ pub trait SyncDataStore: Send + Sync {
     /// 落盘后写入对端声明的类型；空串表示旧端，不覆盖本机。
     async fn save_note_kind(&self, _doc_id: &str, _kind: &str) -> Result<(), SyncError> {
         Ok(())
+    }
+
+    // ---- v1.2.9 元数据同步 / 确定性收敛 -----------------------------------
+
+    /// 读取笔记元数据（标题 / 分类 / 时间 / 类型 / LWW 时钟）。
+    /// 默认返回空值，内存 store 的既有协议测试无需改动。
+    async fn note_meta(&self, _doc_id: &str) -> NoteSyncMeta {
+        NoteSyncMeta::default()
+    }
+
+    /// 带元数据写入正文。默认退化为只写正文，保证旧实现可编译。
+    async fn save_note_with_meta(
+        &self,
+        doc_id: &str,
+        content: &str,
+        _meta: &NoteSyncMeta,
+    ) -> Result<(), SyncError> {
+        self.save_note(doc_id, content).await
     }
 
     /// 当前时间（Unix 毫秒）。可注入以便单测确定性。

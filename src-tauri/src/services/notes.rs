@@ -1,8 +1,8 @@
 use crate::data::attachments::AttachmentStore;
 use crate::data::hash::sha256_hex;
-use crate::data::model::AttachmentMeta;
+use crate::data::model::{AttachmentMeta, NoteSyncMeta};
 use crate::json_io::write_json_atomic;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -959,60 +959,173 @@ impl NoteStore {
         Ok(Some(fs::read_to_string(&path)?))
     }
 
-    /// 把同步合并结果写回用户真正看到的笔记。
-    /// 已存在：保留标题/分类（避免远端覆盖本地重命名），只更新正文与统计。
-    /// 不存在（对端新建）：生成一条最小元数据，标题取正文首个非空行。
+    /// 把同步合并结果写回用户真正看到的笔记（无元数据的旧路径）。
+    /// 保留给本地测试与 v1.2.8 兼容调用；正式同步走 `sync_write_with_meta`。
     pub(crate) fn sync_write(&self, id: &str, content: &str) -> Result<(), AppError> {
+        self.sync_write_with_meta(id, content, None).map(|_| ())
+    }
+
+    /// v1.2.9：带元数据写回。
+    ///
+    /// `meta` 是引擎按字段级 LWW 裁决出的**胜者**（两端算出的结果相同），
+    /// 因此这里直接采用它的标题 / 创建时间 / 类型 / LWW 时钟，不再从正文
+    /// 首行猜标题，更不会写死「同步笔记」。
+    ///
+    /// 两个关键点：
+    /// - `updated_at` 绝不能设成 `Utc::now()`：那会让 LWW 时钟被「最后同步
+    ///   的一端」不断刷新，两端又开始互顶。同步落盘只采用胜者自带的时钟。
+    /// - 不改 `category`：`note_path_in_category` 用它决定子目录，若只改
+    ///   元数据不搬文件，下一篇正文就会读不到。分类属于本地组织方式。
+    pub(crate) fn sync_write_with_meta(
+        &self,
+        id: &str,
+        content: &str,
+        meta: Option<&NoteSyncMeta>,
+    ) -> Result<bool, AppError> {
         let notes_dir = self.notes_dir();
         fs::create_dir_all(&notes_dir)?;
         let mut metadata_file = self.load_metadata()?;
         let now = Utc::now();
         let plain = sync_plain_text(content);
+        let winner = meta.filter(|m| m.updated_at > 0);
+
+        let mut dirty_metadata = false;
         let path = if let Some(note) = metadata_file.notes.iter_mut().find(|n| n.id == id) {
+            // 分类决定文件所在子目录，必须在改任何元数据前按原值定路径。
             let path = self.note_path_in_category(&note.file_name, &note.category);
-            note.updated_at = now;
-            note.word_count = count_words(content);
-            note.preview = plain.chars().take(80).collect();
-            // 自愈：早期版本把 HTML / Markdown 源码当标题，列表里全是 <p><br></p>。
-            if note.title.contains('<') || note.title.contains("![](") || note.title.trim().is_empty() {
-                let cleaned: String = plain.chars().take(60).collect();
-                note.title = if cleaned.is_empty() {
-                    "同步笔记".to_string()
-                } else {
-                    cleaned
-                };
+            let new_word_count = count_words(content);
+            let new_preview: String = plain.chars().take(80).collect();
+            if note.word_count != new_word_count {
+                note.word_count = new_word_count;
+                dirty_metadata = true;
+            }
+            if note.preview != new_preview {
+                note.preview = new_preview;
+                dirty_metadata = true;
+            }
+
+            if let Some(m) = winner {
+                let title = Self::fallback_title(m.title.trim(), &plain);
+                let kind = normalize_kind(&m.kind);
+                let created = Self::ms_to_datetime(m.created_at).unwrap_or(note.created_at);
+                let updated = Self::ms_to_datetime(m.updated_at).unwrap_or(note.updated_at);
+                if note.title != title {
+                    note.title = title;
+                    dirty_metadata = true;
+                }
+                if note.kind != kind {
+                    note.kind = kind;
+                    dirty_metadata = true;
+                }
+                if note.created_at != created {
+                    note.created_at = created;
+                    dirty_metadata = true;
+                }
+                if note.updated_at != updated {
+                    note.updated_at = updated;
+                    dirty_metadata = true;
+                }
+            } else if note.title.contains('<')
+                || note.title.contains("![](")
+                || note.title.trim().is_empty()
+            {
+                // 旧端 / 无元数据：只自愈历史脏标题，不推进 LWW 时钟。
+                note.title = Self::fallback_title("", &plain);
+                dirty_metadata = true;
             }
             path
         } else {
-            let cleaned: String = plain.chars().take(60).collect();
-            let title = if cleaned.is_empty() {
-                "同步笔记".to_string()
-            } else {
-                cleaned
-            };
+            let title = winner
+                .map(|m| Self::fallback_title(m.title.trim(), &plain))
+                .unwrap_or_else(|| Self::fallback_title("", &plain));
             let file_name = format!("{id}.md");
+            let created = winner.and_then(|m| Self::ms_to_datetime(m.created_at)).unwrap_or(now);
+            let updated = winner.and_then(|m| Self::ms_to_datetime(m.updated_at)).unwrap_or(now);
             metadata_file.notes.push(NoteMetadata {
                 id: id.to_string(),
                 title,
                 file_name: file_name.clone(),
                 category: String::new(),
-                created_at: now,
-                updated_at: now,
+                created_at: created,
+                updated_at: updated,
                 word_count: count_words(content),
                 preview: plain.chars().take(80).collect(),
-                kind: "markdown".to_string(),
+                kind: winner
+                    .map(|m| normalize_kind(&m.kind))
+                    .unwrap_or_else(|| "markdown".to_string()),
             });
+            dirty_metadata = true;
             notes_dir.join(file_name)
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        // 原子替换：避免同步后台与编辑器同写时出现半截正文。
-        let tmp = path.with_extension("md.tmp");
-        fs::write(&tmp, content)?;
-        fs::rename(&tmp, &path)?;
-        self.save_metadata(&metadata_file)?;
-        Ok(())
+        // 无变化时不写盘、不触发 notes-changed，避免后台同步每 12s 刷新 UI。
+        let old_content = fs::read_to_string(&path).unwrap_or_default();
+        let body_changed = old_content != content;
+        if body_changed {
+            // 原子替换：避免同步后台与编辑器同写时出现半截正文。
+            let tmp = path.with_extension("md.tmp");
+            fs::write(&tmp, content)?;
+            fs::rename(&tmp, &path)?;
+        }
+        if dirty_metadata || body_changed {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(dirty_metadata || body_changed)
+    }
+
+    /// 同步侧读取完整元数据（含 LWW 时钟）。
+    pub(crate) fn sync_get_meta(&self, id: &str) -> NoteSyncMeta {
+        self.load_metadata()
+            .ok()
+            .and_then(|m| m.notes.into_iter().find(|n| n.id == id))
+            .map(|n| NoteSyncMeta {
+                title: n.title,
+                category: n.category,
+                created_at: n.created_at.timestamp_millis(),
+                updated_at: n.updated_at.timestamp_millis(),
+                kind: normalize_kind(&n.kind),
+            })
+            .unwrap_or_default()
+    }
+
+    /// 全量元数据 LWW 时钟，供 `FsSyncStore::load_state` 做「只改标题」对账。
+    pub(crate) fn sync_meta_clocks(&self) -> BTreeMap<String, i64> {
+        self.load_metadata()
+            .map(|m| {
+                m.notes
+                    .into_iter()
+                    .map(|n| (n.id, n.updated_at.timestamp_millis()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 标题兜底：优先用同步带来的真实标题，其次正文首行，最后「未命名笔记」。
+    /// 不再使用固定的「同步笔记」——那正是用户反馈的问题。
+    fn fallback_title(candidate: &str, plain: &str) -> String {
+        if !candidate.is_empty() {
+            return candidate.chars().take(60).collect();
+        }
+        let first = plain
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("");
+        let title: String = first.chars().take(60).collect();
+        if title.is_empty() {
+            "未命名笔记".to_string()
+        } else {
+            title
+        }
+    }
+
+    fn ms_to_datetime(ms: i64) -> Option<DateTime<Utc>> {
+        if ms <= 0 {
+            return None;
+        }
+        Utc.timestamp_millis_opt(ms).single()
     }
 
     /// 同步层读取笔记类型。历史 metadata 缺字段时按 Markdown 处理。

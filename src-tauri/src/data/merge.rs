@@ -122,14 +122,31 @@ fn merge_insertions(local: &[String], remote: &[String], out: &mut Vec<String>) 
         out.extend(local.iter().cloned());
         return;
     }
-    // 双方在同一位置插入了不同内容：新增块没有 base 基准，不构成「覆盖」，
-    // 两边都保留（本地在前、对端在后），避免丢失任何一方的新增段落。
-    out.extend(local.iter().cloned());
-    out.extend(remote.iter().cloned());
+    // 双方在同一位置插入了不同内容：按**内容字典序**确定性排列并去重。
+    // v1.2.8 用「本地在前、对端在后」，两端 local/remote 恰好相反，
+    // 于是同一轮算出顺序不同的两份正文（一端 1 遍、一端 2 遍），
+    // 下一轮又把它当并发分叉继续拼，形成永久振荡。
+    // 排序让 merge(base, A, B) == merge(base, B, A)，且以合并结果作为
+    // 新 base 再合并时不会把同一段落无限累积。
+    let mut all: Vec<String> = local.iter().chain(remote.iter()).cloned().collect();
+    all.sort();
+    all.dedup();
+    out.extend(all);
 }
 
 /// 执行三方合并。返回自动合并结果或带冲突标记的结果。
+///
+/// v1.2.9：入口先做**确定性规范化**。主动端与被动端调用本函数时
+/// `local`/`remote` 恰好是相反的两版，若函数结果依赖参数顺序，两端就会
+/// 算出不同正文，下一轮再被判为并发分叉 —— 这是永久振荡的根因之一。
+/// 按正文内容字典序固定参数顺序后，`merge(base, A, B) == merge(base, B, A)`
+/// 恒成立，两端无需中心裁判也能各自算出同一份结果。
 pub fn merge_blocks(base_text: &str, local_text: &str, remote_text: &str) -> MergeOutcome {
+    let (local_text, remote_text) = if local_text <= remote_text {
+        (local_text, remote_text)
+    } else {
+        (remote_text, local_text)
+    };
     let base = split_blocks(base_text);
     let local = split_blocks(local_text);
     let remote = split_blocks(remote_text);
@@ -371,5 +388,49 @@ mod tests {
         let result = merge_blocks("", local, remote);
         assert!(blocks(result.content()).iter().any(|b| b == "本地的新笔记内容"));
         assert!(blocks(result.content()).iter().any(|b| b == "远端的新笔记内容"));
+    }
+
+    // ---------- v1.2.9：确定性收敛（双端振荡回归） ----------
+    #[test]
+    fn merge_is_symmetric_when_arguments_are_swapped() {
+        let base = "第一段\n\n第二段\n\n第三段";
+        let a = "第一段（A改）\n\n第二段\n\n第三段";
+        let b = "第一段\n\n第二段\n\n第三段（B改）";
+        let ab = merge_blocks(base, a, b);
+        let ba = merge_blocks(base, b, a);
+        assert_eq!(ab.content(), ba.content(), "交换两端参数必须得到逐字节相同的结果");
+        assert_eq!(ab.is_conflict(), ba.is_conflict());
+    }
+
+    #[test]
+    fn concurrent_insertions_are_symmetric_and_not_duplicated() {
+        let base = "锚点";
+        let a = "锚点\n\n来自 A 的段落";
+        let b = "锚点\n\n来自 B 的段落";
+        let ab = merge_blocks(base, a, b);
+        let ba = merge_blocks(base, b, a);
+        assert_eq!(ab.content(), ba.content());
+        let bs = blocks(ab.content());
+        assert_eq!(bs.iter().filter(|x| x.as_str() == "来自 A 的段落").count(), 1);
+        assert_eq!(bs.iter().filter(|x| x.as_str() == "来自 B 的段落").count(), 1);
+    }
+
+    #[test]
+    fn merging_with_one_side_unchanged_adopts_the_other_side() {
+        let base = "原始内容";
+        let changed = "改过的内容";
+        assert_eq!(merge_blocks(base, base, changed).content(), changed);
+        assert_eq!(merge_blocks(base, changed, base).content(), changed);
+    }
+
+    #[test]
+    fn merging_an_already_converged_result_is_idempotent() {
+        let base = "锚点";
+        let a = "锚点\n\nA 新增";
+        let b = "锚点\n\nB 新增";
+        let converged = merge_blocks(base, a, b).content().to_string();
+        let again = merge_blocks(&converged, &converged, &converged);
+        assert!(!again.is_conflict());
+        assert_eq!(again.content(), converged, "重复同步不得再增长正文");
     }
 }

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 
 use floral_notepaper_lib::data::hash::{content_hash, sha256_hex};
-use floral_notepaper_lib::data::model::{AttachmentMeta, DocState, SyncState};
+use floral_notepaper_lib::data::model::{AttachmentMeta, DocState, NoteSyncMeta, SyncState};
 use floral_notepaper_lib::data::state::{apply_local_change, mark_deleted};
 use floral_notepaper_lib::sync::diag::DiagLog;
 use floral_notepaper_lib::sync::engine::SyncEngine;
@@ -727,4 +727,173 @@ async fn e2e_old_peer_without_attachment_support_still_synchronizes() {
         }
         other => panic!("解析出了错误的信封: {other:?}"),
     }
+}
+
+// ==================== v1.2.9：真实 FsSyncStore 收敛性 / 元数据同步 ===========
+//
+// 用户反馈的两个真实问题（v1.2.8 真机日志与数据已实锤）：
+//   1. 两端每 14.5s 都来一轮 merge=1，push=1/pull=1 永不收敛（左脚踩右脚）；
+//   2. 手机新建的文本笔记同步到 PC，标题固定变成「同步笔记」。
+// 下面用真实文件系统存储 + 真实双引擎协议栈直接回归这两条，不用内存 mock。
+
+fn fs_pair(tag: &str) -> (std::path::PathBuf, Arc<FsSyncStore>, Arc<FsSyncStore>) {
+    let dir = std::env::temp_dir().join(format!(
+        "floral-fs-{tag}-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let dir_a = dir.join("a");
+    let dir_b = dir.join("b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    (
+        dir,
+        Arc::new(FsSyncStore::new(dir_a.clone(), dir_a)),
+        Arc::new(FsSyncStore::new(dir_b.clone(), dir_b)),
+    )
+}
+
+fn sample_meta(title: &str, clock: i64, kind: &str) -> NoteSyncMeta {
+    NoteSyncMeta {
+        title: title.into(),
+        category: String::new(),
+        created_at: 1_700_000_000_000,
+        updated_at: clock,
+        kind: kind.into(),
+    }
+}
+
+#[tokio::test]
+async fn e2e_real_fs_converges_after_concurrent_edits() {
+    let (dir, a_store, b_store) = fs_pair("converge");
+    let hub = Arc::new(LoopbackHub::new());
+    let base_meta = sample_meta("并发笔记", 1_700_000_000_000, "markdown");
+    let base_body = "第一段\n\n第二段\n\n第三段";
+    a_store
+        .save_note_with_meta("doc", base_body, &base_meta)
+        .await
+        .unwrap();
+
+    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
+    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
+    let (r1a, r1b) = run_round_fs(a.clone(), b.clone(), &hub).await;
+    assert!(matches!(r1a, SyncResult::Completed { .. }), "首轮主动端: {r1a:?}");
+    assert!(matches!(r1b, SyncResult::Completed { .. }), "首轮被动端: {r1b:?}");
+    assert_eq!(
+        b_store.load_note("doc").await.unwrap().as_deref(),
+        Some(base_body)
+    );
+
+    // 两端同时改不同段落 + 各自改标题 → 真并发分叉（v1.2.8 在这里开始永久振荡）。
+    let ma = sample_meta("A 的标题", 1_700_000_000_100, "markdown");
+    let mb = sample_meta("B 的标题", 1_700_000_000_200, "markdown");
+    a_store
+        .save_note_with_meta("doc", "第一段（A改）\n\n第二段\n\n第三段", &ma)
+        .await
+        .unwrap();
+    b_store
+        .save_note_with_meta("doc", "第一段\n\n第二段\n\n第三段（B改）", &mb)
+        .await
+        .unwrap();
+
+    let (r2a, r2b) = run_round_fs(a.clone(), b.clone(), &hub).await;
+    assert!(
+        matches!(r2a, SyncResult::Completed { merged: 1, .. }),
+        "本轮应发生一次三方合并: {r2a:?}"
+    );
+    let _ = r2b;
+    let body_a = a_store.load_note("doc").await.unwrap().unwrap();
+    let body_b = b_store.load_note("doc").await.unwrap().unwrap();
+    assert_eq!(body_a, body_b, "合并结果两端必须逐字节一致");
+    assert!(body_a.contains("第一段（A改）") && body_a.contains("第三段（B改）"));
+    assert_eq!(
+        a_store.note_meta("doc").await.title,
+        b_store.note_meta("doc").await.title,
+        "标题 LWW 也必须收敛"
+    );
+    assert_eq!(a_store.note_meta("doc").await.title, "B 的标题");
+
+    // 核心验收：后续连续多轮必须彻底静止，不能再 push/pull/merge 来回顶。
+    for round in 3..=5 {
+        let (ra, rb) = run_round_fs(a.clone(), b.clone(), &hub).await;
+        match ra {
+            SyncResult::Completed {
+                pushed,
+                pulled,
+                merged,
+                ..
+            } => assert_eq!(
+                (pushed, pulled, merged),
+                (0, 0, 0),
+                "第 {round} 轮仍在传输，同步没有收敛: {ra:?}"
+            ),
+            other => panic!("第 {round} 轮异常: {other:?}"),
+        }
+        assert!(
+            matches!(rb, SyncResult::Completed { .. }),
+            "第 {round} 轮被动端异常: {rb:?}"
+        );
+        assert_eq!(
+            a_store.load_note("doc").await.unwrap(),
+            b_store.load_note("doc").await.unwrap()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn e2e_real_fs_new_note_keeps_real_title_and_kind() {
+    let (dir, a_store, b_store) = fs_pair("title");
+    let hub = Arc::new(LoopbackHub::new());
+    // 空正文的「文本笔记」：v1.2.8 会因为猜不到标题写死「同步笔记」。
+    let meta = sample_meta("我的文本笔记", 1_700_000_000_000, "plain");
+    a_store.save_note_with_meta("plain-note", "", &meta).await.unwrap();
+
+    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
+    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { .. }), "主动端: {ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "被动端: {rb:?}");
+
+    let got = b_store.note_meta("plain-note").await;
+    assert_eq!(got.title, "我的文本笔记", "标题必须随正文同步，不能变成同步笔记");
+    assert_ne!(got.title, "同步笔记");
+    assert_eq!(got.kind, "plain", "普通笔记类型不能在对端被降级成 Markdown");
+    assert_eq!(b_store.load_note("plain-note").await.unwrap().as_deref(), Some(""));
+
+    let (ra2, _) = run_round_fs(a, b, &hub).await;
+    assert!(
+        matches!(ra2, SyncResult::Completed { pushed: 0, pulled: 0, merged: 0, .. }),
+        "第二轮必须已收敛: {ra2:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn e2e_real_fs_title_only_edit_propagates_and_converges() {
+    let (dir, a_store, b_store) = fs_pair("titleonly");
+    let hub = Arc::new(LoopbackHub::new());
+    let m0 = sample_meta("原标题", 1_700_000_000_000, "markdown");
+    a_store.save_note_with_meta("doc", "正文不变", &m0).await.unwrap();
+
+    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
+    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
+    let _ = run_round_fs(a.clone(), b.clone(), &hub).await;
+    assert_eq!(b_store.note_meta("doc").await.title, "原标题");
+
+    // 只改标题、正文一字不动：靠 meta_updated_at 触发同步。
+    let m1 = sample_meta("手机改的新标题", 1_700_000_000_999, "markdown");
+    a_store.save_note_with_meta("doc", "正文不变", &m1).await.unwrap();
+    let (r2a, _) = run_round_fs(a.clone(), b.clone(), &hub).await;
+    assert!(matches!(r2a, SyncResult::Completed { .. }), "标题同步轮: {r2a:?}");
+    assert_eq!(b_store.note_meta("doc").await.title, "手机改的新标题");
+    assert_eq!(a_store.note_meta("doc").await.title, "手机改的新标题");
+
+    let (r3a, _) = run_round_fs(a, b, &hub).await;
+    assert!(
+        matches!(r3a, SyncResult::Completed { pushed: 0, pulled: 0, merged: 0, .. }),
+        "标题收敛后不得再传输: {r3a:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -28,6 +28,8 @@ pub fn state_fingerprint(state: &SyncState) -> u64 {
         doc.base_hash.hash(&mut h);
         doc.deleted.hash(&mut h);
         doc.device_id.hash(&mut h);
+        // v1.2.9：只改标题也要能被写保护看到，否则元数据变更会被当成无变化。
+        doc.meta_updated_at.hash(&mut h);
     }
     h.finish()
 }
@@ -155,6 +157,7 @@ mod tests {
             deleted: false,
             deleted_at: None,
             deleted_clock: None,
+            meta_updated_at: 0,
         }
     }
 

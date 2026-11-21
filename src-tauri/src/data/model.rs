@@ -33,6 +33,36 @@ pub struct AttachmentMeta {
 /// 远低于 `sync::envelope::MAX_FRAME_BYTES`（32MB）。
 pub const ATTACHMENT_FRAME_BUDGET: u64 = 4 * 1024 * 1024;
 
+/// 随正文一起同步的笔记元数据（v1.2.9）。
+///
+/// 之前 `NotePayload` 只带 `content` + `kind`，接收端新建笔记时只能拿正文首行
+/// 当标题、空正文就写死「同步笔记」，且已存在的笔记永不更新标题 —— 这就是
+/// 用户看到的「手机新建的文本笔记同步到电脑变成固定的同步笔记」。
+///
+/// 标题/分类/类型采用**字段级 LWW**：updatedAt 大者胜；相等时按 deviceId
+/// 字典序裁决。两端各自用绝对值比较，不需要知道谁是本地、谁是对端，
+/// 因此能算出同一个赢家，不会互相「顶回来」。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NoteSyncMeta {
+    pub title: String,
+    pub category: String,
+    /// Unix 毫秒
+    pub created_at: i64,
+    /// 元数据最后修改时间（LWW 时钟，Unix 毫秒）
+    pub updated_at: i64,
+    /// markdown / plain
+    pub kind: String,
+}
+
+impl NoteSyncMeta {
+    /// 确定性 LWW：返回 true 表示 `a` 胜过 `b`。
+    /// 时钟相等时用 deviceId 字典序兜底，绝不依赖两端本地时钟谁后写。
+    pub fn a_wins(a: &Self, a_device: &str, b: &Self, b_device: &str) -> bool {
+        (a.updated_at, a_device) > (b.updated_at, b_device)
+    }
+}
+
 /// 单条笔记（或图片附件组）的同步状态。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +88,11 @@ pub struct DocState {
     /// 墓碑产生时本机的逻辑时钟（Water-mark），用于无中心协调的安全清理
     #[serde(default)]
     pub deleted_clock: Option<u64>,
+    /// v1.2.9：元数据的 LWW 时钟（metadata.updatedAt）。
+    /// 只改标题不改正文时，正文哈希不变；若状态表不记录这个时钟，
+    /// 两端会判 in_sync，标题永远同步不过去。默认 0 兼容旧状态表。
+    #[serde(default)]
+    pub meta_updated_at: i64,
 }
 
 impl DocState {
@@ -80,6 +115,11 @@ pub struct SyncState {
     /// 每台设备的 Water-mark 逻辑时钟：用于无中心协调地安全清理墓碑
     #[serde(default)]
     pub watermarks: BTreeMap<String, u64>,
+    /// v1.2.9 熔断计数：同一 doc_id 连续发生并发分叉的轮数。
+    /// 收敛后清零；超过阈值时强制退化为确定性 LWW + 冲突副本，
+    /// 杜绝「两端各算各的、永远不收敛」的振荡。默认空兼容旧状态表。
+    #[serde(default)]
+    pub merge_streak: BTreeMap<String, u32>,
 }
 
 impl SyncState {
@@ -89,6 +129,7 @@ impl SyncState {
             device_id,
             docs: BTreeMap::new(),
             watermarks: BTreeMap::new(),
+            merge_streak: BTreeMap::new(),
         }
     }
 }
@@ -157,6 +198,7 @@ mod tests {
             deleted,
             deleted_at: if deleted { Some(1000) } else { None },
             deleted_clock: if deleted { Some(1) } else { None },
+            meta_updated_at: 0,
         }
     }
 
