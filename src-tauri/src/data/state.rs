@@ -152,6 +152,15 @@ pub fn set_converged_doc(state: &mut SyncState, doc_id: &str, doc: DocState) {
     state.merge_streak.remove(doc_id);
 }
 
+/// v1.2.9：熔断计数只描述「连续分叉轮」。
+///
+/// `commit_merge` 每轮只处理本轮发生交换的文档（`active_docs`），已收敛文档
+/// 根本不会进入循环。若不清掉它们的旧计数，计数会跨互不相关的历次冲突
+/// 一直累积，第三次分叉就被误判为连续分叉而降级成 LWW 裁决。
+pub fn prune_merge_streak(state: &mut SyncState, active_docs: &BTreeSet<String>) {
+    state.merge_streak.retain(|id, _| active_docs.contains(id));
+}
+
 /// 同步前自愈（需求 2.5 阶段 1）：根据磁盘实际存在的 doc_id 集合纠正状态表。
 /// 返回人类可读的修复记录，便于写入诊断日志。
 ///
@@ -440,5 +449,24 @@ mod tests {
         set_converged_doc(&mut state, "n1", doc.clone());
         assert_eq!(state.docs["n1"], doc);
         assert!(state.merge_streak.is_empty(), "收敛后熔断计数必须清零");
+    }
+
+    #[test]
+    fn prune_merge_streak_only_keeps_docs_still_forked_this_round() {
+        let mut state = SyncState::new("dev-a".into());
+        state.merge_streak.insert("still-forked".into(), 1);
+        state.merge_streak.insert("quiet-now".into(), 2);
+        let active: BTreeSet<String> = ["still-forked".to_string()].into_iter().collect();
+
+        prune_merge_streak(&mut state, &active);
+        assert_eq!(state.merge_streak.get("still-forked"), Some(&1));
+        assert!(
+            !state.merge_streak.contains_key("quiet-now"),
+            "已收敛文档的旧计数必须衰减，不能跨无关冲突累积"
+        );
+
+        // 连续两轮都没有交换时计数归零，下一次真分叉从 0 重新计。
+        prune_merge_streak(&mut state, &BTreeSet::new());
+        assert!(state.merge_streak.is_empty());
     }
 }

@@ -17,7 +17,7 @@ use crate::data::{
     merge::merge_blocks,
     model::{AttachmentMeta, DocState, NoteSyncMeta, SyncState},
     state::{
-        converged_doc_state, diff_states, self_heal, set_converged_doc,
+        converged_doc_state, diff_states, prune_merge_streak, self_heal, set_converged_doc,
     },
 };
 use crate::sync::{
@@ -481,6 +481,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             .map(|p| p.doc_id.clone())
             .collect();
 
+        // 只保留「本轮仍分叉」的熔断计数。已收敛文档不进入下面的循环，
+        // 若不在这里衰减，计数会跨无关的历次冲突累积（真机验证发现）。
+        prune_merge_streak(&mut new_state, &ids);
+
         for doc_id in &ids {
             let m = mine.get(doc_id.as_str()).copied();
             let t = theirs.get(doc_id.as_str()).copied();
@@ -639,15 +643,12 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
 
             if degraded || outcome_conflict {
                 conflicts += 1;
-                let copy = if degraded {
-                    // 两版都留档，绝不静默丢数据。
-                    format!(
-                        "<<<<<<< 版本 A\n{}\n=======\n{}\n>>>>>>> 版本 B",
-                        x.content, y.content
-                    )
-                } else {
-                    content.clone()
-                };
+                // 归档两版**干净的原文**：合并结果已经带冲突标记，再存一份
+                // 只是重复；真正需要留底的是裁决前的两个原始版本。
+                let copy = format!(
+                    "<<<<<<< 版本 A ({lo_id})\n{}\n=======\n{}\n>>>>>>> 版本 B ({hi_id})",
+                    x.content, y.content
+                );
                 if let Err(e) = self.data.save_conflict_copy(doc_id, &copy, lo_id).await {
                     return Err(self.fail(SyncPhase::Commit, &e));
                 }
