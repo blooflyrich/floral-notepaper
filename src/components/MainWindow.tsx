@@ -91,6 +91,7 @@ import {
 import type { ExternalFile, Note, NoteMetadata } from "../features/notes/types";
 import {
   countNoteChars,
+  displayPreview,
   filterNotes,
   formatShortDate,
   formatTime,
@@ -2295,7 +2296,7 @@ export function MainWindow({
             </span>
             <span className="text-[11px] text-ink-faint font-body truncate max-w-[240px] leading-none translate-y-px">
               {title ||
-                selectedNote?.preview ||
+                displayPreview(selectedNote?.preview ?? "") ||
                 t("common.untitledNote", { defaultValue: "无标题笔记" })}
             </span>
           </div>
@@ -2803,7 +2804,7 @@ export function MainWindow({
                                   </span>
                                 </div>
                                 <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors">
-                                  {note.preview ||
+                                  {displayPreview(note.preview) ||
                                     t("common.blankNote", { defaultValue: "空白笔记" })}
                                 </p>
                                 <div className="flex items-center gap-2 mt-1">
@@ -2983,7 +2984,7 @@ export function MainWindow({
                                     </div>
 
                                     <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors">
-                                      {note.preview ||
+                                      {displayPreview(note.preview) ||
                                         t("common.blankNote", { defaultValue: "空白笔记" })}
                                     </p>
 

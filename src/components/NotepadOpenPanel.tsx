@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openNoteInEditor } from "../features/windows/api";
-import { filterNotes, formatShortDate, getDisplayTitle } from "../features/notes/noteUtils";
+import { displayPreview, filterNotes, formatShortDate, getDisplayTitle } from "../features/notes/noteUtils";
 import type { NoteMetadata } from "../features/notes/types";
 
 interface NotepadOpenPanelProps {
@@ -109,7 +109,7 @@ export function NotepadOpenPanel({ notes, onOpenNote }: NotepadOpenPanelProps) {
                 </div>
               </div>
               <p className="text-[12px] text-ink-ghost leading-relaxed line-clamp-1 group-hover:text-ink-faint transition-colors">
-                {note.preview || t("common.blankNote", { defaultValue: "空白笔记" })}
+                {displayPreview(note.preview) || t("common.blankNote", { defaultValue: "空白笔记" })}
               </p>
               {hoveredNote === note.id && (
                 <div className="mt-1.5 h-px bg-bamboo/10 transition-all duration-300" />

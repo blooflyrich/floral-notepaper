@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   buildPreview,
   countNoteChars,
+  displayPreview,
   filterNotes,
   getDisplayTitle,
   groupNotesByCategory,
+  metadataFromNote,
 } from "./noteUtils";
-import type { NoteMetadata } from "./types";
+import type { Note, NoteMetadata } from "./types";
 
 const notes: NoteMetadata[] = [
   {
@@ -43,6 +45,38 @@ describe("note utilities", () => {
 
     expect(buildPreview(content)).toBe("# 标题 正文 第一行 第二行");
     expect(countNoteChars(content)).toBe(11);
+  });
+
+  it("keeps image placeholders instead of markdown code in previews", () => {
+    const content =
+      "![](images/90fdce1d-16d4-48f2-8ec4-8e536a3ac726/ae14119e.png)\n\n哈哈哈哈哈";
+
+    expect(buildPreview(content)).toBe("[图片] 哈哈哈哈哈");
+    expect(buildPreview("<p>正文</p><img src=\"images/a.png\">尾部")).toBe("正文尾部");
+    expect(displayPreview("![](images/a.png) 哈哈哈哈哈")).toBe("[图片] 哈哈哈哈哈");
+    expect(displayPreview("![](images/90fdce1d-16d4-48f2-8ec4")).toBe("[图片]");
+    expect(displayPreview("<p>正文</p>")).toBe("正文");
+    expect(getDisplayTitle({ title: "", preview: "![](images/a.png) 标题" })).toBe(
+      "[图片] 标题",
+    );
+  });
+
+  it("does not turn [图片] back into code when a note is opened", () => {
+    const note: Note = {
+      id: "90fdce1d-16d4-48f2-8ec4-8e536a3ac726",
+      title: "同步笔记111",
+      fileName: "90fdce1d.md",
+      category: "",
+      createdAt: "2026-11-20T13:23:27.742Z",
+      updatedAt: "2026-11-21T14:11:36.835Z",
+      wordCount: 94,
+      content:
+        "![](images/90fdce1d-16d4-48f2-8ec4-8e536a3ac726/ae14119e.png)\n\n哈哈哈哈哈",
+    };
+
+    const metadata = metadataFromNote(note);
+    expect(metadata.preview).toBe("[图片] 哈哈哈哈哈");
+    expect(displayPreview(metadata.preview)).toBe("[图片] 哈哈哈哈哈");
   });
 
   it("filters notes by title, preview, or file name without case sensitivity", () => {

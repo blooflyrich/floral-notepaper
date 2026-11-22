@@ -1,6 +1,101 @@
 import { t, type TFunction } from "i18next";
 import type { Note, NoteMetadata } from "./types";
 
+/**
+ * 与 Rust `services/notes.rs::sync_plain_text()` 保持一致的纯文本提取：
+ * 剥掉 HTML 标签、把 Markdown 图片 `![alt](url)` 换成 `[图片]`、去掉反引号、
+ * 把换行与连续空白折叠成单个空格。
+ *
+ * 前后端必须用同一套规则：列表摘要在 `metadataFromNote()` 里由正文重算，
+ * 若前端直接截取正文，点开笔记时 `[图片]` 就会跳回 `![](images/...)` 代码。
+ */
+function plainTextFromContent(content: string): string {
+  const out: string[] = [];
+  const chars = Array.from(content);
+  let index = 0;
+  let inHtmlTag = false;
+  const pushSpace = () => {
+    if (out.length > 0 && out[out.length - 1] !== " ") out.push(" ");
+  };
+
+  while (index < chars.length) {
+    const ch = chars[index++];
+    if (inHtmlTag) {
+      if (ch === ">") inHtmlTag = false;
+      continue;
+    }
+    if (ch === "<") {
+      inHtmlTag = true;
+      continue;
+    }
+    if (ch === "!" && chars[index] === "[") {
+      index += 1;
+      let brackets = 1;
+      while (index < chars.length && brackets > 0) {
+        const c = chars[index++];
+        if (c === "[") brackets += 1;
+        else if (c === "]") brackets -= 1;
+      }
+      if (chars[index] === "(") {
+        index += 1;
+        let parens = 1;
+        while (index < chars.length && parens > 0) {
+          const c = chars[index++];
+          if (c === "(") parens += 1;
+          else if (c === ")") parens -= 1;
+        }
+      }
+      pushSpace();
+      out.push("[图片]");
+      pushSpace();
+      continue;
+    }
+    if (ch === "`") continue;
+    if (ch === "\n" || ch === "\r" || /\s/u.test(ch)) {
+      pushSpace();
+      continue;
+    }
+    out.push(ch);
+  }
+
+  return out
+    .join("")
+    .replace(/&nbsp;/gu, " ")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&amp;/gu, "&");
+}
+
+function compact(text: string): string {
+  return text.split(/\s+/u).filter(Boolean).join(" ");
+}
+
+/** 由正文生成摘要，结果必须与后端 `preview()` 一致。 */
+export function buildPreview(content: string): string {
+  return Array.from(compact(plainTextFromContent(content)))
+    .slice(0, 80)
+    .join("");
+}
+
+/**
+ * 渲染列表摘要前的最后一道兜底：即使 metadata.json 被旧版/其它程序写进
+ * `![](images/...)`、`<img>` 或 HTML 标签，也一律显示成 `[图片]` 或纯文本。
+ * 末尾被截断（`![](images/xxx` 没有右括号）的图片代码同样能识别。
+ */
+export function displayPreview(preview: string): string {
+  if (!preview) return "";
+  const cleaned = preview
+    .replace(/!\[[^\]]*\]\([^)]*\)/gu, " [图片] ")
+    .replace(/!\[[^\]]*\]\([^)]*$/gu, " [图片] ")
+    .replace(/<img\b[^>]*>/giu, " [图片] ")
+    .replace(/<[^>\n]*>/gu, " ")
+    .replace(/&nbsp;/gu, " ")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&amp;/gu, "&");
+  return compact(cleaned);
+}
+
 export function getDisplayTitle(
   note: Pick<NoteMetadata, "title" | "preview">,
   translate: TFunction = t,
@@ -8,14 +103,10 @@ export function getDisplayTitle(
   const title = note.title.trim();
   if (title) return title;
 
-  const preview = note.preview.trim();
-  if (preview) return preview.slice(0, 20);
+  const preview = displayPreview(note.preview);
+  if (preview) return Array.from(preview).slice(0, 20).join("");
 
   return translate("common.untitledNote", { defaultValue: "无标题笔记" });
-}
-
-export function buildPreview(content: string): string {
-  return content.split(/\s+/).filter(Boolean).join(" ").slice(0, 80);
 }
 
 export function countNoteChars(content: string): number {
