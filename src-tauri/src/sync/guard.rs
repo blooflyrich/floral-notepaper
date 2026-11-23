@@ -158,6 +158,7 @@ mod tests {
             deleted_at: None,
             deleted_clock: None,
             meta_updated_at: 0,
+            meta_category_hash: 0,
         }
     }
 

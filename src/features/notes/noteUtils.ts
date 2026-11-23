@@ -128,7 +128,81 @@ export function metadataFromNote(note: Note): NoteMetadata {
     wordCount: note.wordCount,
     preview: buildPreview(note.content),
     kind: note.kind,
+    deletedAt: note.deletedAt ?? null,
   };
+}
+
+/** v1.3.0：按分类路径筛选，选中父分类时包含所有子分类。 */
+export function filterNotesByCategory(
+  notes: NoteMetadata[],
+  category: string,
+): NoteMetadata[] {
+  if (!category) return notes;
+  const prefix = `${category}/`;
+  return notes.filter(
+    (note) => note.category === category || note.category.startsWith(prefix),
+  );
+}
+
+/** v1.3.0：分类树节点。`A/B/C` 这类路径字符串按 `/` 拆成层级。 */
+export interface CategoryNode {
+  path: string;
+  name: string;
+  depth: number;
+  ownCount: number;
+  totalCount: number;
+  children: CategoryNode[];
+}
+
+/**
+ * 从真实笔记的 category 与后端列出的目录构造分类树。
+ * 不做数据迁移：`category` 本来就是路径字符串，同步原样透传。
+ */
+export function buildCategoryTree(
+  notes: NoteMetadata[],
+  allCategories: string[] = [],
+): CategoryNode[] {
+  const paths = new Set<string>();
+  const addPath = (value: string) => {
+    const parts = value.split("/").filter(Boolean);
+    for (let i = 1; i <= parts.length; i += 1) {
+      paths.add(parts.slice(0, i).join("/"));
+    }
+  };
+  for (const category of allCategories) addPath(category);
+  for (const note of notes) addPath(note.category);
+
+  const roots: CategoryNode[] = [];
+  const byPath = new Map<string, CategoryNode>();
+  for (const path of [...paths].sort()) {
+    const parts = path.split("/");
+    const node: CategoryNode = {
+      path,
+      name: parts[parts.length - 1],
+      depth: parts.length - 1,
+      ownCount: 0,
+      totalCount: 0,
+      children: [],
+    };
+    byPath.set(path, node);
+    const parentPath = parts.slice(0, -1).join("/");
+    const parent = parentPath ? byPath.get(parentPath) : undefined;
+    if (parent) parent.children.push(node);
+    else roots.push(node);
+  }
+
+  for (const note of notes) {
+    const node = byPath.get(note.category);
+    if (node) node.ownCount += 1;
+  }
+  const accumulate = (node: CategoryNode): number => {
+    let total = node.ownCount;
+    for (const child of node.children) total += accumulate(child);
+    node.totalCount = total;
+    return total;
+  };
+  for (const root of roots) accumulate(root);
+  return roots;
 }
 
 export interface CategoryGroup {

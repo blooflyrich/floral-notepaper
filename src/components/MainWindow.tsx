@@ -49,6 +49,8 @@ import type {
 import { BackgroundLayer } from "./BackgroundLayer";
 import { POPUP_VIEWPORT_MARGIN, useViewportPopupPosition } from "./popupPosition";
 import { SlidingButtonGroup } from "./SlidingButtonGroup";
+import { CategoryBrowser } from "./CategoryBrowser";
+import { TrashPanel } from "./TrashPanel";
 import {
   createNote,
   createCategory,
@@ -93,6 +95,7 @@ import {
   countNoteChars,
   displayPreview,
   filterNotes,
+  filterNotesByCategory,
   formatShortDate,
   formatTime,
   getDisplayTitle,
@@ -417,6 +420,9 @@ export function MainWindow({
   const [categories, setCategories] = useState<string[]>([]);
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
   const [activeCategory, setActiveCategory] = useState<string>("");
+  /** v1.3.0：分类浏览 / 回收站覆盖层，桌面与手机共用一套 UI。 */
+  const [categoryBrowserOpen, setCategoryBrowserOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [showCategoryInput, setShowCategoryInput] = useState(false);
   const [categoryInputValue, setCategoryInputValue] = useState("");
   const [noteMenuMode, setNoteMenuMode] = useState<"main" | "move">("main");
@@ -637,7 +643,10 @@ export function MainWindow({
     setAboutUpdateReminder((current) => dismissAboutUpdateReminderText(current));
   }, []);
 
-  const filteredNotes = useMemo(() => filterNotes(notes, searchQuery), [notes, searchQuery]);
+  const filteredNotes = useMemo(
+    () => filterNotesByCategory(filterNotes(notes, searchQuery), activeCategory),
+    [notes, searchQuery, activeCategory],
+  );
 
   const categoryGroups = useMemo(
     () => groupNotesByCategory(filteredNotes, categories),
@@ -1349,7 +1358,55 @@ export function MainWindow({
     }
   };
 
+  /**
+   * v1.3.0：Android 硬件返回键入口。原生层执行 `window.__floralBack()`，
+   * 返回 true 表示已消费（退回上一级），false 表示已在最顶层、允许退出 App。
+   * 依赖数组包含所有弹层状态，保证闭包里读到的是最新值。
+   */
+  useEffect(() => {
+    if (!isMobile) return;
+    const host = window as Window & { __floralBack?: () => boolean };
+    host.__floralBack = () => {
+      if (imageEditSession) { setImageEditSession(null); return true; }
+      if (noteMenu) { setNoteMenu(null); return true; }
+      if (categoryMenu) { setCategoryMenu(null); return true; }
+      if (newNoteMenuOpen) { setNewNoteMenuOpen(false); return true; }
+      if (deleteConfirm) { setDeleteConfirm(false); return true; }
+      if (settingsOpen) { setSettingsOpen(false); return true; }
+      if (aboutOpen) { setAboutOpen(false); return true; }
+      if (trashOpen) { setTrashOpen(false); return true; }
+      if (categoryBrowserOpen) { setCategoryBrowserOpen(false); return true; }
+      if (searchQuery) { setSearchQuery(""); return true; }
+      if (activeCategory) { setActiveCategory(""); return true; }
+      if (mobilePane === "editor") { setMobilePane("list"); return true; }
+      return false;
+    };
+    return () => { delete host.__floralBack; };
+  }, [
+    isMobile, imageEditSession, noteMenu, categoryMenu, newNoteMenuOpen,
+    deleteConfirm, settingsOpen, aboutOpen, trashOpen, categoryBrowserOpen,
+    searchQuery, activeCategory, mobilePane,
+  ]);
+
+  const openCategoryBrowser = () => {
+    setSettingsOpen(false);
+    setAboutOpen(false);
+    setTrashOpen(false);
+    setCategoryBrowserOpen(true);
+    if (isMobile) setMobilePane("list");
+  };
+
+  const openTrash = () => {
+    setSettingsOpen(false);
+    setAboutOpen(false);
+    setCategoryBrowserOpen(false);
+    setTrashOpen(true);
+    if (isMobile) setMobilePane("list");
+  };
+
   const handleOpenSettings = async () => {
+    setTrashOpen(false);
+    setCategoryBrowserOpen(false);
     if (settingsOpen) {
       setSettingsOpen(false);
       return;
@@ -1445,6 +1502,8 @@ export function MainWindow({
   }, []);
 
   const handleOpenAbout = useCallback(() => {
+    setTrashOpen(false);
+    setCategoryBrowserOpen(false);
     setAboutOpen((open) => {
       const nextOpen = !open;
       if (nextOpen) {
@@ -2302,6 +2361,28 @@ export function MainWindow({
           </div>
           <div className="flex items-center">
             <button
+              type="button"
+              onClick={openCategoryBrowser}
+                className="w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-paper-warm transition-all cursor-pointer"
+                title={t("main.category.browserTitle", { defaultValue: "分类" })}
+                aria-label={t("main.category.browserTitle", { defaultValue: "分类" })}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
+              </button>
+            <button
+              type="button"
+              onClick={openTrash}
+              className="w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-paper-warm transition-all cursor-pointer"
+              title={t("main.trash.title", { defaultValue: "回收站" })}
+              aria-label={t("main.trash.title", { defaultValue: "回收站" })}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5" />
+              </svg>
+            </button>
+            <button
               onClick={() => void handleOpenNotepad()}
               className="floral-desktop-only w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer"
               title={t("main.window.quickNotepad", { defaultValue: "快捷便签" })}
@@ -2591,6 +2672,21 @@ export function MainWindow({
                 </button>
               </div>
 
+              {activeCategory ? (
+                <div className="mx-3 mb-2 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-bamboo-mist/60 border border-bamboo/20">
+                  <span className="flex-1 min-w-0 truncate text-[11px] font-body text-ink-soft" title={activeCategory}>
+                    {activeCategory}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCategory("")}
+                    className="shrink-0 text-[10px] text-bamboo hover:underline cursor-pointer"
+                  >
+                    {t("main.category.allNotes", { defaultValue: "全部笔记" })}
+                  </button>
+                </div>
+              ) : null}
+
               <div className="flex items-center justify-between px-5 pb-1.5 shrink-0">
                 <span className="text-[10px] text-ink-ghost font-mono tracking-wider uppercase">
                   {t("common.noteCount", {
@@ -2645,7 +2741,7 @@ export function MainWindow({
                       }
                     }}
                     onBlur={() => void handleCreateCategory()}
-                    placeholder={t("main.category.placeholder", { defaultValue: "输入分类名…" })}
+                    placeholder={t("main.category.placeholder", { defaultValue: "输入分类名…（A/B/C 可建多级）" })}
                     className="w-full px-2.5 h-7 rounded-lg text-[12px] font-body text-ink bg-paper-warm/80 border border-paper-deep/40 focus:border-bamboo/30 placeholder:text-ink-ghost/60"
                   />
                 </div>
@@ -2807,6 +2903,11 @@ export function MainWindow({
                                   {displayPreview(note.preview) ||
                                     t("common.blankNote", { defaultValue: "空白笔记" })}
                                 </p>
+                                {note.category ? (
+                                  <div className="mt-0.5 truncate text-[10px] font-mono text-bamboo/60" title={note.category}>
+                                    {note.category}
+                                  </div>
+                                ) : null}
                                 <div className="flex items-center gap-2 mt-1">
                                   <span className="text-[10px] text-ink-ghost/60 font-mono tabular-nums">
                                     {formatTime(note.updatedAt)}
@@ -2912,6 +3013,20 @@ export function MainWindow({
                           <span className="text-[9px] text-bamboo/40 font-mono ml-auto shrink-0">
                             {group.notes.length}
                           </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveCategory(group.category);
+                            }}
+                            className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-bamboo/50 hover:text-bamboo hover:bg-bamboo-mist/60 cursor-pointer"
+                            title={t("main.category.filterBy", { defaultValue: "只看这个分类" })}
+                            aria-label={t("main.category.filterBy", { defaultValue: "只看这个分类" })}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M9 18l6-6-6-6" />
+                            </svg>
+                          </button>
                         </div>
 
                         <div className={`category-body ${isCollapsed ? "" : "expanded"}`}>
@@ -2987,7 +3102,11 @@ export function MainWindow({
                                       {displayPreview(note.preview) ||
                                         t("common.blankNote", { defaultValue: "空白笔记" })}
                                     </p>
-
+                                    {note.category ? (
+                                      <div className="mt-0.5 truncate text-[10px] font-mono text-bamboo/60" title={note.category}>
+                                        {note.category}
+                                      </div>
+                                    ) : null}
                                     <div className="flex items-center gap-2 mt-1">
                                       <span className="text-[10px] text-ink-ghost/60 font-mono tabular-nums">
                                         {formatTime(note.updatedAt)}
@@ -3176,7 +3295,7 @@ export function MainWindow({
                     className={`flex items-center gap-1 ml-1 ${deleteExiting ? "animate-delete-confirm-exit" : "animate-delete-confirm"}`}
                   >
                     <span className="text-[11px] text-red-400 whitespace-nowrap">
-                      {t("main.editor.confirmDelete", { defaultValue: "确认删除？" })}
+                      {t("main.editor.confirmDelete", { defaultValue: "移入回收站？" })}
                     </span>
                     <button
                       onMouseDown={(event) => event.preventDefault()}
@@ -3654,6 +3773,24 @@ export function MainWindow({
               ) : null}
             </div>
           </div>
+          {trashOpen || categoryBrowserOpen ? (
+            <div className="absolute inset-0 z-50 flex flex-col bg-paper">
+              {trashOpen ? (
+                <TrashPanel
+                  onClose={() => setTrashOpen(false)}
+                  onChanged={() => void refreshNotes()}
+                />
+              ) : (
+                <CategoryBrowser
+                  notes={notes}
+                  categories={categories}
+                  activeCategory={activeCategory}
+                  onSelect={setActiveCategory}
+                  onClose={() => setCategoryBrowserOpen(false)}
+                />
+              )}
+            </div>
+          ) : null}
         </div>
       </div>
       {noteMenu && noteMenuTarget && (

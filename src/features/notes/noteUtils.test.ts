@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildCategoryTree,
   buildPreview,
   countNoteChars,
   displayPreview,
   filterNotes,
+  filterNotesByCategory,
   getDisplayTitle,
   groupNotesByCategory,
   metadataFromNote,
@@ -92,5 +94,46 @@ describe("note utilities", () => {
     expect(categoryNames).toContain("工作");
     const workGroup = groups.find((g) => g.category === "工作");
     expect(workGroup?.notes).toEqual([]);
+  });
+});
+
+describe("v1.3.0 多级分类", () => {
+  const treeNotes: NoteMetadata[] = [
+    { ...notes[0], id: "a", category: "交易笔记/Brahim/基础课程" },
+    { ...notes[0], id: "b", category: "交易笔记/Brahim/基础课程" },
+    { ...notes[0], id: "c", category: "交易笔记/Brahim/高级课程" },
+    { ...notes[0], id: "d", category: "" },
+  ];
+
+  it("把 A/B/C 路径拆成三层并累计子分类笔记数", () => {
+    const roots = buildCategoryTree(treeNotes, ["交易笔记/Brahim/基础课程"]);
+    expect(roots).toHaveLength(1);
+    expect(roots[0].name).toBe("交易笔记");
+    expect(roots[0].totalCount).toBe(3);
+    const brahim = roots[0].children[0];
+    expect(brahim.name).toBe("Brahim");
+    expect(brahim.depth).toBe(1);
+    expect(brahim.totalCount).toBe(3);
+    expect(brahim.children.map((n) => [n.name, n.totalCount])).toEqual([
+      ["基础课程", 2],
+      ["高级课程", 1],
+    ]);
+  });
+
+  it("选中父分类时包含所有子分类，空分类表示全部", () => {
+    expect(filterNotesByCategory(treeNotes, "").map((n) => n.id)).toEqual(["a", "b", "c", "d"]);
+    expect(filterNotesByCategory(treeNotes, "交易笔记").map((n) => n.id)).toEqual(["a", "b", "c"]);
+    expect(filterNotesByCategory(treeNotes, "交易笔记/Brahim/基础课程").map((n) => n.id)).toEqual([
+      "a",
+      "b",
+    ]);
+  });
+
+  it("不会把同名前缀的兄弟分类误当成子分类", () => {
+    const list = [
+      { ...notes[0], id: "x", category: "工作" },
+      { ...notes[0], id: "y", category: "工作备份" },
+    ];
+    expect(filterNotesByCategory(list, "工作").map((n) => n.id)).toEqual(["x"]);
   });
 });

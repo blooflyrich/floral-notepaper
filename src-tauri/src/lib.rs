@@ -129,8 +129,36 @@ fn notes_update(app: AppHandle, id: String, request: SaveNoteRequest) -> Result<
     Ok(note)
 }
 
+/// v1.3.0：删除默认进回收站（软删除）。正文、图片、分类都保留，
+/// 只推进元数据 LWW 时钟，由同步层把 `deletedAt` 传播到对端。
 #[tauri::command]
 fn notes_delete(app: AppHandle, id: String) -> Result<(), AppError> {
+    let store = default_store()?;
+    store.soft_delete_note(&id)?;
+    let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn notes_trash_list() -> Result<Vec<NoteMetadata>, AppError> {
+    default_store()?.list_trash_notes()
+}
+
+/// 从回收站恢复：清标记并推进时钟，按普通元数据变更同步给对端。
+#[tauri::command]
+fn notes_restore(app: AppHandle, id: String) -> Result<(), AppError> {
+    let store = default_store()?;
+    store.restore_note(&id)?;
+    let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
+    Ok(())
+}
+
+/// 彻底删除：物理移除正文/图片，并写显式墓碑让对端同步移除。
+/// 这是唯一仍走墓碑链路的删除路径，绝不从「文件消失」反推删除。
+#[tauri::command]
+fn notes_purge(app: AppHandle, id: String) -> Result<(), AppError> {
     let store = default_store()?;
     store.delete_note(&id)?;
     record_local_deletion(&store, &id);
@@ -799,6 +827,9 @@ pub fn run() {
             notes_create,
             notes_update,
             notes_delete,
+            notes_trash_list,
+            notes_restore,
+            notes_purge,
             notes_import_markdown,
             notes_export_markdown,
             notes_move_category,
@@ -1002,6 +1033,9 @@ pub fn run() {
             notes_create,
             notes_update,
             notes_delete,
+            notes_trash_list,
+            notes_restore,
+            notes_purge,
             notes_import_markdown,
             notes_export_markdown,
             notes_move_category,

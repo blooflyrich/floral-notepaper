@@ -12,6 +12,8 @@ export interface NoteMetadata {
   preview: string;
   /** 旧版数据可能缺该字段，读取时按 markdown 处理。 */
   kind?: NoteKind;
+  /** v1.3.0 回收站：软删除时间（Unix 毫秒）；缺失表示正常笔记。 */
+  deletedAt?: number | null;
 }
 
 export interface Note extends Omit<NoteMetadata, "preview"> {

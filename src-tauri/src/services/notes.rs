@@ -134,6 +134,10 @@ pub struct NoteMetadata {
     pub preview: String,
     #[serde(default)]
     pub kind: String,
+    /// v1.3.0 回收站：软删除时间（Unix 毫秒）；None 表示正常笔记。
+    /// 软删笔记仍留在 metadata.json 与 notes/ 中，正文照常参与同步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -583,6 +587,47 @@ fn recycle_path(path: &Path) -> Result<(), AppError> {
     })
 }
 
+/// v1.3.0：分类路径校验。允许 `A/B/C` 多级，但仍拒绝路径穿越与平台分隔符。
+/// 目录由 `fs::create_dir_all` 创建，笔记正文落在 `notes/<路径>/<文件名>`。
+fn is_valid_category_path(name: &str) -> bool {
+    if name.is_empty()
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.contains("..")
+        || name.contains('\0')
+    {
+        return false;
+    }
+    name.split('/').all(|segment| {
+        let trimmed = segment.trim();
+        !trimmed.is_empty() && trimmed != "." && !trimmed.starts_with('.')
+    })
+}
+
+/// 递归收集 notes/ 下的分类目录，统一用 `/` 表达相对路径（Windows 也用 `/`）。
+fn collect_category_dirs(root: &Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        out.push(path.clone());
+        collect_category_dirs(&entry.path(), &path, out)?;
+    }
+    Ok(())
+}
+
 fn paths_refer_to_same_entry(first: &Path, second: &Path) -> bool {
     if first == second {
         return true;
@@ -777,11 +822,64 @@ impl NoteStore {
         self.ensure_storage()?;
         let mut metadata = self.load_metadata()?.notes;
         metadata.retain(|note| {
-            self.note_path_in_category(&note.file_name, &note.category)
-                .exists()
+            note.deleted_at.is_none()
+                && self
+                    .note_path_in_category(&note.file_name, &note.category)
+                    .exists()
         });
         metadata.sort_by_key(|note| std::cmp::Reverse(note.updated_at));
         Ok(metadata)
+    }
+
+    /// v1.3.0 回收站：列出软删除笔记。正文、图片、分类全部保留在原地，
+    /// 因此同步快照仍能扫到它们，两端回收站内容天然一致。
+    pub fn list_trash_notes(&self) -> Result<Vec<NoteMetadata>, AppError> {
+        self.ensure_storage()?;
+        let mut metadata = self.load_metadata()?.notes;
+        metadata.retain(|note| {
+            note.deleted_at.is_some()
+                && self
+                    .note_path_in_category(&note.file_name, &note.category)
+                    .exists()
+        });
+        metadata.sort_by_key(|note| std::cmp::Reverse(note.deleted_at.unwrap_or(0)));
+        Ok(metadata)
+    }
+
+    /// v1.3.0 软删除：只打标记并推进 LWW 时钟，绝不碰正文与图片。
+    /// 同步层通过 `NoteSyncMeta.deleted_at` + `meta_updated_at` 把状态传到对端。
+    pub fn soft_delete_note(&self, id: &str) -> Result<(), AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let note = metadata_file
+            .notes
+            .iter_mut()
+            .find(|note| note.id == id)
+            .ok_or_else(|| AppError::note_not_found(id))?;
+        let now_ms = Utc::now().timestamp_millis();
+        // 时钟必须严格大于既有 updatedAt，否则 LWW 无法判定这次删除胜过旧状态。
+        let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+        note.deleted_at = Some(clock_ms);
+        note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
+        self.save_metadata(&metadata_file)?;
+        Ok(())
+    }
+
+    /// v1.3.0 恢复：清标记并推进时钟，作为一次普通元数据变更同步给对端。
+    pub fn restore_note(&self, id: &str) -> Result<(), AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let note = metadata_file
+            .notes
+            .iter_mut()
+            .find(|note| note.id == id)
+            .ok_or_else(|| AppError::note_not_found(id))?;
+        let now_ms = Utc::now().timestamp_millis();
+        let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+        note.deleted_at = None;
+        note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
+        self.save_metadata(&metadata_file)?;
+        Ok(())
     }
 
     pub fn read_note(&self, id: &str) -> Result<Note, AppError> {
@@ -824,6 +922,7 @@ impl NoteStore {
             word_count,
             preview: preview(&request.content),
             kind: normalize_kind(&request.kind),
+            deleted_at: None,
         };
 
         fs::write(&note_path, &request.content)?;
@@ -974,8 +1073,9 @@ impl NoteStore {
     /// 两个关键点：
     /// - `updated_at` 绝不能设成 `Utc::now()`：那会让 LWW 时钟被「最后同步
     ///   的一端」不断刷新，两端又开始互顶。同步落盘只采用胜者自带的时钟。
-    /// - 不改 `category`：`note_path_in_category` 用它决定子目录，若只改
-    ///   元数据不搬文件，下一篇正文就会读不到。分类属于本地组织方式。
+    /// - v1.3.0：采用胜者 `category` 时**同步搬文件**到新分类目录。
+    ///   旧版刻意不改分类，导致 PC 上真实存在的多级分类永远同步不到手机，
+    ///   手机端只能看到一堆平铺笔记。
     pub(crate) fn sync_write_with_meta(
         &self,
         id: &str,
@@ -992,7 +1092,7 @@ impl NoteStore {
         let mut dirty_metadata = false;
         let path = if let Some(note) = metadata_file.notes.iter_mut().find(|n| n.id == id) {
             // 分类决定文件所在子目录，必须在改任何元数据前按原值定路径。
-            let path = self.note_path_in_category(&note.file_name, &note.category);
+            let mut path = self.note_path_in_category(&note.file_name, &note.category);
             let new_word_count = count_words(content);
             let new_preview: String = plain.chars().take(80).collect();
             if note.word_count != new_word_count {
@@ -1025,6 +1125,36 @@ impl NoteStore {
                     note.updated_at = updated;
                     dirty_metadata = true;
                 }
+                // v1.3.0：回收站状态随字段级 LWW 一起同步，胜者时钟即删除/恢复时钟。
+                let deleted_at = (m.deleted_at > 0).then_some(m.deleted_at);
+                if note.deleted_at != deleted_at {
+                    note.deleted_at = deleted_at;
+                    dirty_metadata = true;
+                }
+                // v1.3.0：分类跨端同步。只改 metadata 不搬文件会让下一篇正文
+                // 读不到，因此这里把正文从旧目录迁到胜者分类对应目录。
+                if note.category != m.category {
+                    let old_path = path.clone();
+                    let new_path = self.note_path_in_category(&note.file_name, &m.category);
+                    if let Some(parent) = new_path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    if old_path != new_path && old_path.exists() {
+                        if new_path.exists() {
+                            let _ = fs::remove_file(&new_path);
+                        }
+                        if fs::rename(&old_path, &new_path).is_err() {
+                            // 跨设备/占用导致 rename 失败时退回复制 + 删除。
+                            if let Ok(bytes) = fs::read(&old_path) {
+                                let _ = fs::write(&new_path, &bytes);
+                                let _ = fs::remove_file(&old_path);
+                            }
+                        }
+                    }
+                    path = new_path;
+                    note.category = m.category.clone();
+                    dirty_metadata = true;
+                }
             } else if note.title.contains('<')
                 || note.title.contains("![](")
                 || note.title.trim().is_empty()
@@ -1039,13 +1169,16 @@ impl NoteStore {
                 .map(|m| Self::fallback_title(m.title.trim(), &plain))
                 .unwrap_or_else(|| Self::fallback_title("", &plain));
             let file_name = format!("{id}.md");
+            // v1.3.0：新建笔记也要带着胜者分类，否则手机新建的分类笔记
+            // 同步到 PC 后会落到「未分类」。
+            let category = winner.map(|m| m.category.clone()).unwrap_or_default();
             let created = winner.and_then(|m| Self::ms_to_datetime(m.created_at)).unwrap_or(now);
             let updated = winner.and_then(|m| Self::ms_to_datetime(m.updated_at)).unwrap_or(now);
             metadata_file.notes.push(NoteMetadata {
                 id: id.to_string(),
                 title,
                 file_name: file_name.clone(),
-                category: String::new(),
+                category: category.clone(),
                 created_at: created,
                 updated_at: updated,
                 word_count: count_words(content),
@@ -1053,9 +1186,10 @@ impl NoteStore {
                 kind: winner
                     .map(|m| normalize_kind(&m.kind))
                     .unwrap_or_else(|| "markdown".to_string()),
+                deleted_at: winner.and_then(|m| (m.deleted_at > 0).then_some(m.deleted_at)),
             });
             dirty_metadata = true;
-            notes_dir.join(file_name)
+            self.note_path_in_category(&file_name, &category)
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -1095,6 +1229,7 @@ impl NoteStore {
                 created_at: n.created_at.timestamp_millis(),
                 updated_at: n.updated_at.timestamp_millis(),
                 kind: normalize_kind(&n.kind),
+                deleted_at: n.deleted_at.unwrap_or(0),
             })
             .unwrap_or_default()
     }
@@ -1106,6 +1241,18 @@ impl NoteStore {
                 m.notes
                     .into_iter()
                     .map(|n| (n.id, n.updated_at.timestamp_millis()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// v1.3.0：全量分类指纹，供 `FsSyncStore::load_state` 做「只改分类」对账。
+    pub(crate) fn sync_category_hashes(&self) -> BTreeMap<String, u64> {
+        self.load_metadata()
+            .map(|m| {
+                m.notes
+                    .into_iter()
+                    .map(|n| (n.id, crate::data::model::category_fingerprint(&n.category)))
                     .collect()
             })
             .unwrap_or_default()
@@ -1604,12 +1751,7 @@ impl NoteStore {
         let notes_dir = self.notes_dir();
         fs::create_dir_all(&notes_dir)?;
         let mut categories = Vec::new();
-        for entry in fs::read_dir(&notes_dir)? {
-            let entry = entry?;
-            if entry.path().is_dir() {
-                categories.push(entry.file_name().to_string_lossy().to_string());
-            }
-        }
+        collect_category_dirs(&notes_dir, "", &mut categories)?;
         categories.sort();
         Ok(categories)
     }
@@ -1619,7 +1761,7 @@ impl NoteStore {
         if name.is_empty() {
             return Err(AppError::category_name_empty());
         }
-        if name.contains('/') || name.contains('\\') || name.contains(':') || name.contains("..") {
+        if !is_valid_category_path(name) {
             return Err(AppError::category_name_invalid_chars());
         }
         let notes_dir = self.notes_dir();
@@ -1633,16 +1775,15 @@ impl NoteStore {
         if new_name.is_empty() {
             return Err(AppError::category_name_empty());
         }
-        if new_name.contains('/')
-            || new_name.contains('\\')
-            || new_name.contains(':')
-            || new_name.contains("..")
-        {
+        if !is_valid_category_path(new_name) {
             return Err(AppError::category_name_invalid_chars());
         }
         let notes_dir = self.notes_dir();
         let old_path = notes_dir.join(old_name);
         let new_path = notes_dir.join(new_name);
+        if let Some(parent) = new_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         if !old_path.exists() {
             return Err(AppError::category_not_found(old_name));
         }
@@ -1652,9 +1793,12 @@ impl NoteStore {
         fs::rename(&old_path, &new_path)?;
 
         let mut metadata_file = self.load_metadata()?;
+        let child_prefix = format!("{old_name}/");
         for note in &mut metadata_file.notes {
             if note.category == old_name {
                 note.category = new_name.to_string();
+            } else if let Some(tail) = note.category.strip_prefix(&child_prefix) {
+                note.category = format!("{new_name}/{tail}");
             }
         }
         self.save_metadata(&metadata_file)?;
@@ -1683,11 +1827,15 @@ impl NoteStore {
 
             // Move all notes in this category to uncategorized (root)
             let mut metadata_file = self.load_metadata()?;
+            let child_prefix = format!("{name}/");
             for note in &mut metadata_file.notes {
-                if note.category == name {
-                    let old_path = category_path.join(&note.file_name);
+                if note.category == name || note.category.starts_with(&child_prefix) {
+                    let old_path = self.note_path_in_category(&note.file_name, &note.category);
                     let new_path = notes_dir.join(&note.file_name);
-                    if old_path.exists() {
+                    if old_path.exists() && old_path != new_path {
+                        if let Some(parent) = new_path.parent() {
+                            fs::create_dir_all(parent)?;
+                        }
                         fs::rename(&old_path, &new_path)?;
                     }
                     note.category = String::new();
@@ -1702,8 +1850,9 @@ impl NoteStore {
             // clean up any stale metadata references.
             let mut metadata_file = self.load_metadata()?;
             let mut changed = false;
+            let child_prefix = format!("{name}/");
             for note in &mut metadata_file.notes {
-                if note.category == name {
+                if note.category == name || note.category.starts_with(&child_prefix) {
                     note.category = String::new();
                     changed = true;
                 }
@@ -1743,6 +1892,10 @@ impl NoteStore {
         }
 
         note.category = new_category.to_string();
+        // v1.3.0：分类变更必须推进 LWW 时钟，否则两端判 in_sync，改动传不过去。
+        let now = Utc::now();
+        let next_ms = now.timestamp_millis().max(note.updated_at.timestamp_millis() + 1);
+        note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
         let result = note.clone();
         self.save_metadata(&metadata_file)?;
         Ok(result)
@@ -2060,6 +2213,7 @@ impl NoteStore {
                 word_count: count_words(&content),
                 preview: preview(&content),
                 kind: "markdown".to_string(),
+                deleted_at: None,
             });
         }
         Ok(())
@@ -2676,6 +2830,64 @@ mod tests {
         write_json_atomic(&store.config_path(), &store.default_config())
             .expect("seed isolated test config");
         store
+    }
+
+    /// v1.3.0：软删除必须保留正文与同步快照，恢复后回到主列表。
+    #[test]
+    fn soft_delete_keeps_body_for_sync_and_restore_clears_marker() {
+        let store = test_store("soft-delete-recycle");
+        let created = store
+            .create_note(SaveNoteRequest {
+                kind: String::new(),
+                title: "回收站笔记".into(),
+                content: "正文必须保留".into(),
+                category: String::new(),
+            })
+            .expect("create note");
+        let id = created.id.clone();
+
+        store.soft_delete_note(&id).expect("soft delete");
+        assert!(store.list_notes().unwrap().is_empty(), "软删后主列表应为空");
+        assert_eq!(store.list_trash_notes().unwrap().len(), 1);
+        let snapshot = store.sync_snapshot().expect("sync snapshot");
+        assert!(
+            snapshot.iter().any(|(doc_id, body)| doc_id == &id && body == "正文必须保留"),
+            "软删笔记正文必须仍参与同步，否则对端回收站拿不到正文"
+        );
+        let meta = store.sync_get_meta(&id);
+        assert!(meta.deleted_at > 0, "删除标记要写进同步元数据");
+        assert!(meta.updated_at > created.updated_at.timestamp_millis(), "LWW 时钟必须推进");
+
+        store.restore_note(&id).expect("restore");
+        assert_eq!(store.list_notes().unwrap().len(), 1);
+        assert!(store.list_trash_notes().unwrap().is_empty());
+        assert_eq!(store.sync_get_meta(&id).deleted_at, 0);
+        assert!(store.sync_get_meta(&id).updated_at > meta.updated_at, "恢复也要推进时钟");
+    }
+
+    /// v1.3.0：分类路径允许多级，但拒绝路径穿越。
+    #[test]
+    fn multi_level_categories_are_enumerated_and_paths_stay_safe() {
+        let store = test_store("multi-level-category");
+        store.create_category("交易笔记/Brahim/基础课程").expect("nested category");
+        let categories = store.list_categories().expect("list categories");
+        assert!(categories.contains(&"交易笔记".to_string()));
+        assert!(categories.contains(&"交易笔记/Brahim".to_string()));
+        assert!(categories.contains(&"交易笔记/Brahim/基础课程".to_string()));
+        assert!(store.create_category("交易笔记/../越界").is_err(), "必须拒绝 .. 路径穿越");
+        assert!(store.create_category("C:////Windows").is_err(), "必须拒绝 Windows 分隔符");
+
+        let created = store
+            .create_note(SaveNoteRequest {
+                kind: String::new(),
+                title: "多级分类笔记".into(),
+                content: "hello".into(),
+                category: "交易笔记/Brahim/基础课程".into(),
+            })
+            .expect("create nested note");
+        let path = store.note_path_in_category(&created.file_name, &created.category);
+        assert!(path.exists(), "正文应落在多级子目录");
+        assert_eq!(store.list_notes().unwrap()[0].category, "交易笔记/Brahim/基础课程");
     }
 
     #[test]

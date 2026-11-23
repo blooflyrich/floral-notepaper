@@ -53,6 +53,10 @@ pub struct NoteSyncMeta {
     pub updated_at: i64,
     /// markdown / plain
     pub kind: String,
+    /// v1.3.0 回收站：软删除时间（Unix 毫秒），0 表示未删除。
+    /// 复用字段级 LWW 与 `meta_updated_at` 时钟同步；彻底删除前正文与图片始终保留。
+    #[serde(default)]
+    pub deleted_at: i64,
 }
 
 impl NoteSyncMeta {
@@ -93,6 +97,18 @@ pub struct DocState {
     /// 两端会判 in_sync，标题永远同步不过去。默认 0 兼容旧状态表。
     #[serde(default)]
     pub meta_updated_at: i64,
+    /// v1.3.0：分类指纹，纳入 `diff_states` 让「只改分类」也能触发收敛。
+    /// 有意**不**纳入 `state_fingerprint`，保持与旧版写保护算法兼容。
+    #[serde(default)]
+    pub meta_category_hash: u64,
+}
+
+/// 分类路径的确定性指纹（两端必须算出同一个值）。
+pub fn category_fingerprint(category: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    category.hash(&mut h);
+    h.finish()
 }
 
 impl DocState {
@@ -199,6 +215,7 @@ mod tests {
             deleted_at: if deleted { Some(1000) } else { None },
             deleted_clock: if deleted { Some(1) } else { None },
             meta_updated_at: 0,
+            meta_category_hash: 0,
         }
     }
 

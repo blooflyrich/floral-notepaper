@@ -117,6 +117,7 @@ impl SyncDataStore for FsSyncStore {
         // 各自贴着磁盘时钟，靠 diff_states 比较 meta_updated_at 触发
         // 「只改标题」的 needs_merge，再由字段级 LWW 一轮收敛。
         let meta_clocks = self.note_store.sync_meta_clocks();
+        let category_hashes = self.note_store.sync_category_hashes();
         for (id, content) in &snapshot {
             let hash = crate::data::hash::content_hash(content);
             let stale = match state.docs.get(id) {
@@ -137,6 +138,13 @@ impl SyncDataStore for FsSyncStore {
                 let clock = meta_clocks.get(id).copied().unwrap_or(0);
                 if doc.meta_updated_at != clock {
                     doc.meta_updated_at = clock;
+                    changed = true;
+                }
+                // v1.3.0：分类指纹静默对齐，不制造 rev。两端分类不同时靠
+                // diff_states 判 needs_merge，再由合并层用「非空优先」收敛。
+                let cat = category_hashes.get(id).copied().unwrap_or(0);
+                if doc.meta_category_hash != cat {
+                    doc.meta_category_hash = cat;
                     changed = true;
                 }
             }
@@ -433,6 +441,7 @@ mod tests {
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             kind: "plain".into(),
+            deleted_at: 0,
         };
         store
             .save_note_with_meta("n-empty", "", &meta)

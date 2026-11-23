@@ -519,6 +519,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                         deleted_at: Some(stamp),
                         deleted_clock: Some(rev),
                         meta_updated_at: 0,
+                        meta_category_hash: 0,
                     },
                 );
                 new_state.merge_streak.remove(doc_id);
@@ -528,11 +529,18 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             // 元数据字段级 LWW：两端用 (updated_at, device_id) 绝对值裁决。
             let lo_meta = lo.map(|p| p.meta.clone()).unwrap_or_default();
             let hi_meta = hi.map(|p| p.meta.clone()).unwrap_or_default();
-            let winner_meta = if NoteSyncMeta::a_wins(&lo_meta, lo_id, &hi_meta, hi_id) {
-                lo_meta
-            } else {
-                hi_meta
-            };
+            let lo_wins = NoteSyncMeta::a_wins(&lo_meta, lo_id, &hi_meta, hi_id);
+            let mut winner_meta = if lo_wins { lo_meta.clone() } else { hi_meta.clone() };
+            // v1.3.0：存量数据里手机端 category 全为空（旧版同步刻意不改分类）。
+            // 空分类不能覆盖非空分类，否则一轮同步就会把 PC 的多级分类清空。
+            // 两端用同一条规则裁决，结果确定性一致。
+            if winner_meta.category.is_empty() {
+                let other = if lo_wins { &hi_meta } else { &lo_meta };
+                if !other.category.is_empty() {
+                    winner_meta.category = other.category.clone();
+                }
+            }
+            let category_hash = crate::data::model::category_fingerprint(&winner_meta.category);
             let max_stamp = lo
                 .map(|p| p.updated_at)
                 .unwrap_or(0)
@@ -552,6 +560,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 }
                 if let Some(doc) = new_state.docs.get_mut(doc_id) {
                     doc.meta_updated_at = winner_meta.updated_at;
+                    doc.meta_category_hash = category_hash;
                 } else {
                     let doc = converged_doc_state(
                         doc_id,
@@ -559,7 +568,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                         &content_hash(&content),
                         lo_id,
                         max_stamp,
-                        winner_meta.updated_at,
+                        winner_meta.updated_at, category_hash,
                     );
                     new_state.docs.insert(doc_id.clone(), doc);
                 }
@@ -584,7 +593,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     &hash,
                     lo_id,
                     max_stamp,
-                    winner_meta.updated_at,
+                    winner_meta.updated_at, category_hash,
                 );
                 if let Err(e) = self
                     .data
@@ -662,7 +671,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 &hash,
                 lo_id,
                 max_stamp,
-                winner_meta.updated_at,
+                winner_meta.updated_at, category_hash,
             );
             if let Err(e) = self
                 .data

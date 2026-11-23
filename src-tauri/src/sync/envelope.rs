@@ -217,6 +217,7 @@ mod tests {
                 created_at: 10,
                 updated_at: 20,
                 kind: "plain".into(),
+                deleted_at: 0,
             },
             base_content: Some("旧正文".into()),
         };

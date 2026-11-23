@@ -82,6 +82,7 @@ pub fn apply_local_change(
         deleted_at: None,
         deleted_clock: None,
         meta_updated_at: 0,
+        meta_category_hash: 0,
     });
     entry.rev += 1;
     entry.device_id = device;
@@ -130,6 +131,7 @@ pub fn converged_doc_state(
     device_id: &str,
     updated_at: i64,
     meta_updated_at: i64,
+    meta_category_hash: u64,
 ) -> DocState {
     DocState {
         doc_id: doc_id.to_string(),
@@ -143,6 +145,7 @@ pub fn converged_doc_state(
         deleted_at: None,
         deleted_clock: None,
         meta_updated_at,
+        meta_category_hash,
     }
 }
 
@@ -211,6 +214,7 @@ pub fn self_heal(
                     deleted_at: None,
                     deleted_clock: None,
                     meta_updated_at: 0,
+                    meta_category_hash: 0,
                 },
             );
             fixes.push(format!("{id}: 磁盘有文件但状态表缺失，已补建状态"));
@@ -241,6 +245,7 @@ pub fn diff_states(local: &SyncState, remote: &SyncState) -> StateDiff {
                 if l.rev == r.rev
                     && l.content_hash == r.content_hash
                     && l.meta_updated_at == r.meta_updated_at
+                    && l.meta_category_hash == r.meta_category_hash
                 {
                     diff.in_sync.push(id.to_string());
                 } else if l.rev > r.rev {
@@ -415,8 +420,8 @@ mod tests {
     // ---------- v1.2.9 确定性收敛 ----------
     #[test]
     fn converged_doc_state_is_byte_identical_on_both_devices() {
-        let a = converged_doc_state("n1", 7, "h", "dev-a", 123, 456);
-        let b = converged_doc_state("n1", 7, "h", "dev-a", 123, 456);
+        let a = converged_doc_state("n1", 7, "h", "dev-a", 123, 456, 0);
+        let b = converged_doc_state("n1", 7, "h", "dev-a", 123, 456, 0);
         assert_eq!(a, b);
         assert_eq!(a.base_hash, "h", "两端一致的版本就是新的共同祖先");
         assert_eq!(a.meta_updated_at, 456);
@@ -441,11 +446,32 @@ mod tests {
     }
 
     #[test]
+    fn diff_states_detects_category_only_divergence() {
+        let mut local = SyncState::new("dev-a".into());
+        let mut remote = SyncState::new("dev-b".into());
+        apply_local_change(&mut local, "n1", "same-hash", 100);
+        apply_local_change(&mut remote, "n1", "same-hash", 100);
+        local.docs.get_mut("n1").unwrap().meta_category_hash =
+            crate::data::model::category_fingerprint("交易笔记/Brahim/基础课程");
+        remote.docs.get_mut("n1").unwrap().meta_category_hash =
+            crate::data::model::category_fingerprint("");
+
+        let diff = diff_states(&local, &remote);
+        assert!(diff.needs_merge.contains(&"n1".to_string()), "只改分类也必须触发同步");
+        assert!(!diff.in_sync.contains(&"n1".to_string()));
+        assert_eq!(
+            crate::data::model::category_fingerprint("A/B/C"),
+            crate::data::model::category_fingerprint("A/B/C"),
+            "分类指纹必须两端确定性一致"
+        );
+    }
+
+    #[test]
     fn set_converged_doc_replaces_state_and_clears_streak() {
         let mut state = SyncState::new("dev-a".into());
         apply_local_change(&mut state, "n1", "old", 100);
         state.merge_streak.insert("n1".into(), 3);
-        let doc = converged_doc_state("n1", 9, "new", "dev-a", 200, 300);
+        let doc = converged_doc_state("n1", 9, "new", "dev-a", 200, 300, 0);
         set_converged_doc(&mut state, "n1", doc.clone());
         assert_eq!(state.docs["n1"], doc);
         assert!(state.merge_streak.is_empty(), "收敛后熔断计数必须清零");

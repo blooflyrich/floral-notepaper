@@ -43,6 +43,19 @@ export function deleteNote(id: string): Promise<void> {
   return invoke("notes_delete", { id });
 }
 
+/** v1.3.0 回收站：删除默认软删，这里是回收站列表 / 恢复 / 彻底删除。 */
+export function listTrashNotes(): Promise<NoteMetadata[]> {
+  return invoke("notes_trash_list");
+}
+
+export function restoreNote(id: string): Promise<void> {
+  return invoke("notes_restore", { id });
+}
+
+export function purgeNote(id: string): Promise<void> {
+  return invoke("notes_purge", { id });
+}
+
 export function moveNoteCategory(id: string, category: string): Promise<NoteMetadata> {
   return invoke("notes_move_category", { id, category });
 }
