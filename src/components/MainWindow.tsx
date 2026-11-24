@@ -337,6 +337,31 @@ export function pinTileButtonTitle(isPinned: boolean): string {
   return isPinned ? "取消钉屏" : "钉到屏幕";
 }
 
+/**
+ * v1.3.2：Android 原生「帧挡板」桥。
+ *
+ * v1.3.1 的教训：DOM 遮罩、useLayoutEffect、等图片解码都只能保证「新帧」正确，
+ * 用户看到的 1 帧残影是 WebView 在提交新帧之前复用的旧合成帧 / 系统任务快照，
+ * DOM 里的任何元素都属于新帧，盖不住旧帧。所以改由 Activity 视图层级里的
+ * 不透明 View（由 HWUI 绘制在 WebView surface 之上）来盖住那几帧。
+ *
+ * 桌面端 / 旧版 WebView 没有该对象，整段降级为空操作，DOM 遮罩仍生效。
+ */
+function showFrameGuard(): void {
+  const bridge = (
+    window as Window & { FloralFrameGuard?: { cover?: (paperHex: string) => void } }
+  ).FloralFrameGuard;
+  if (!bridge?.cover) return;
+  try {
+    const paper = getComputedStyle(document.documentElement)
+      .getPropertyValue("--color-paper")
+      .trim();
+    bridge.cover(paper || "#f6f3ec");
+  } catch {
+    // 桥未注册或当前环境不支持：静默降级。
+  }
+}
+
 interface LoadEpoch {
   // 开始一次新的异步加载，返回本次 epoch token；之后用 isCurrent 校验是否仍然有效
   bump: () => number;
@@ -1540,6 +1565,8 @@ export function MainWindow({
   };
 
   const handleSelectNote = async (id: string) => {
+    // v1.3.2：切笔记前先让原生挡板盖住 WebView 旧合成帧（DOM 遮罩盖不住旧帧）。
+    showFrameGuard();
     if (isMobile) setMobilePane("editor");
     if (id === selectedId) return;
     setDeleteConfirm(false);
@@ -1566,6 +1593,7 @@ export function MainWindow({
   };
 
   const handleSelectExternalFile = async (id: string) => {
+    showFrameGuard();
     if (isMobile) setMobilePane("editor");
     if (id === selectedId) return;
     setDeleteConfirm(false);
@@ -3632,10 +3660,17 @@ export function MainWindow({
                             disabled={!selectedId}
                             onImageClick={(src) => void handleImageClick(src)}
                             onContentReady={() => {
-                              // 新内容已写入且图片解码完成，可以撤掉切换遮罩。
-                              if (noteSwitching) {
-                                requestAnimationFrame(() => setNoteSwitching(false));
-                              }
+                              // v1.3.2：内容写进 DOM 不等于屏幕上的帧已更新。
+                              // 等两个 VSYNC，确认新帧真正被合成后再撤 DOM 遮罩；
+                              // epoch 防止连续快速切换时旧回调提前撤掉新遮罩。
+                              const epoch = noteSwitchEpochRef.current;
+                              requestAnimationFrame(() => {
+                                requestAnimationFrame(() => {
+                                  if (noteSwitchEpochRef.current === epoch) {
+                                    setNoteSwitching(false);
+                                  }
+                                });
+                              });
                             }}
                             placeholder={t("main.editor.contentPlaceholder", {
                               defaultValue: "开始写作……",
@@ -3667,7 +3702,9 @@ export function MainWindow({
                           />
                         )}
                         </div>
-                        {noteSwitching ? (
+                        {/* v1.3.2：在列表页时也让遮罩常驻 DOM，编辑区一旦重新显示，
+                            首帧就带遮罩，不留「上一个 React commit 之前的空窗」。 */}
+                        {noteSwitching || (isMobile && mobilePane === "list") ? (
                           <div
                             data-testid="note-switch-mask"
                             aria-hidden="true"

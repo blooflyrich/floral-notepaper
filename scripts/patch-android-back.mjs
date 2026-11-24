@@ -17,8 +17,23 @@
  * 实测第一次必闪退。moveTaskToBack 只把任务切到后台，Activity / WebView /
  * 进程都保留，再点回来走 onResume，不重建也不会闪退；用户观感仍是回桌面。
  *
- * 重要：`src-tauri/gen/` 被 .gitignore 忽略，MainActivity.kt 不在版本库里。
- * 本脚本同时写入 gen/ 与实际打包目录，换机或重新 `tauri android init` 后
+ * v1.3.2：新增「原生帧挡板」FrameGuard，专治切换笔记瞬间闪现上一篇带图画面。
+ * 关键认知：v1.3.1 的 DOM 遮罩、useLayoutEffect、等图片解码都只保证「新帧」
+ * 是对的；用户看到的那 1 帧残影是 WebView 在提交新帧之前复用的旧合成帧 /
+ * 系统任务快照，DOM 里的任何元素都属于新帧，根本盖不住旧帧。移动端列表页与
+ * 笔记页用 display:none 切换，被隐藏的编辑区合成层瓦片里还留着上一篇的大图，
+ * 重新显示时也会被复用一帧。
+ * 因此改为在 Activity 视图层级里加一层不透明 View（不属于 WebView 合成树），
+ * 由 HWUI 绘制在 WebView surface 之上：
+ *   - 切笔记前前端调用 FloralFrameGuard.cover(当前主题纸色)，挡板盖住接下来
+ *     3 个 VSYNC（足够跨过旧帧），随后自动撤掉，不影响正常操作；
+ *   - onPause / goHome 先亮挡板，系统截取的任务快照就是纯色而不是带图笔记；
+ *   - onResume 再盖 4 帧，跨过重进时系统呈现的旧快照；
+ *   - 600ms 兜底自动撤罩，任何异常都不会把界面永久盖住。
+ * 挡板 isClickable=false，不吞触摸事件，用户迅速点进笔记不会被吃掉。
+ *
+ * 重要：src-tauri/gen/ 被 .gitignore 忽略，MainActivity.kt 不在版本库里。
+ * 本脚本同时写入 gen/ 与实际打包目录，换机或重新 tauri android init 后
  * 必须重跑，否则返回键逻辑会静默丢失（与 Android 权限补丁同款坑）。
  *
  * 用法：FLORAL_ANDROID_BUILD_DIR=E:/android-build node scripts/patch-android-back.mjs
@@ -33,14 +48,36 @@ const relative = "app/src/main/java/com/floral_notepaper/app/MainActivity.kt";
 
 const kotlin = `package com.floral_notepaper.app
 
+import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Choreographer
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.activity.enableEdgeToEdge
 
 /**
+ * JS -> Kotlin 桥。必须是 public 顶层类：WebView.addJavascriptInterface 靠反射
+ * 找带 @JavascriptInterface 的 public 方法，private 内部类可能被拒绝。
+ * 方法运行在 WebView 的 JavaBridge 线程，所有 View 操作都 post 回主线程。
+ */
+class FrameGuardBridge(private val onCover: (String?) -> Unit) {
+  @JavascriptInterface
+  fun cover(paperHex: String?) {
+    Log.i(MainActivity.TAG, "cover from js")
+    onCover(paperHex)
+  }
+}
+
+/**
  * v1.3.0：系统返回键退回上一级，而不是直接退出到桌面。
- * 前端按「弹层 → 设置/关于 → 回收站/分类 → 编辑器 → 列表」逐级弹栈，
+ * 前端按「弹层 -> 设置/关于 -> 回收站/分类 -> 编辑器 -> 列表」逐级弹栈，
  * 到最顶层后返回 false，此处才回到桌面。
  *
  * 不用 OnBackPressedDispatcher：Tauri 插件会注册更高优先级的返回回调，
@@ -48,22 +85,141 @@ import androidx.activity.enableEdgeToEdge
  * 是 Activity 最上游入口，先于所有返回回调，这里直接消费 KEYCODE_BACK。
  * 软键盘弹出时系统会把 BACK 先交给输入法，Activity 收不到，行为不受影响。
  *
- * v1.3.1：顶层不再 finish()（会销毁 Activity，快速重进时 Tauri runtime
- * 重复初始化导致首次闪退），改为 moveTaskToBack(true) 把整个任务切后台。
+ * v1.3.1：顶层不再 finish()，改为 moveTaskToBack(true) 把整个任务切后台，
+ * 避免快速重进时 Tauri runtime 重复初始化导致首次闪退。
+ *
+ * v1.3.2：FrameGuard 原生不透明挡板，覆盖 WebView 旧合成帧 / 任务快照。
+ * DOM 遮罩只能保证新帧，盖不住合成器复用的旧帧，两者必须分层处理。
  *
  * 本文件由 scripts/patch-android-back.mjs 生成，请勿只在编辑器里手改。
  */
 class MainActivity : TauriActivity() {
   private var appWebView: WebView? = null
+  private var frameGuard: View? = null
+  private val ui = Handler(Looper.getMainLooper())
+  private var safetyHide: Runnable? = null
+
+  @Volatile
+  private var guardColorHex = "#f6f3ec"
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    installFrameGuard()
+  }
+
+  /** 挡板挂在 Activity 内容视图里，由 HWUI 画在 WebView surface 之上。 */
+  private fun installFrameGuard() {
+    val content = findViewById<ViewGroup>(android.R.id.content) ?: return
+    val guard = View(this)
+    guard.contentDescription = "floral-frame-guard"
+    guard.setBackgroundColor(Color.parseColor(guardColorHex))
+    // 不吞触摸：挡板亮着的几十毫秒里用户仍然能立刻点进下一条笔记。
+    guard.isClickable = false
+    guard.isFocusable = false
+    guard.visibility = View.GONE
+    content.addView(
+      guard,
+      FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT
+      )
+    )
+    frameGuard = guard
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     appWebView = webView
+    try {
+      webView.addJavascriptInterface(FrameGuardBridge(::onFrameGuardCover), "FloralFrameGuard")
+    } catch (error: Throwable) {
+      // 桥不可用时前端 cover() 自动降级为空操作，DOM 遮罩仍然生效。
+      Log.w(TAG, "addJavascriptInterface failed", error)
+    }
+  }
+
+  /** 前端切笔记前调用：同步当前主题纸色，再盖住最容易露出旧帧的头几帧。 */
+  private fun onFrameGuardCover(paperHex: String?) {
+    val value = paperHex?.trim().orEmpty()
+    if (value.startsWith("#")) {
+      try {
+        Color.parseColor(value)
+        guardColorHex = value
+      } catch (ignored: IllegalArgumentException) {
+        // 非法色值沿用上一次的纸色
+      }
+    }
+    showGuard()
+    hideAfterFrames(4)
+    armSafetyHide(600L)
+  }
+
+  private fun applyShowGuard() {
+    safetyHide?.let { ui.removeCallbacks(it); safetyHide = null }
+    val guard = frameGuard ?: return
+    guard.setBackgroundColor(Color.parseColor(guardColorHex))
+    if (guard.visibility != View.VISIBLE) {
+      guard.visibility = View.VISIBLE
+      guard.bringToFront()
+    }
+    guard.invalidate()
+    Log.i(TAG, "guard show")
+  }
+
+  private fun showGuard() {
+    if (Looper.myLooper() == Looper.getMainLooper()) applyShowGuard()
+    else ui.postAtFrontOfQueue { applyShowGuard() }
+  }
+
+  private fun applyHideGuard() {
+    safetyHide?.let { ui.removeCallbacks(it); safetyHide = null }
+    frameGuard?.visibility = View.GONE
+    Log.i(TAG, "guard hide")
+  }
+
+  private fun hideGuard() {
+    if (Looper.myLooper() == Looper.getMainLooper()) applyHideGuard()
+    else ui.postAtFrontOfQueue { applyHideGuard() }
+  }
+
+  /** 等 n 个 VSYNC（WebView 已提交新帧）再撤挡板。 */
+  private fun hideAfterFrames(frames: Int) {
+    ui.post {
+      var left = frames
+      val choreographer = Choreographer.getInstance()
+      val callback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+          left -= 1
+          if (left > 0) choreographer.postFrameCallback(this)
+          else hideGuard()
+        }
+      }
+      choreographer.postFrameCallback(callback)
+    }
+  }
+
+  /** 兜底：即使 Choreographer 卡住，挡板也不会永久盖住界面。 */
+  private fun armSafetyHide(delayMs: Long) {
+    ui.post {
+      val runnable = Runnable { hideGuard() }
+      safetyHide = runnable
+      ui.postDelayed(runnable, delayMs)
+    }
+  }
+
+  /** 退到后台前先亮挡板，让系统任务快照是纯色而不是带图笔记。 */
+  override fun onPause() {
+    showGuard()
+    super.onPause()
+  }
+
+  /** 重进时再盖 4 帧，跨过系统呈现的旧快照 / WebView 旧 front buffer。 */
+  override fun onResume() {
+    super.onResume()
+    showGuard()
+    hideAfterFrames(4)
+    armSafetyHide(1200L)
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -97,12 +253,18 @@ class MainActivity : TauriActivity() {
    * 再点回来直接 onResume，用户观感仍是「回到桌面」。需要真正退出由系统回收。
    */
   private fun goHome() {
+    showGuard()
     moveTaskToBack(true)
   }
 
   override fun onDestroy() {
     super.onDestroy()
     appWebView = null
+    frameGuard = null
+  }
+
+  companion object {
+    const val TAG = "FloralFrameGuard"
   }
 }
 `;
