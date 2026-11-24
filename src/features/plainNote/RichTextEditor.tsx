@@ -1,6 +1,7 @@
 import { forwardRef, useLayoutEffect, useImperativeHandle, useRef } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { toDisplayHtml, toStoredHtml } from "./html";
+import { waitForImageReady } from "./imageDecodeCache";
 import "./RichTextEditor.css";
 
 export interface RichTextEditorHandle {
@@ -64,25 +65,23 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       el.innerHTML = toDisplayHtml(content, imageBaseDir, convertFileSrc);
       lastEmitted.current = null;
 
-      const notify = () => contentReadyRef.current?.();
+      // v1.3.3：`load` 事件只代表数据到达，不代表位图已解码/可绘制。大图在
+      // load 之后还要几十到几百毫秒才画得出来，过早撤遮罩就会「闪一下」。
+      // 改为等 Image.decode() 真正完成（按 src 缓存，二次打开近乎瞬时），
+      // 再让合成器提交一帧后通知父组件撤遮罩。
       const images = Array.from(el.querySelectorAll("img"));
-      const pending = images
-        .filter((img) => !img.complete)
-        .map(
-          (img) =>
-            new Promise<void>((resolve) => {
-              img.addEventListener("load", () => resolve(), { once: true });
-              img.addEventListener("error", () => resolve(), { once: true });
-            }),
-        );
-      if (pending.length === 0) {
-        notify();
-        return;
+      for (const img of images) {
+        // DOM property，不写进 innerHTML，因此不会污染存储态/同步正文。
+        img.decoding = "sync";
+        img.loading = "eager";
       }
-      // 带大图的笔记要等图片解码完再撤遮罩；父组件另有超时兜底，不会卡住 UI。
+      const pending = images.map((img) => waitForImageReady(img));
       let cancelled = false;
       void Promise.all(pending).then(() => {
-        if (!cancelled) notify();
+        if (cancelled) return;
+        requestAnimationFrame(() => {
+          if (!cancelled) contentReadyRef.current?.();
+        });
       });
       return () => {
         cancelled = true;

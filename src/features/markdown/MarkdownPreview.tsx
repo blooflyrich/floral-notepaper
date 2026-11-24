@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, useMemo } from "react";
+import { createContext, useContext, useState, useCallback, useMemo, useLayoutEffect, useRef } from "react";
 import type { InputHTMLAttributes } from "react";
 import { useTranslation } from "react-i18next";
 import Markdown, { defaultUrlTransform } from "react-markdown";
@@ -15,6 +15,7 @@ import "katex/dist/katex.min.css";
 import remarkAlerts from "./remarkAlerts";
 import rehypeTaskLists from "./rehypeTaskLists";
 import { resolveMarkdownImageSrc } from "./imageSrc";
+import { waitForImageReady } from "../plainNote/imageDecodeCache";
 
 function CodeBlock({ children, language }: { children: React.ReactNode; language?: string }) {
   const { t } = useTranslation();
@@ -74,6 +75,8 @@ interface MarkdownPreviewProps {
   onContentChange?: (content: string) => void;
   /** 点击图片时回调（进入图片编辑器）。src 为正文中的原始引用。 */
   onImageClick?: (src: string, alt: string) => void;
+  /** v1.3.3：正文与内联图片真正解码完成后触发，用于撤掉切换笔记遮罩。 */
+  onContentReady?: () => void;
 }
 
 const TaskListContext = createContext<((offset: number, checked: boolean) => void) | undefined>(
@@ -343,8 +346,36 @@ export function MarkdownPreview({
   imageBaseDir,
   onContentChange,
   onImageClick,
+  onContentReady,
 }: MarkdownPreviewProps) {
   const { t } = useTranslation();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const readyRef = useRef(onContentReady);
+  readyRef.current = onContentReady;
+
+  // v1.3.3：Markdown 笔记的图片原本是 loading="lazy"，打开笔记后才慢慢加载，
+  // 解码又可能晚于首帧 → 用户看到「图片闪一下」并明显感知到加载。
+  // 现在等所有内联图片真正解码完成（按 URL 缓存，二次打开近乎瞬时）再撤遮罩。
+  useLayoutEffect(() => {
+    if (!readyRef.current) return;
+    const root = rootRef.current;
+    if (!root) return;
+    let cancelled = false;
+    const settle = async () => {
+      // 通知前重新查当前 DOM：延迟预览 / React 重渲染可能换掉 img 元素，
+      // 必须等真正要绘制的那批图片 load + decode 完成，不能只等旧的引用。
+      const imgs = Array.from(root.querySelectorAll("img"));
+      await Promise.all(imgs.map((img) => waitForImageReady(img)));
+      if (cancelled) return;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (!cancelled) readyRef.current?.();
+    };
+    void settle();
+    return () => {
+      cancelled = true;
+    };
+  }, [content, imageBaseDir]);
+
   const components = useMemo<Components>(
     () => ({
       ...staticComponents,
@@ -367,13 +398,15 @@ export function MarkdownPreview({
           <img
             src={resolvedSrc}
             alt={alt ?? ""}
-            loading="lazy"
             className={`w-[50%] rounded my-2 mx-auto block ${
               onImageClick ? "cursor-pointer hover:ring-2 hover:ring-bamboo/50 transition" : ""
             }`}
             title={onImageClick ? t("imageEditor.clickToEdit", { defaultValue: "点击编辑图片" }) : undefined}
             onClick={onImageClick ? () => onImageClick(src ?? "", alt ?? "") : undefined}
             {...props}
+            // v1.3.3：放在 {...props} 之后，确保不被 Markdown 原始属性覆盖。
+            loading="eager"
+            decoding="sync"
           />
         );
       },
@@ -393,7 +426,7 @@ export function MarkdownPreview({
           : undefined
       }
     >
-      <div className="font-body markdown-selectable" style={{ fontSize: `${fontSize}px` }}>
+      <div ref={rootRef} className="font-body markdown-selectable" style={{ fontSize: `${fontSize}px` }}>
         {content.trim() ? (
           <Markdown
             remarkPlugins={remarkPlugins}

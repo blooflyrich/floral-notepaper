@@ -362,6 +362,22 @@ function showFrameGuard(): void {
   }
 }
 
+/**
+ * v1.3.3：切笔记时原生挡板要一直盖到正文图片解码完成，否则大图会在挡板
+ * 撤掉后才冒出来，表现为「图片闪一下 / 明显感知加载」。桌面端无桥则空操作。
+ */
+function releaseFrameGuard(): void {
+  const bridge = (
+    window as Window & { FloralFrameGuard?: { release?: () => void } }
+  ).FloralFrameGuard;
+  if (!bridge?.release) return;
+  try {
+    bridge.release();
+  } catch {
+    // 静默降级：Kotlin 侧另有 2500ms 兜底。
+  }
+}
+
 interface LoadEpoch {
   // 开始一次新的异步加载，返回本次 epoch token；之后用 isCurrent 校验是否仍然有效
   bump: () => number;
@@ -445,6 +461,20 @@ export function MainWindow({
    */
   const [noteSwitching, setNoteSwitching] = useState(false);
   const noteSwitchEpochRef = useRef(0);
+  /** v1.3.3：富文本与 Markdown 预览共用同一个撤罩回调，等正文图片真正
+   *  解码完成、合成器提交新帧后再撤；epoch 防止快速连切时旧回调误撤。 */
+  const handleContentReady = useCallback(() => {
+    const epoch = noteSwitchEpochRef.current;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (noteSwitchEpochRef.current === epoch) {
+          setNoteSwitching(false);
+          // 正文与图片已解码完成、新帧已提交，此时才撤原生挡板。
+          releaseFrameGuard();
+        }
+      });
+    });
+  }, []);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deleteExiting, setDeleteExiting] = useState(false);
   const [pinnedTileIds, setPinnedTileIds] = useState<Set<string>>(new Set());
@@ -1568,7 +1598,12 @@ export function MainWindow({
     // v1.3.2：切笔记前先让原生挡板盖住 WebView 旧合成帧（DOM 遮罩盖不住旧帧）。
     showFrameGuard();
     if (isMobile) setMobilePane("editor");
-    if (id === selectedId) return;
+    if (id === selectedId) {
+      // 重复点当前笔记没有内容切换，onContentReady 不会触发。等编辑器 pane
+      // 提交首帧后立即 release，否则挡板只能等 2500ms 兜底，用户会看到卡住。
+      requestAnimationFrame(() => requestAnimationFrame(releaseFrameGuard));
+      return;
+    }
     setDeleteConfirm(false);
     // v1.3.1：切走旧笔记前先盖遮罩，避免 WebView 把上一篇（尤其带大图）
     // 的合成帧在新内容首帧前露出来。撤罩由内容渲染完成回调 + 超时双保险收口。
@@ -1586,16 +1621,23 @@ export function MainWindow({
       setIsLoading(false);
       // 兜底：即使 RichTextEditor 的 onContentReady 因图片解码异常未触发，
       // 也不能让遮罩永久盖住编辑器；epoch 防止连续快速切换时旧超时提前撤掉新遮罩。
+      // v1.3.3：400ms 曾在大图解码完成前就把遮罩撤掉，导致「图片闪一下」。
+      // 正常路径由 decode() 完成后立即撤罩，这里只兜异常，放宽到 2000ms。
       window.setTimeout(() => {
         if (noteSwitchEpochRef.current === switchEpoch) setNoteSwitching(false);
-      }, 400);
+      }, 2000);
     }
   };
 
   const handleSelectExternalFile = async (id: string) => {
     showFrameGuard();
     if (isMobile) setMobilePane("editor");
-    if (id === selectedId) return;
+    if (id === selectedId) {
+      // 重复点当前笔记没有内容切换，onContentReady 不会触发。等编辑器 pane
+      // 提交首帧后立即 release，否则挡板只能等 2500ms 兜底，用户会看到卡住。
+      requestAnimationFrame(() => requestAnimationFrame(releaseFrameGuard));
+      return;
+    }
     setDeleteConfirm(false);
     await saveCurrentNote();
 
@@ -1622,8 +1664,12 @@ export function MainWindow({
       externalFileMtimeRef.current = mtime;
     } catch (error) {
       showToast(getErrorMessage(error));
+      releaseFrameGuard();
     } finally {
       setIsLoading(false);
+      // 外部文件走 MarkdownPreview，正常路径由 onContentReady 撤挡板；
+      // 这里再兜一层，避免读文件失败 / 提前 return 时挡板等到 2500ms。
+      window.setTimeout(releaseFrameGuard, 350);
     }
   };
 
@@ -2393,14 +2439,27 @@ export function MainWindow({
             <span className="text-[15px] font-serif font-medium text-ink-soft tracking-wide leading-none">
               花笺
             </span>
-            <span className="text-[11px] text-ink-ghost font-body leading-none translate-y-px">
-              —
-            </span>
-            <span className="text-[11px] text-ink-faint font-body truncate max-w-[240px] leading-none translate-y-px">
-              {title ||
-                displayPreview(selectedNote?.preview ?? "") ||
-                t("common.untitledNote", { defaultValue: "无标题笔记" })}
-            </span>
+            {/* v1.3.3：这行灰色小字原本是「当前选中笔记标题/摘要」，在移动端
+                列表页也常驻，用户反馈看不出含义（截图里的「11.25优化」）。
+                列表页已有分类筛选条说明当前范围，故移动端列表页隐藏；
+                编辑页仍显示当前笔记标题，桌面端保留原行为并加 title 说明。 */}
+            {!(isMobile && mobilePane === "list") ? (
+              <>
+                <span className="text-[11px] text-ink-ghost font-body leading-none translate-y-px">
+                  —
+                </span>
+                <span
+                  className="text-[11px] text-ink-faint font-body truncate max-w-[240px] leading-none translate-y-px"
+                  title={t("main.header.currentNoteTitle", {
+                    defaultValue: "当前笔记标题",
+                  })}
+                >
+                  {title ||
+                    displayPreview(selectedNote?.preview ?? "") ||
+                    t("common.untitledNote", { defaultValue: "无标题笔记" })}
+                </span>
+              </>
+            ) : null}
           </div>
           <div className="flex items-center">
             <button
@@ -3659,19 +3718,7 @@ export function MainWindow({
                             fontSize={settingsConfig?.fontSize ?? 14}
                             disabled={!selectedId}
                             onImageClick={(src) => void handleImageClick(src)}
-                            onContentReady={() => {
-                              // v1.3.2：内容写进 DOM 不等于屏幕上的帧已更新。
-                              // 等两个 VSYNC，确认新帧真正被合成后再撤 DOM 遮罩；
-                              // epoch 防止连续快速切换时旧回调提前撤掉新遮罩。
-                              const epoch = noteSwitchEpochRef.current;
-                              requestAnimationFrame(() => {
-                                requestAnimationFrame(() => {
-                                  if (noteSwitchEpochRef.current === epoch) {
-                                    setNoteSwitching(false);
-                                  }
-                                });
-                              });
-                            }}
+                            onContentReady={handleContentReady}
                             placeholder={t("main.editor.contentPlaceholder", {
                               defaultValue: "开始写作……",
                             })}
@@ -3774,6 +3821,13 @@ export function MainWindow({
                           }
                           imageBaseDir={imageBaseDir ?? undefined}
                           onImageClick={(src) => void handleImageClick(src)}
+                          onContentReady={() => {
+                            // 延迟预览追上正文之前不要撤罩，避免露出上一篇的预览帧；
+                            // 追上后由共用回调等图片解码完成 + 两个 VSYNC 再撤。
+                            if (contentValueRef.current === deferredContent) {
+                              handleContentReady();
+                            }
+                          }}
                         />
                       </div>
                     </div>

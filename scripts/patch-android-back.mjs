@@ -67,11 +67,21 @@ import androidx.activity.enableEdgeToEdge
  * 找带 @JavascriptInterface 的 public 方法，private 内部类可能被拒绝。
  * 方法运行在 WebView 的 JavaBridge 线程，所有 View 操作都 post 回主线程。
  */
-class FrameGuardBridge(private val onCover: (String?) -> Unit) {
+class FrameGuardBridge(
+  private val onCover: (String?) -> Unit,
+  private val onRelease: () -> Unit,
+) {
   @JavascriptInterface
   fun cover(paperHex: String?) {
     Log.i(MainActivity.TAG, "cover from js")
     onCover(paperHex)
+  }
+
+  /** v1.3.3：前端确认正文与图片都已解码可绘制后，主动撤掉挡板。 */
+  @JavascriptInterface
+  fun release() {
+    Log.i(MainActivity.TAG, "release from js")
+    onRelease()
   }
 }
 
@@ -101,6 +111,9 @@ class MainActivity : TauriActivity() {
 
   @Volatile
   private var guardColorHex = "#f6f3ec"
+  /** 切笔记期间挡板由前端 release() 收口，VSYNC 回调与 onResume 不得提前撤。 */
+  @Volatile
+  private var holdingForContent = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -132,14 +145,17 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     appWebView = webView
     try {
-      webView.addJavascriptInterface(FrameGuardBridge(::onFrameGuardCover), "FloralFrameGuard")
+      webView.addJavascriptInterface(
+        FrameGuardBridge(::onFrameGuardCover, ::onFrameGuardRelease),
+        "FloralFrameGuard",
+      )
     } catch (error: Throwable) {
       // 桥不可用时前端 cover() 自动降级为空操作，DOM 遮罩仍然生效。
       Log.w(TAG, "addJavascriptInterface failed", error)
     }
   }
 
-  /** 前端切笔记前调用：同步当前主题纸色，再盖住最容易露出旧帧的头几帧。 */
+  /** 前端切笔记前调用：同步当前主题纸色，并保持挡板直到正文图片就绪。 */
   private fun onFrameGuardCover(paperHex: String?) {
     val value = paperHex?.trim().orEmpty()
     if (value.startsWith("#")) {
@@ -150,9 +166,17 @@ class MainActivity : TauriActivity() {
         // 非法色值沿用上一次的纸色
       }
     }
+    // v1.3.3：以前只盖 4 帧就撤，但 2495px 大图的解码往往晚于首帧，
+    // 挡板撤掉后图片才冒出来 → 用户看到「图片闪一下 / 明显感知加载」。
+    // 现在保持挡板，直到前端 onContentReady 确认图片 decode 完成后 release()。
+    holdingForContent = true
     showGuard()
-    hideAfterFrames(4)
-    armSafetyHide(600L)
+    armSafetyHide(2500L)
+  }
+
+  private fun onFrameGuardRelease() {
+    holdingForContent = false
+    hideGuard()
   }
 
   private fun applyShowGuard() {
@@ -192,7 +216,7 @@ class MainActivity : TauriActivity() {
         override fun doFrame(frameTimeNanos: Long) {
           left -= 1
           if (left > 0) choreographer.postFrameCallback(this)
-          else hideGuard()
+          else if (!holdingForContent) hideGuard()
         }
       }
       choreographer.postFrameCallback(callback)
@@ -202,7 +226,11 @@ class MainActivity : TauriActivity() {
   /** 兜底：即使 Choreographer 卡住，挡板也不会永久盖住界面。 */
   private fun armSafetyHide(delayMs: Long) {
     ui.post {
-      val runnable = Runnable { hideGuard() }
+      val runnable = Runnable {
+        // 兜底：前端迟迟不 release（异常/解码失败）也不能永久盖住界面。
+        holdingForContent = false
+        hideGuard()
+      }
       safetyHide = runnable
       ui.postDelayed(runnable, delayMs)
     }
@@ -218,8 +246,8 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     showGuard()
-    hideAfterFrames(4)
-    armSafetyHide(1200L)
+    hideAfterFrames(4)      // holdingForContent 时不会提前撤挡板
+    armSafetyHide(2500L)    // showGuard 会取消旧兜底，这里必须重新挂上
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {

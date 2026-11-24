@@ -9,6 +9,7 @@
  * 底图用 Konva.Image，涂鸦/标注/文字作为可独立操作的对象层。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Konva from "konva";
 import type { KonvaEventObject } from "konva/lib/Node";
 import { Stage, Layer, Image as KImage, Line, Rect, Ellipse, Arrow, Text, Transformer } from "react-konva";
@@ -115,17 +116,15 @@ export function ImageEditor({
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 720, height: 520 });
 
-  /** 把画布(stage)坐标换算成 .image-editor-canvas-wrap 内的定位坐标。 */
+  /** 把画布(stage)坐标换算成视口坐标，供 fixed 定位的文字浮层使用。 */
   const openTextEdit = (x: number, y: number, value = "", id?: string) => {
-    const wrap = wrapRef.current;
     const stage = stageRef.current;
-    if (wrap && stage) {
-      const w = wrap.getBoundingClientRect();
+    if (stage) {
+      // v1.3.3：浮层不再挂在 .image-editor-canvas-wrap 里。画布 720px、手机视口
+      // 只有 394px 时，wrap 的 overflow:auto 会把 absolute 浮层裁到只剩几十像素，
+      // 用户在画布靠右点一下就完全看不到输入框。改用视口坐标 + body portal。
       const s = stage.container().getBoundingClientRect();
-      setStageOffset({
-        left: s.left - w.left + wrap.scrollLeft,
-        top: s.top - w.top + wrap.scrollTop,
-      });
+      setStageOffset({ left: s.left, top: s.top });
     }
     setTextEdit({ x, y, value, id });
   };
@@ -146,7 +145,9 @@ export function ImageEditor({
     // 取消（Esc / 「取消」按钮）必须完全不改动对象，包括双击编辑已有文字。
     if (!accept) {
       setTextEdit(null);
-      setTool(toolAfterDraw(tool));
+      // v1.3.3：文字工具完成后保持原工具，方便连续标注；否则用户输完一次
+      // 再点画布会毫无反应，容易误判成「文字编辑没有输入框」。
+      setTool(tool === "text" ? "text" : toolAfterDraw(tool));
       return;
     }
     if (textEdit.id) {
@@ -176,7 +177,9 @@ export function ImageEditor({
       setSelected(new Set([obj.id]));
     }
     setTextEdit(null);
-    setTool(toolAfterDraw(tool));
+    // 与取消分支一致：文字工具完成后保持，方便连续标注，也避免用户
+    // 输完一次后再点画布毫无反应、误判成「没有输入框」。
+    setTool(tool === "text" ? "text" : toolAfterDraw(tool));
   };
 
   // 加载底图
@@ -607,53 +610,65 @@ export function ImageEditor({
             />
           </Layer>
         </Stage>
-        {textEdit && (
-          <div
-            className="image-editor-text-overlay"
-            style={{
-              left: stageOffset.left + textEdit.x,
-              top: stageOffset.top + textEdit.y,
-            }}
-          >
-            <textarea
-              ref={textInputRef}
-              className="image-editor-text-input"
-              value={textEdit.value}
-              placeholder="输入标注文字…"
-              spellCheck={false}
-              onChange={(e) =>
-                setTextEdit((prev) =>
-                  prev ? { ...prev, value: e.target.value } : prev,
-                )
-              }
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  finishTextEdit(true);
-                }
-              }}
-              onBlur={() => finishTextEdit(true)}
-            />
-            <div className="image-editor-text-actions">
-              {/* 阻止 mousedown 默认行为，避免 textarea 先 blur 触发确认 */}
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => finishTextEdit(true)}
-              >
-                确定
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => finishTextEdit(false)}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        )}
       </div>
+      {/* v1.3.3：文字输入浮层挂到 body，彻底脱离画布容器的 overflow:auto 裁剪。
+          desktop 贴近点击位置并 clamp 进视口；窄屏由 CSS 强制居中，
+          保证无论点在 720px 画布的哪个位置，输入框都完整可见。 */}
+      {textEdit
+        ? createPortal(
+            <div
+              className="image-editor-text-overlay"
+              style={{
+                left: Math.max(
+                  8,
+                  Math.min(stageOffset.left + textEdit.x, window.innerWidth - 248),
+                ),
+                top: Math.max(
+                  8,
+                  Math.min(stageOffset.top + textEdit.y, window.innerHeight - 150),
+                ),
+              }}
+            >
+              <textarea
+                ref={textInputRef}
+                className="image-editor-text-input"
+                value={textEdit.value}
+                placeholder="输入标注文字…"
+                spellCheck={false}
+                onChange={(e) =>
+                  setTextEdit((prev) =>
+                    prev ? { ...prev, value: e.target.value } : prev,
+                  )
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    finishTextEdit(true);
+                  }
+                }}
+                onBlur={() => finishTextEdit(true)}
+              />
+              <div className="image-editor-text-actions">
+                {/* 阻止 mousedown 默认行为，避免 textarea 先 blur 触发确认 */}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => finishTextEdit(true)}
+                >
+                  确定
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => finishTextEdit(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
       <div className="image-editor-hint">
         当前工具：<strong>{TOOL_LABELS[tool]}</strong>
         {textEdit
