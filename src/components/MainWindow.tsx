@@ -414,6 +414,12 @@ export function MainWindow({
   const [settingsConfig, setSettingsConfig] = useState<AppConfig | null>(initialConfig ?? null);
   const [savedDataDir, setSavedDataDir] = useState<string | null>(initialConfig?.dataDir ?? null);
   const [noteTransitionKey, setNoteTransitionKey] = useState(0);
+  /**
+   * v1.3.1：切换笔记期间盖一层不透明遮罩。Android WebView 在新内容完成首帧
+   * 绘制前会复用上一帧合成像素，带大图的笔记表现为「切过去一瞬间闪现上一篇」。
+   */
+  const [noteSwitching, setNoteSwitching] = useState(false);
+  const noteSwitchEpochRef = useRef(0);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deleteExiting, setDeleteExiting] = useState(false);
   const [pinnedTileIds, setPinnedTileIds] = useState<Set<string>>(new Set());
@@ -1537,6 +1543,10 @@ export function MainWindow({
     if (isMobile) setMobilePane("editor");
     if (id === selectedId) return;
     setDeleteConfirm(false);
+    // v1.3.1：切走旧笔记前先盖遮罩，避免 WebView 把上一篇（尤其带大图）
+    // 的合成帧在新内容首帧前露出来。撤罩由内容渲染完成回调 + 超时双保险收口。
+    const switchEpoch = ++noteSwitchEpochRef.current;
+    setNoteSwitching(true);
     // 排队保存：等待可能在途的自动保存，并把尚未落盘的修改一并存掉
     await saveCurrentNote();
 
@@ -1547,6 +1557,11 @@ export function MainWindow({
       showToast(getErrorMessage(error));
     } finally {
       setIsLoading(false);
+      // 兜底：即使 RichTextEditor 的 onContentReady 因图片解码异常未触发，
+      // 也不能让遮罩永久盖住编辑器；epoch 防止连续快速切换时旧超时提前撤掉新遮罩。
+      window.setTimeout(() => {
+        if (noteSwitchEpochRef.current === switchEpoch) setNoteSwitching(false);
+      }, 400);
     }
   };
 
@@ -3013,20 +3028,38 @@ export function MainWindow({
                           <span className="text-[9px] text-bamboo/40 font-mono ml-auto shrink-0">
                             {group.notes.length}
                           </span>
+                          {(() => {
+                            // v1.3.1：原来的「>」看起来像展开/进入下一级，实际却是筛选，
+                            // 用户反馈「意义不明」。改成漏斗图标 + 选中态高亮 + 再次点击取消。
+                            const filtering = activeCategory === group.category;
+                            const filterLabel = t("main.category.filterBy", {
+                              defaultValue: "只看这个分类",
+                            });
+                            return (
                           <button
                             type="button"
+                            data-testid={`category-filter-${group.category}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setActiveCategory(group.category);
+                              setActiveCategory((current) =>
+                                current === group.category ? "" : group.category,
+                              );
                             }}
-                            className="shrink-0 w-5 h-5 flex items-center justify-center rounded text-bamboo/50 hover:text-bamboo hover:bg-bamboo-mist/60 cursor-pointer"
-                            title={t("main.category.filterBy", { defaultValue: "只看这个分类" })}
-                            aria-label={t("main.category.filterBy", { defaultValue: "只看这个分类" })}
+                            className={`shrink-0 w-5 h-5 flex items-center justify-center rounded cursor-pointer transition-colors ${
+                              filtering
+                                ? "bg-bamboo/25 text-bamboo"
+                                : "text-bamboo/50 hover:text-bamboo hover:bg-bamboo-mist/60"
+                            }`}
+                            title={filtering ? `${filterLabel}（再次点击取消）` : filterLabel}
+                            aria-label={filtering ? `${filterLabel}（再次点击取消）` : filterLabel}
+                            aria-pressed={filtering}
                           >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M9 18l6-6-6-6" />
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M3 5h18l-7 8v6l-4 2v-8L3 5z" />
                             </svg>
                           </button>
+                            );
+                          })()}
                         </div>
 
                         <div className={`category-body ${isCollapsed ? "" : "expanded"}`}>
@@ -3155,7 +3188,8 @@ export function MainWindow({
             </div>
           )}
 
-          <div className="floral-editor-pane flex-1 flex flex-col min-w-0">
+          {/* v1.3.1：min-h-0 让 flex 子项能收缩，否则长正文会把整列撑开，overflow 不生效。 */}
+          <div className="floral-editor-pane flex-1 flex flex-col min-w-0 min-h-0">
             <div className="floral-editor-toolbar flex items-center justify-between px-4 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20">
               <div className="flex items-center gap-1">
                 <button
@@ -3573,7 +3607,17 @@ export function MainWindow({
                         />
                       </div>
 
-                      <div className="flex-1 overflow-hidden px-5 pb-4">
+                      {/* v1.3.1：外层负责遮罩与高度约束，内层负责滚动；
+                          key 随笔记变化，强制 WebView 丢弃上一篇的绘制层。 */}
+                      <div className="relative flex-1 min-h-0">
+                        <div
+                          key={selectedId ?? "empty"}
+                          className={`w-full h-full px-5 pb-4 ${
+                            isPlainNote
+                              ? "overflow-y-auto overscroll-contain"
+                              : "overflow-hidden"
+                          }`}
+                        >
                         {isPlainNote ? (
                           <RichTextEditor
                             key={selectedId ?? "empty"}
@@ -3587,6 +3631,12 @@ export function MainWindow({
                             fontSize={settingsConfig?.fontSize ?? 14}
                             disabled={!selectedId}
                             onImageClick={(src) => void handleImageClick(src)}
+                            onContentReady={() => {
+                              // 新内容已写入且图片解码完成，可以撤掉切换遮罩。
+                              if (noteSwitching) {
+                                requestAnimationFrame(() => setNoteSwitching(false));
+                              }
+                            }}
                             placeholder={t("main.editor.contentPlaceholder", {
                               defaultValue: "开始写作……",
                             })}
@@ -3616,6 +3666,14 @@ export function MainWindow({
                             disabled={!selectedId}
                           />
                         )}
+                        </div>
+                        {noteSwitching ? (
+                          <div
+                            data-testid="note-switch-mask"
+                            aria-hidden="true"
+                            className="absolute inset-0 z-30 bg-paper"
+                          />
+                        ) : null}
                       </div>
                     </div>
                   )}

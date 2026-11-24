@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useLayoutEffect, useImperativeHandle, useRef } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { toDisplayHtml, toStoredHtml } from "./html";
 import "./RichTextEditor.css";
@@ -17,6 +17,8 @@ interface RichTextEditorProps {
   fontSize?: number;
   disabled?: boolean;
   onImageClick?: (storedSrc: string) => void;
+  /** v1.3.1：正文已写入 DOM 且内联图片解码完成后触发，用于撤掉切换遮罩。 */
+  onContentReady?: () => void;
   placeholder?: string;
 }
 
@@ -30,13 +32,25 @@ interface RichTextEditorProps {
  */
 export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(
   function RichTextEditor(
-    { content, onChange, imageBaseDir, fontSize = 14, disabled, onImageClick, placeholder },
+    {
+      content,
+      onChange,
+      imageBaseDir,
+      fontSize = 14,
+      disabled,
+      onImageClick,
+      onContentReady,
+      placeholder,
+    },
     ref,
   ) {
     const divRef = useRef<HTMLDivElement>(null);
     const lastEmitted = useRef<{ stored: string; base?: string } | null>(null);
+    // 用 ref 持有回调，避免父组件每次渲染传入新函数导致下面这个 effect 反复重跑。
+    const contentReadyRef = useRef(onContentReady);
+    contentReadyRef.current = onContentReady;
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       const el = divRef.current;
       if (!el) return;
       if (
@@ -45,8 +59,34 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       ) {
         return;
       }
+      // v1.3.1：用 layout effect 保证浏览器首帧绘制前正文已经写进 DOM，
+      // 否则 Android WebView 会先合成一个空白/旧帧，表现为切换笔记时闪现上一篇。
       el.innerHTML = toDisplayHtml(content, imageBaseDir, convertFileSrc);
       lastEmitted.current = null;
+
+      const notify = () => contentReadyRef.current?.();
+      const images = Array.from(el.querySelectorAll("img"));
+      const pending = images
+        .filter((img) => !img.complete)
+        .map(
+          (img) =>
+            new Promise<void>((resolve) => {
+              img.addEventListener("load", () => resolve(), { once: true });
+              img.addEventListener("error", () => resolve(), { once: true });
+            }),
+        );
+      if (pending.length === 0) {
+        notify();
+        return;
+      }
+      // 带大图的笔记要等图片解码完再撤遮罩；父组件另有超时兜底，不会卡住 UI。
+      let cancelled = false;
+      void Promise.all(pending).then(() => {
+        if (!cancelled) notify();
+      });
+      return () => {
+        cancelled = true;
+      };
     }, [content, imageBaseDir]);
 
     const readBack = () => {
