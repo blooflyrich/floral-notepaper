@@ -15,7 +15,6 @@ import "katex/dist/katex.min.css";
 import remarkAlerts from "./remarkAlerts";
 import rehypeTaskLists from "./rehypeTaskLists";
 import { resolveMarkdownImageSrc } from "./imageSrc";
-import { waitForImageReady } from "../plainNote/imageDecodeCache";
 
 function CodeBlock({ children, language }: { children: React.ReactNode; language?: string }) {
   const { t } = useTranslation();
@@ -75,7 +74,7 @@ interface MarkdownPreviewProps {
   onContentChange?: (content: string) => void;
   /** 点击图片时回调（进入图片编辑器）。src 为正文中的原始引用。 */
   onImageClick?: (src: string, alt: string) => void;
-  /** v1.3.3：正文与内联图片真正解码完成后触发，用于撤掉切换笔记遮罩。 */
+  /** 正文（文字）完成首帧后触发，用于撤掉切换笔记遮罩。 */
   onContentReady?: () => void;
 }
 
@@ -353,24 +352,16 @@ export function MarkdownPreview({
   const readyRef = useRef(onContentReady);
   readyRef.current = onContentReady;
 
-  // v1.3.3：Markdown 笔记的图片原本是 loading="lazy"，打开笔记后才慢慢加载，
-  // 解码又可能晚于首帧 → 用户看到「图片闪一下」并明显感知到加载。
-  // 现在等所有内联图片真正解码完成（按 URL 缓存，二次打开近乎瞬时）再撤遮罩。
+  // v1.3.4：正文渲染完成（首帧）就通知撤挡板，让文字「丝滑」立刻可见。
+  // v1.3.3 在这里等全部大图 decode 完成，整屏挡板停留几百毫秒，用户反馈
+  // 「打开笔记明显感知加载」「切过去 0.几秒才显示」。图片改由 <img> 自己
+  // 在骨架占位里淡入，不再让整屏为一张图陪等。
   useLayoutEffect(() => {
     if (!readyRef.current) return;
-    const root = rootRef.current;
-    if (!root) return;
     let cancelled = false;
-    const settle = async () => {
-      // 通知前重新查当前 DOM：延迟预览 / React 重渲染可能换掉 img 元素，
-      // 必须等真正要绘制的那批图片 load + decode 完成，不能只等旧的引用。
-      const imgs = Array.from(root.querySelectorAll("img"));
-      await Promise.all(imgs.map((img) => waitForImageReady(img)));
-      if (cancelled) return;
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    requestAnimationFrame(() => {
       if (!cancelled) readyRef.current?.();
-    };
-    void settle();
+    });
     return () => {
       cancelled = true;
     };
@@ -394,6 +385,12 @@ export function MarkdownPreview({
       ),
       img: ({ src, alt, node: _node, ...props }) => {
         const resolvedSrc = resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc);
+        // v1.3.4：图片不再「突然冒出来」。先显示纸色骨架占位，位图就绪后
+        // 120ms 淡入；命中 Blink 解码缓存时 ref 回调里同步置为不透明，
+        // 避免 onLoad 早于 React 挂载导致永远透明。
+        const reveal = (el: HTMLImageElement | null) => {
+          if (el) el.style.opacity = "1";
+        };
         return (
           <img
             src={resolvedSrc}
@@ -404,9 +401,15 @@ export function MarkdownPreview({
             title={onImageClick ? t("imageEditor.clickToEdit", { defaultValue: "点击编辑图片" }) : undefined}
             onClick={onImageClick ? () => onImageClick(src ?? "", alt ?? "") : undefined}
             {...props}
-            // v1.3.3：放在 {...props} 之后，确保不被 Markdown 原始属性覆盖。
+            // 放在 {...props} 之后，确保不被 Markdown 原始属性覆盖。
             loading="eager"
             decoding="sync"
+            style={{ opacity: 0, minHeight: "96px", background: "rgba(90,125,90,0.06)", transition: "opacity 120ms ease-out" }}
+            ref={(el) => {
+              if (el && el.complete && el.naturalWidth > 0) reveal(el);
+            }}
+            onLoad={(e) => reveal(e.currentTarget)}
+            onError={(e) => reveal(e.currentTarget)}
           />
         );
       },

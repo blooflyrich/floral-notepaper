@@ -8,6 +8,8 @@ class FakeImage {
   loading = "";
   src = "";
   complete = false;
+  naturalWidth = 120;
+  addEventListener() {}
   decode: () => Promise<void>;
 
   constructor() {
@@ -52,6 +54,17 @@ describe("imageDecodeCache", () => {
     ]);
     expect(FakeImage.instances).toHaveLength(2);
     expect(decodedCacheSize()).toBe(2);
+  });
+
+  it("waitForImageReady 不再额外 new Image()（大图只解码一次）", async () => {
+    const { waitForImageReady, decodedCacheSize } = await import("./imageDecodeCache");
+    const img = new FakeImage();
+    img.complete = true;
+    await waitForImageReady(img as unknown as HTMLImageElement);
+    // 只有手工创建的那个 DOM 替身；等待过程不得再创建独立 Image、也不写解码缓存。
+    expect(FakeImage.instances).toHaveLength(1);
+    expect(img.decode).toHaveBeenCalledTimes(1);
+    expect(decodedCacheSize()).toBe(0);
   });
 
   it("decode 抛错也必须 resolve，不能把切换遮罩卡住", async () => {

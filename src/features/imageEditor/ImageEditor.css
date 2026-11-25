@@ -134,11 +134,14 @@
 }
 
 /* 文字工具：点击画布后弹出的真实输入框（此前是写死一个「标注」文本）。
-   v1.3.3：改挂 body + fixed，避免被 .image-editor-canvas-wrap 的
-   overflow:auto 裁掉（手机视口 394px、画布 720px 时靠右点击只能看到 40px）。 */
+   v1.3.4：portal 到 body + fixed + 视口居中，桌面端与移动端统一，
+   不再受画布坐标系、overflow:auto 裁剪或窗口尺寸影响。 */
 .image-editor-text-overlay {
   position: fixed;
-  z-index: 2000;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3000;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -189,15 +192,8 @@
   color: #fff;
 }
 
-/* 窄屏（手机 App）：画布远宽于视口，输入框不再按点击位置摆放，
-   固定在视口偏上居中，软键盘弹出时也不会被推到屏幕外。 */
+/* 窄屏（手机 App）：只收窄输入框宽度，位置仍由上面的居中规则统一决定。 */
 @media (max-width: 768px) {
-  .image-editor-text-overlay {
-    left: 50% !important;
-    top: 38% !important;
-    transform: translate(-50%, -50%);
-  }
-
   .image-editor-text-input {
     width: min(78vw, 260px);
   }

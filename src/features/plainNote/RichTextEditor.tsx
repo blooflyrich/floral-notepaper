@@ -18,7 +18,7 @@ interface RichTextEditorProps {
   fontSize?: number;
   disabled?: boolean;
   onImageClick?: (storedSrc: string) => void;
-  /** v1.3.1：正文已写入 DOM 且内联图片解码完成后触发，用于撤掉切换遮罩。 */
+  /** 正文写入 DOM 完成首帧后触发，用于撤掉切换遮罩（不再等大图解码）。 */
   onContentReady?: () => void;
   placeholder?: string;
 }
@@ -65,23 +65,25 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       el.innerHTML = toDisplayHtml(content, imageBaseDir, convertFileSrc);
       lastEmitted.current = null;
 
-      // v1.3.3：`load` 事件只代表数据到达，不代表位图已解码/可绘制。大图在
-      // load 之后还要几十到几百毫秒才画得出来，过早撤遮罩就会「闪一下」。
-      // 改为等 Image.decode() 真正完成（按 src 缓存，二次打开近乎瞬时），
-      // 再让合成器提交一帧后通知父组件撤遮罩。
+      // v1.3.4：正文（文字）写入后首帧就通知撤挡板，不再让整屏为一张大图陪等。
+      // 图片改为「骨架占位 → 位图就绪淡入」的独立异步任务，不阻塞 onContentReady。
+      // style 属性在 html.ts 白名单外，toStoredHtml() 会剥掉，绝不污染同步正文。
       const images = Array.from(el.querySelectorAll("img"));
+      let cancelled = false;
       for (const img of images) {
-        // DOM property，不写进 innerHTML，因此不会污染存储态/同步正文。
         img.decoding = "sync";
         img.loading = "eager";
-      }
-      const pending = images.map((img) => waitForImageReady(img));
-      let cancelled = false;
-      void Promise.all(pending).then(() => {
-        if (cancelled) return;
-        requestAnimationFrame(() => {
-          if (!cancelled) contentReadyRef.current?.();
+        if (img.complete && img.naturalWidth > 0) continue; // 已缓存，直接可见
+        img.style.opacity = "0";
+        img.style.minHeight = "96px";
+        img.style.background = "rgba(90,125,90,0.06)";
+        img.style.transition = "opacity 120ms ease-out";
+        void waitForImageReady(img).then(() => {
+          if (!cancelled && img.isConnected) img.style.opacity = "1";
         });
+      }
+      requestAnimationFrame(() => {
+        if (!cancelled) contentReadyRef.current?.();
       });
       return () => {
         cancelled = true;

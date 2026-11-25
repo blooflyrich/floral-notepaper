@@ -105,7 +105,6 @@ export function ImageEditor({
   const [textEdit, setTextEdit] = useState<
     { x: number; y: number; value: string; id?: string } | null
   >(null);
-  const [stageOffset, setStageOffset] = useState({ left: 0, top: 0 });
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -116,16 +115,11 @@ export function ImageEditor({
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 720, height: 520 });
 
-  /** 把画布(stage)坐标换算成视口坐标，供 fixed 定位的文字浮层使用。 */
+  /** 弹出文字输入框；x/y 只用于新建对象，浮层本身固定在视口居中。 */
   const openTextEdit = (x: number, y: number, value = "", id?: string) => {
-    const stage = stageRef.current;
-    if (stage) {
-      // v1.3.3：浮层不再挂在 .image-editor-canvas-wrap 里。画布 720px、手机视口
-      // 只有 394px 时，wrap 的 overflow:auto 会把 absolute 浮层裁到只剩几十像素，
-      // 用户在画布靠右点一下就完全看不到输入框。改用视口坐标 + body portal。
-      const s = stage.container().getBoundingClientRect();
-      setStageOffset({ left: s.left, top: s.top });
-    }
+    // v1.3.4：v1.3.3 按 stage 坐标把浮层贴在点击处，桌面端窗口尺寸 / 滚动
+    // 容器变化时仍可能落进被裁剪的位置（用户反馈「没有弹出文字输入框」）。
+    // 统一 portal 到 body 并居中，彻底摆脱坐标系与容器裁剪。
     setTextEdit({ x, y, value, id });
   };
 
@@ -240,13 +234,16 @@ export function ImageEditor({
     const shift = e.evt.shiftKey;
 
     if (tool === "select") {
-      if (targetIsStage) {
-        // 拖动空白处 → 开始框选（绝不落笔）
+      const id = e.target.id();
+      const cls = e.target.getClassName();
+      const parentCls = e.target.getParent()?.getClassName?.() ?? "";
+      // v1.3.4：Transformer 的边框 / 锚点没有业务 id，点它们也要当「点空白」，
+      // 否则空 id 或旧选中集合会被保留，蓝色选框永远消不掉。
+      if (targetIsStage || !id || cls === "Transformer" || parentCls === "Transformer") {
         setSelected(new Set());
         setMarquee({ start: pos, current: pos });
       } else {
-        const id = e.target.id();
-        if (id) setSelected(applyObjectSelection(selected, id, shift));
+        setSelected(applyObjectSelection(selected, id, shift));
       }
       return;
     }
@@ -261,6 +258,10 @@ export function ImageEditor({
         strokeWidth,
       });
     } else if (tool === "text") {
+      // v1.3.5：真实鼠标按下会把焦点从即将聚焦的 textarea 抢到画布 / body，
+      // 触发 onBlur 立刻把浮层关掉（实测浮层只存活 1ms，用户看到「没弹出
+      // 输入框」）。阻止 mousedown 默认行为，让浮层的 focus() 能真正生效。
+      e.evt?.preventDefault?.();
       // 不再直接写死一个「标注」：先弹出文本框，用户输入后才创建对象。
       // 输入完成（或取消）时统一切回选择工具。
       openTextEdit(pos.x, pos.y);
@@ -318,7 +319,9 @@ export function ImageEditor({
         (drawing.kind === "ellipse" && Math.abs(drawing.width ?? 0) > 3 && Math.abs(drawing.height ?? 0) > 3);
       if (valid) {
         commitObjects([...objects, drawing]);
-        setSelected(new Set([drawing.id]));
+        // v1.3.4：画完不再自动套蓝色 Transformer 框（用户反馈「框无法消失」）。
+        // 对象在 select 工具下仍可直接拖动，需要缩放/旋转时左键点它即可。
+        setSelected(new Set());
       }
       setDrawing(null);
       // 关键：绘制完成后自动切回选择工具，画出的对象立即可拖动。
@@ -529,6 +532,11 @@ export function ImageEditor({
             {objects.map((o) => {
               const common = {
                 id: o.id,
+                // v1.3.4：Line/Arrow 用绝对 points，拖动后 commitTransform 写回的
+                // x/y 必须真正传给节点，否则 React 重渲染会把笔迹拉回原位，
+                // 表现为「画出来的笔迹只能移动一次」。
+                x: o.x ?? 0,
+                y: o.y ?? 0,
                 stroke: o.stroke,
                 strokeWidth: o.strokeWidth,
                 rotation: o.rotation ?? 0,
@@ -611,24 +619,14 @@ export function ImageEditor({
           </Layer>
         </Stage>
       </div>
-      {/* v1.3.3：文字输入浮层挂到 body，彻底脱离画布容器的 overflow:auto 裁剪。
-          desktop 贴近点击位置并 clamp 进视口；窄屏由 CSS 强制居中，
-          保证无论点在 720px 画布的哪个位置，输入框都完整可见。 */}
+      {/* v1.3.4：文字输入浮层挂到 body 并在视口居中，彻底脱离画布坐标系、
+          overflow:auto 裁剪与桌面/移动端窗口差异，任何位置点击都完整可见。 */}
       {textEdit
         ? createPortal(
-            <div
-              className="image-editor-text-overlay"
-              style={{
-                left: Math.max(
-                  8,
-                  Math.min(stageOffset.left + textEdit.x, window.innerWidth - 248),
-                ),
-                top: Math.max(
-                  8,
-                  Math.min(stageOffset.top + textEdit.y, window.innerHeight - 150),
-                ),
-              }}
-            >
+            <div className="image-editor-text-overlay">
+              {/* v1.3.5：去掉 onBlur 自动确认。真实点击画布打开浮层时，
+                  浏览器会把焦点移走并立刻 blur，输入框一闪就没；
+                  统一由「确定 / 取消 / Enter / Esc」收口。 */}
               <textarea
                 ref={textInputRef}
                 className="image-editor-text-input"
@@ -646,7 +644,6 @@ export function ImageEditor({
                     finishTextEdit(true);
                   }
                 }}
-                onBlur={() => finishTextEdit(true)}
               />
               <div className="image-editor-text-actions">
                 {/* 阻止 mousedown 默认行为，避免 textarea 先 blur 触发确认 */}

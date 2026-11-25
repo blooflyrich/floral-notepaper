@@ -77,7 +77,7 @@ class FrameGuardBridge(
     onCover(paperHex)
   }
 
-  /** v1.3.3：前端确认正文与图片都已解码可绘制后，主动撤掉挡板。 */
+  /** v1.3.4：前端确认正文完成首帧后主动撤掉挡板（不再等大图解码）。 */
   @JavascriptInterface
   fun release() {
     Log.i(MainActivity.TAG, "release from js")
@@ -111,7 +111,7 @@ class MainActivity : TauriActivity() {
 
   @Volatile
   private var guardColorHex = "#f6f3ec"
-  /** 切笔记期间挡板由前端 release() 收口，VSYNC 回调与 onResume 不得提前撤。 */
+  /** 切笔记期间挡板由前端 release() 收口；兜底时长已缩短，不会长时间盖屏。 */
   @Volatile
   private var holdingForContent = false
 
@@ -166,12 +166,12 @@ class MainActivity : TauriActivity() {
         // 非法色值沿用上一次的纸色
       }
     }
-    // v1.3.3：以前只盖 4 帧就撤，但 2495px 大图的解码往往晚于首帧，
-    // 挡板撤掉后图片才冒出来 → 用户看到「图片闪一下 / 明显感知加载」。
-    // 现在保持挡板，直到前端 onContentReady 确认图片 decode 完成后 release()。
+    // v1.3.4：只盖到正文文字完成首帧（前端 onContentReady 随即 release）。
+    // v1.3.3 曾等所有大图 decode 完成，整屏挡板停留几百毫秒 ~ 2.5 秒，被
+    // 用户感知为「打开笔记明显在加载」「切换后 0.几秒才显示新笔记」。
     holdingForContent = true
     showGuard()
-    armSafetyHide(2500L)
+    armSafetyHide(900L)
   }
 
   private fun onFrameGuardRelease() {
@@ -247,7 +247,7 @@ class MainActivity : TauriActivity() {
     super.onResume()
     showGuard()
     hideAfterFrames(4)      // holdingForContent 时不会提前撤挡板
-    armSafetyHide(2500L)    // showGuard 会取消旧兜底，这里必须重新挂上
+    armSafetyHide(900L)     // showGuard 会取消旧兜底，这里必须重新挂上
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {

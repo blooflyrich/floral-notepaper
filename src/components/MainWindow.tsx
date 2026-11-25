@@ -9,6 +9,7 @@ import {
   lazy,
 } from "react";
 import type { MouseEvent, ChangeEvent } from "react";
+import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -363,8 +364,8 @@ function showFrameGuard(): void {
 }
 
 /**
- * v1.3.3：切笔记时原生挡板要一直盖到正文图片解码完成，否则大图会在挡板
- * 撤掉后才冒出来，表现为「图片闪一下 / 明显感知加载」。桌面端无桥则空操作。
+ * v1.3.4：原生挡板只盖到正文首帧（内容就绪即 release），不再为大图解码
+ * 陪等；图片由 <img> 骨架淡入。桌面端无桥则空操作。
  */
 function releaseFrameGuard(): void {
   const bridge = (
@@ -425,11 +426,14 @@ export function MainWindow({
   const [mobilePane, setMobilePane] = useState<"list" | "editor">("list");
   const isMobile = capabilities.mobile;
   const [content, setContent] = useState("");
-  /** 图片编辑会话：src 为正文中的原始引用，dataUrl 为加载后的底图。 */
+  /** 图片编辑会话：src 为正文中的原始引用，dataUrl 为加载后的底图。
+   * v1.3.4：originalBytes 是打开时真正读到的原图备份，避免「恢复原图」按
+   * 当前（可能已被替换过的）附件名去 originals/ 找文件而报 os error 2。 */
   const [imageEditSession, setImageEditSession] = useState<{
     src: string;
     dataUrl: string;
     hasOriginal: boolean;
+    originalBytes?: number[];
   } | null>(null);
   const [title, setTitle] = useState("");
   /** v1.2.8：当前笔记类型。plain 走富文本编辑器，图片内联显示。 */
@@ -461,8 +465,8 @@ export function MainWindow({
    */
   const [noteSwitching, setNoteSwitching] = useState(false);
   const noteSwitchEpochRef = useRef(0);
-  /** v1.3.3：富文本与 Markdown 预览共用同一个撤罩回调，等正文图片真正
-   *  解码完成、合成器提交新帧后再撤；epoch 防止快速连切时旧回调误撤。 */
+  /** 正文首帧就绪后撤罩；epoch 防止快速连切时旧回调误撤。
+   *  v1.3.4：不再等大图解码，文字立即显示、图片自己在骨架里淡入。 */
   const handleContentReady = useCallback(() => {
     const epoch = noteSwitchEpochRef.current;
     requestAnimationFrame(() => {
@@ -1621,11 +1625,11 @@ export function MainWindow({
       setIsLoading(false);
       // 兜底：即使 RichTextEditor 的 onContentReady 因图片解码异常未触发，
       // 也不能让遮罩永久盖住编辑器；epoch 防止连续快速切换时旧超时提前撤掉新遮罩。
-      // v1.3.3：400ms 曾在大图解码完成前就把遮罩撤掉，导致「图片闪一下」。
-      // 正常路径由 decode() 完成后立即撤罩，这里只兜异常，放宽到 2000ms。
+      // v1.3.4：正文首帧由 onContentReady 立即撤罩（不再等大图解码），
+      // 这里只兜住异常路径，600ms 足够，避免整屏纸色停留被感知成卡顿。
       window.setTimeout(() => {
         if (noteSwitchEpochRef.current === switchEpoch) setNoteSwitching(false);
-      }, 2000);
+      }, 600);
     }
   };
 
@@ -1835,20 +1839,37 @@ export function MainWindow({
     async (src: string) => {
       try {
         let dataUrl: string;
-        let hasOriginal = false;
+        let currentBytes: number[] | undefined;
+        const name = (src.split("/").pop() || `image-${Date.now()}`).replace(/[^\w.-]/g, "_");
         if (/^data:image\//i.test(src)) {
           // 旧 base64 图片：直接作为底图；保存时会自动另存为独立附件（迁移）。
           dataUrl = src;
         } else {
           // 后端 attachments_get 已兼容旧版 `images/_shared/...` 布局，
           // 因此旧笔记里的图片也能点开编辑，不再报「找不到文件」。
-          const bytes = await getAttachment(src);
+          currentBytes = await getAttachment(src);
           const ext = extensionFromSource(src);
-          dataUrl = bytesToDataUrl(new Uint8Array(bytes), `image/${ext === "jpg" ? "jpeg" : ext}`);
-          // 只有新附件布局才有 originals/ 备份；旧布局/内联 base64 不显示「恢复原图」。
-          hasOriginal = /(^|\/)attachments\//.test(src);
+          dataUrl = bytesToDataUrl(new Uint8Array(currentBytes), `image/${ext === "jpg" ? "jpeg" : ext}`);
         }
-        setImageEditSession({ src, dataUrl, hasOriginal });
+        // v1.3.5：恢复原图按钮始终可用。原图字节优先取 historical 备份，
+        // 取不到就用「打开编辑器这一刻的图片字节」兜底——既不隐藏功能，
+        // 也不会因为 originals/ 缺文件而抛「系统找不到指定的文件 (os error 2)」。
+        let originalBytes: number[] = [];
+        try {
+          const fromDisk = await restoreOriginal(name);
+          if (fromDisk.length > 0) originalBytes = fromDisk;
+        } catch {
+          // 没有历史备份：走内存兜底。
+        }
+        if (originalBytes.length === 0) {
+          if (currentBytes) {
+            originalBytes = currentBytes;
+          } else {
+            const binary = atob(dataUrl.split(",")[1] ?? "");
+            originalBytes = Array.from(binary, (ch) => ch.charCodeAt(0));
+          }
+        }
+        setImageEditSession({ src, dataUrl, hasOriginal: true, originalBytes });
       } catch (err) {
         showToast(
           `${t("imageEditor.loadFailed", { defaultValue: "加载图片失败" })}：${getErrorMessage(err)}`,
@@ -1869,23 +1890,27 @@ export function MainWindow({
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
 
-        // 编辑前把原图存入 originals/（旧 base64 也先落盘为原图）
-        const name = imageEditSession.src.split("/").pop() || `image-${Date.now()}`;
+        // v1.3.4：原图字节必须同时按「编辑后的新附件名」落一份。保存后正文
+        // 引用会变成新的 hash 文件名，旧逻辑只按编辑前的文件名存原图，导致
+        // 再次点开这张已编辑的图时按新名找不到备份 → 恢复原图报 os error 2。
+        const originalBytes =
+          imageEditSession.originalBytes ??
+          (await (async () => {
+            if (imageEditSession.src.startsWith("data:")) {
+              const srcBinary = atob(imageEditSession.src.split(",")[1] ?? "");
+              const out = new Uint8Array(srcBinary.length);
+              for (let i = 0; i < srcBinary.length; i += 1) out[i] = srcBinary.charCodeAt(i);
+              return Array.from(out);
+            }
+            return getAttachment(imageEditSession.src);
+          })());
+        const ref = await saveAttachment(bytes, "png");
+        const newName = (ref.split("/").pop() || `image-${Date.now()}`).replace(/[^\w.-]/g, "_");
         try {
-          if (imageEditSession.src.startsWith("data:")) {
-            const srcBinary = atob(imageEditSession.src.split(",")[1] ?? "");
-            const srcBytes = new Uint8Array(srcBinary.length);
-            for (let i = 0; i < srcBinary.length; i += 1) srcBytes[i] = srcBinary.charCodeAt(i);
-            await saveOriginal(name.replace(/[^\w.-]/g, "_"), srcBytes);
-          } else {
-            const orig = await getAttachment(imageEditSession.src);
-            await saveOriginal(name.replace(/[^\w.-]/g, "_"), new Uint8Array(orig));
-          }
+          await saveOriginal(newName, new Uint8Array(originalBytes));
         } catch {
           // 原图保存失败不阻断编辑结果保存
         }
-
-        const ref = await saveAttachment(bytes, "png");
         // 替换正文中该图片的引用（第一个匹配）
         setContent((prev) => prev.replace(imageEditSession.src, ref));
         markDirty();
@@ -1903,7 +1928,7 @@ export function MainWindow({
     if (!imageEditSession) return;
     try {
       const name = (imageEditSession.src.split("/").pop() || `image-${Date.now()}`).replace(/[^\w.-]/g, "_");
-      const bytes = await restoreOriginal(name);
+      const bytes = imageEditSession.originalBytes ?? (await restoreOriginal(name));
       const ext = extensionFromSource(imageEditSession.src);
       const ref = await saveAttachment(new Uint8Array(bytes), ext);
       setContent((prev) => prev.replace(imageEditSession.src, ref));
@@ -1911,7 +1936,10 @@ export function MainWindow({
       setImageEditSession(null);
       showToast(t("imageEditor.restored", { defaultValue: "已恢复原图" }), "info");
     } catch (err) {
-      showToast(getErrorMessage(err), "error");
+      showToast(
+        `${t("imageEditor.restoreFailed", { defaultValue: "恢复原图失败" })}：${getErrorMessage(err)}`,
+        "error",
+      );
     }
   }, [imageEditSession, t]);
 
@@ -3749,15 +3777,19 @@ export function MainWindow({
                           />
                         )}
                         </div>
-                        {/* v1.3.2：在列表页时也让遮罩常驻 DOM，编辑区一旦重新显示，
-                            首帧就带遮罩，不留「上一个 React commit 之前的空窗」。 */}
-                        {noteSwitching || (isMobile && mobilePane === "list") ? (
-                          <div
-                            data-testid="note-switch-mask"
-                            aria-hidden="true"
-                            className="absolute inset-0 z-30 bg-paper"
-                          />
-                        ) : null}
+                        {/* v1.3.4：遮罩 portal 到 body 才能覆盖「列表页 → 编辑器」
+                            的整个视口。v1.3.2/1.3.3 挂在编辑器 pane 内，列表页时
+                            根本不在渲染树，切换瞬间会露出上一篇笔记的内容 0.几秒。 */}
+                        {noteSwitching
+                          ? createPortal(
+                              <div
+                                data-testid="note-switch-mask"
+                                aria-hidden="true"
+                                className="fixed inset-0 z-[999] bg-paper"
+                              />,
+                              document.body,
+                            )
+                          : null}
                       </div>
                     </div>
                   )}
@@ -3823,7 +3855,7 @@ export function MainWindow({
                           onImageClick={(src) => void handleImageClick(src)}
                           onContentReady={() => {
                             // 延迟预览追上正文之前不要撤罩，避免露出上一篇的预览帧；
-                            // 追上后由共用回调等图片解码完成 + 两个 VSYNC 再撤。
+                            // 追上后由共用回调等两个 VSYNC（新帧提交）再撤，不再等大图。
                             if (contentValueRef.current === deferredContent) {
                               handleContentReady();
                             }
