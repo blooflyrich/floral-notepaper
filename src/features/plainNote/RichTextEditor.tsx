@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { toDisplayHtml, toStoredHtml } from "./html";
 import { waitForImageReady } from "./imageDecodeCache";
+import { attachAudioDurationFix } from "../media/audioDurationFix";
 import "./RichTextEditor.css";
 
 export interface RichTextEditorHandle {
@@ -43,12 +44,20 @@ function extractImageFiles(dataTransfer: DataTransfer | null): File[] {
   return files;
 }
 
+type RichMediaElement = HTMLImageElement | HTMLAudioElement;
+
+function isMediaElement(node: Node | null | undefined): node is RichMediaElement {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const tag = (node as Element).tagName;
+  return tag === "IMG" || tag === "AUDIO";
+}
+
 function isEmptyTextNode(node: Node): boolean {
   return node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").replace(/\u200B/g, "") === "";
 }
 
 function lastMeaningfulDescendant(node: Node): Node | null {
-  if (node.nodeType === Node.ELEMENT_NODE && (node as Element).tagName === "IMG") {
+  if (isMediaElement(node)) {
     return node;
   }
   let cur = node.lastChild;
@@ -69,7 +78,7 @@ function lastMeaningfulDescendant(node: Node): Node | null {
 }
 
 function firstMeaningfulDescendant(node: Node): Node | null {
-  if (node.nodeType === Node.ELEMENT_NODE && (node as Element).tagName === "IMG") {
+  if (isMediaElement(node)) {
     return node;
   }
   let cur = node.firstChild;
@@ -90,14 +99,14 @@ function firstMeaningfulDescendant(node: Node): Node | null {
 }
 
 /**
- * 解决 contentEditable 在「图片下方还有文字」时，光标停在文字行首按 Backspace
- * 或图片前按 Delete 无法删除相邻 `<img>` 的浏览器原生缺陷。
+ * 解决 contentEditable 在「图片或录音下方还有文字」时，光标停在文字行首按 Backspace
+ * 或媒体元素前按 Delete 无法删除相邻 `<img>` / `<audio>` 的浏览器原生缺陷。
  */
-function findAdjacentImageForDeletion(
+function findAdjacentMediaForDeletion(
   root: HTMLElement,
   range: Range,
   direction: "backward" | "forward",
-): HTMLImageElement | null {
+): RichMediaElement | null {
   if (!range.collapsed) return null;
   let container: Node = range.startContainer;
   let offset = range.startOffset;
@@ -130,8 +139,8 @@ function findAdjacentImageForDeletion(
           continue;
         }
         const leaf = lastMeaningfulDescendant(prev);
-        if (leaf && leaf.nodeType === Node.ELEMENT_NODE && (leaf as Element).tagName === "IMG") {
-          return leaf as HTMLImageElement;
+        if (isMediaElement(leaf)) {
+          return leaf;
         }
         return null;
       }
@@ -171,8 +180,8 @@ function findAdjacentImageForDeletion(
         continue;
       }
       const leaf = firstMeaningfulDescendant(next);
-      if (leaf && leaf.nodeType === Node.ELEMENT_NODE && (leaf as Element).tagName === "IMG") {
-        return leaf as HTMLImageElement;
+      if (isMediaElement(leaf)) {
+        return leaf;
       }
       return null;
     }
@@ -231,49 +240,54 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     const contentReadyRef = useRef(onContentReady);
     contentReadyRef.current = onContentReady;
 
-    const selectedImgRef = useRef<HTMLImageElement | null>(null);
-    const [selectedImgOverlay, setSelectedImgOverlay] = useState<{
+    const selectedMediaRef = useRef<RichMediaElement | null>(null);
+    const [selectedMediaOverlay, setSelectedMediaOverlay] = useState<{
+      kind: "image" | "audio";
       src: string;
       top: number;
       left: number;
     } | null>(null);
 
-    const clearSelectedImage = useCallback(() => {
-      if (selectedImgRef.current) {
-        selectedImgRef.current.classList.remove("floral-rich-img-selected");
-        selectedImgRef.current = null;
+    const clearSelectedMedia = useCallback(() => {
+      if (selectedMediaRef.current) {
+        selectedMediaRef.current.classList.remove("floral-rich-img-selected");
+        selectedMediaRef.current = null;
       }
-      setSelectedImgOverlay(null);
+      setSelectedMediaOverlay(null);
     }, []);
 
-    const positionToolbarForImg = useCallback((img: HTMLImageElement) => {
-      if (!img.isConnected) {
-        clearSelectedImage();
+    const positionToolbarForMedia = useCallback((el: RichMediaElement) => {
+      if (!el.isConnected) {
+        clearSelectedMedia();
         return;
       }
-      const rect = img.getBoundingClientRect();
-      // 若图片已滚出视口，收起悬浮条避免浮在无关区域
+      const rect = el.getBoundingClientRect();
+      // 若媒体元素已滚出视口，收起悬浮条避免浮在无关区域
       if (rect.bottom < 0 || rect.top > window.innerHeight) {
-        setSelectedImgOverlay(null);
+        setSelectedMediaOverlay(null);
         return;
       }
-      const stored = img.getAttribute("data-floral-src") ?? img.getAttribute("src") ?? "";
-      const barWidth = 156;
-      const top = Math.max(12, Math.min(window.innerHeight - 48, rect.top + 8));
-      const left = Math.max(12, Math.min(window.innerWidth - barWidth - 12, rect.right - barWidth - 8));
-      setSelectedImgOverlay({ src: stored, top, left });
-    }, [clearSelectedImage]);
+      const kind: "image" | "audio" = el.tagName === "AUDIO" ? "audio" : "image";
+      const stored = el.getAttribute("data-floral-src") ?? el.getAttribute("src") ?? "";
+      const barWidth = kind === "audio" ? 96 : 156;
+      const top =
+        kind === "audio"
+          ? Math.max(12, Math.min(window.innerHeight - 44, rect.top - 36))
+          : Math.max(12, Math.min(window.innerHeight - 48, rect.top + 8));
+      const left = Math.max(12, Math.min(window.innerWidth - barWidth - 12, rect.right - barWidth - 4));
+      setSelectedMediaOverlay({ kind, src: stored, top, left });
+    }, [clearSelectedMedia]);
 
-    const selectImageElement = useCallback(
-      (img: HTMLImageElement) => {
-        if (selectedImgRef.current && selectedImgRef.current !== img) {
-          selectedImgRef.current.classList.remove("floral-rich-img-selected");
+    const selectMediaElement = useCallback(
+      (el: RichMediaElement) => {
+        if (selectedMediaRef.current && selectedMediaRef.current !== el) {
+          selectedMediaRef.current.classList.remove("floral-rich-img-selected");
         }
-        selectedImgRef.current = img;
-        img.classList.add("floral-rich-img-selected");
-        positionToolbarForImg(img);
+        selectedMediaRef.current = el;
+        el.classList.add("floral-rich-img-selected");
+        positionToolbarForMedia(el);
       },
-      [positionToolbarForImg],
+      [positionToolbarForMedia],
     );
 
     const readBack = useCallback(() => {
@@ -287,12 +301,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       onChange(stored);
     }, [imageBaseDir, onChange]);
 
-    const removeImageElement = useCallback(
-      (img: HTMLImageElement) => {
-        if (!img.isConnected) return;
-        const parent = img.parentElement;
-        img.remove();
-        // 若删完图片后父级块元素完全为空且不是根容器，移除空残留防止多余空行卡光标
+    const removeMediaElement = useCallback(
+      (media: RichMediaElement) => {
+        if (!media.isConnected) return;
+        if (media.tagName === "AUDIO") {
+          try {
+            (media as HTMLAudioElement).pause();
+          } catch {
+            // 忽略暂停异常
+          }
+        }
+        const parent = media.parentElement;
+        media.remove();
+        // 若删完媒体后父级块元素完全为空且不是根容器，移除空残留防止多余空行卡光标
         if (
           parent &&
           parent !== divRef.current &&
@@ -301,25 +322,33 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         ) {
           parent.remove();
         }
-        clearSelectedImage();
+        clearSelectedMedia();
         readBack();
       },
-      [clearSelectedImage, readBack],
+      [clearSelectedMedia, readBack],
     );
 
+    const hydrateAudios = useCallback((root: HTMLElement) => {
+      const audios = Array.from(root.querySelectorAll("audio"));
+      for (const audio of audios) {
+        audio.preload = "metadata";
+        attachAudioDurationFix(audio);
+      }
+    }, []);
+
     useEffect(() => {
-      if (!selectedImgOverlay) return;
+      if (!selectedMediaOverlay) return;
       const syncPosition = () => {
-        if (selectedImgRef.current) {
-          positionToolbarForImg(selectedImgRef.current);
+        if (selectedMediaRef.current) {
+          positionToolbarForMedia(selectedMediaRef.current);
         }
       };
       const handleGlobalPointerDown = (event: globalThis.MouseEvent) => {
         const target = event.target as HTMLElement | null;
         if (!target) return;
-        if (target === selectedImgRef.current) return;
+        if (target === selectedMediaRef.current) return;
         if (target.closest(".floral-rich-img-toolbar")) return;
-        clearSelectedImage();
+        clearSelectedMedia();
       };
       window.addEventListener("scroll", syncPosition, true);
       window.addEventListener("resize", syncPosition);
@@ -329,7 +358,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         window.removeEventListener("resize", syncPosition);
         document.removeEventListener("mousedown", handleGlobalPointerDown);
       };
-    }, [selectedImgOverlay, positionToolbarForImg, clearSelectedImage]);
+    }, [selectedMediaOverlay, positionToolbarForMedia, clearSelectedMedia]);
 
     useLayoutEffect(() => {
       const el = divRef.current;
@@ -340,11 +369,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       ) {
         return;
       }
-      clearSelectedImage();
+      clearSelectedMedia();
       // v1.3.1：用 layout effect 保证浏览器首帧绘制前正文已经写进 DOM，
       // 否则 Android WebView 会先合成一个空白/旧帧，表现为切换笔记时闪现上一篇。
       el.innerHTML = toDisplayHtml(content, imageBaseDir, convertFileSrc);
       lastEmitted.current = null;
+      hydrateAudios(el);
 
       // v1.3.4：正文（文字）写入后首帧就通知撤挡板，不再让整屏为一张大图陪等。
       // 图片改为「骨架占位 → 位图就绪淡入」的独立异步任务，不阻塞 onContentReady。
@@ -369,7 +399,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       return () => {
         cancelled = true;
       };
-    }, [content, imageBaseDir, clearSelectedImage]);
+    }, [content, imageBaseDir, clearSelectedMedia, hydrateAudios]);
 
     useImperativeHandle(
       ref,
@@ -377,7 +407,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         insertHtml(fragment: string) {
           const el = divRef.current;
           if (!el || disabled) return;
-          clearSelectedImage();
+          clearSelectedMedia();
           el.focus();
           const display = toDisplayHtml(fragment, imageBaseDir, convertFileSrc);
           let inserted = false;
@@ -390,6 +420,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             // Android WebView 的 execCommand 可能不可用，回退到末尾追加。
             el.innerHTML = (el.innerHTML || "") + display;
           }
+          hydrateAudios(el);
           readBack();
         },
         focus() {
@@ -398,7 +429,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         undo() {
           const el = divRef.current;
           if (!el || disabled) return false;
-          clearSelectedImage();
+          clearSelectedMedia();
           el.focus();
           let ok = false;
           try {
@@ -406,13 +437,16 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           } catch {
             ok = false;
           }
-          if (ok) readBack();
+          if (ok) {
+            hydrateAudios(el);
+            readBack();
+          }
           return ok;
         },
         redo() {
           const el = divRef.current;
           if (!el || disabled) return false;
-          clearSelectedImage();
+          clearSelectedMedia();
           el.focus();
           let ok = false;
           try {
@@ -420,11 +454,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           } catch {
             ok = false;
           }
-          if (ok) readBack();
+          if (ok) {
+            hydrateAudios(el);
+            readBack();
+          }
           return ok;
         },
       }),
-      [imageBaseDir, disabled, clearSelectedImage, readBack],
+      [imageBaseDir, disabled, clearSelectedMedia, hydrateAudios, readBack],
     );
 
     return (
@@ -438,51 +475,63 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           data-placeholder={placeholder}
           style={{ fontSize: `${fontSize}px` }}
           onInput={() => {
-            if (selectedImgRef.current && !selectedImgRef.current.isConnected) {
-              clearSelectedImage();
+            if (selectedMediaRef.current && !selectedMediaRef.current.isConnected) {
+              clearSelectedMedia();
             }
             readBack();
           }}
           onBlur={readBack}
           onKeyDown={(event) => {
             if (disabled) return;
-            if (event.key === "Escape" && selectedImgRef.current) {
+            if (event.key === "Escape" && selectedMediaRef.current) {
               event.preventDefault();
-              clearSelectedImage();
+              clearSelectedMedia();
               return;
             }
             if (event.key === "Backspace" || event.key === "Delete") {
-              if (selectedImgRef.current && selectedImgRef.current.isConnected) {
+              if (selectedMediaRef.current && selectedMediaRef.current.isConnected) {
                 event.preventDefault();
-                removeImageElement(selectedImgRef.current);
+                removeMediaElement(selectedMediaRef.current);
                 return;
               }
               const root = divRef.current;
               const sel = window.getSelection();
               if (root && sel && sel.rangeCount > 0) {
                 const range = sel.getRangeAt(0);
-                const adjacentImg = findAdjacentImageForDeletion(
+                const adjacentMedia = findAdjacentMediaForDeletion(
                   root,
                   range,
                   event.key === "Backspace" ? "backward" : "forward",
                 );
-                if (adjacentImg) {
+                if (adjacentMedia) {
                   event.preventDefault();
-                  removeImageElement(adjacentImg);
+                  removeMediaElement(adjacentMedia);
                   return;
                 }
               }
             }
           }}
+          onMouseOver={(event) => {
+            if (disabled) return;
+            const target = event.target as HTMLElement | null;
+            if (target?.tagName?.toLowerCase() === "audio") {
+              selectMediaElement(target as HTMLAudioElement);
+            }
+          }}
           onClick={(event) => {
             const target = event.target as HTMLElement | null;
-            if (target?.tagName?.toLowerCase() === "img") {
+            const tag = target?.tagName?.toLowerCase();
+            if (tag === "img") {
               event.stopPropagation();
-              selectImageElement(target as HTMLImageElement);
+              selectMediaElement(target as HTMLImageElement);
               return;
             }
-            if (selectedImgRef.current) {
-              clearSelectedImage();
+            if (tag === "audio") {
+              selectMediaElement(target as HTMLAudioElement);
+              return;
+            }
+            if (selectedMediaRef.current) {
+              clearSelectedMedia();
             }
           }}
           onDoubleClick={(event) => {
@@ -490,7 +539,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             if (target?.tagName?.toLowerCase() !== "img" || !onImageClick) return;
             const stored =
               target.getAttribute("data-floral-src") ?? target.getAttribute("src") ?? "";
-            clearSelectedImage();
+            clearSelectedMedia();
             if (stored) onImageClick(stored);
           }}
           onPaste={(event) => {
@@ -532,19 +581,22 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             }
           }}
         />
-        {selectedImgOverlay
+        {selectedMediaOverlay
           ? createPortal(
               <div
                 className="floral-rich-img-toolbar"
-                style={{ top: `${selectedImgOverlay.top}px`, left: `${selectedImgOverlay.left}px` }}
+                style={{
+                  top: `${selectedMediaOverlay.top}px`,
+                  left: `${selectedMediaOverlay.left}px`,
+                }}
                 onMouseDown={(e) => e.preventDefault()}
               >
-                {onImageClick ? (
+                {selectedMediaOverlay.kind === "image" && onImageClick ? (
                   <button
                     type="button"
                     onClick={() => {
-                      const src = selectedImgOverlay.src;
-                      clearSelectedImage();
+                      const src = selectedMediaOverlay.src;
+                      clearSelectedMedia();
                       if (src) onImageClick(src);
                     }}
                     title="编辑或标注图片"
@@ -570,11 +622,15 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                     type="button"
                     className="danger"
                     onClick={() => {
-                      if (selectedImgRef.current) {
-                        removeImageElement(selectedImgRef.current);
+                      if (selectedMediaRef.current) {
+                        removeMediaElement(selectedMediaRef.current);
                       }
                     }}
-                    title="删除此图片（Backspace / Delete）"
+                    title={
+                      selectedMediaOverlay.kind === "audio"
+                        ? "删除此录音（Backspace / Delete）"
+                        : "删除此图片（Backspace / Delete）"
+                    }
                   >
                     <svg
                       width="13"
@@ -590,7 +646,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                       <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
                       <path d="M10 11v6M14 11v6" />
                     </svg>
-                    <span>删除</span>
+                    <span>{selectedMediaOverlay.kind === "audio" ? "删除录音" : "删除"}</span>
                   </button>
                 ) : null}
               </div>,

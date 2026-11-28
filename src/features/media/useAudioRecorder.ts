@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pickRecordingFormat } from "./audio";
+import { patchWebmDuration } from "./webmDuration";
 
 export interface RecordedAudio {
   bytes: Uint8Array;
@@ -31,6 +32,7 @@ export function useAudioRecorder(): AudioRecorderState {
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const formatRef = useRef<{ mimeType: string; extension: string } | null>(null);
+  const startedAtRef = useRef<number>(0);
 
   const release = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -38,6 +40,7 @@ export function useAudioRecorder(): AudioRecorderState {
     recorderRef.current = null;
     chunksRef.current = [];
     formatRef.current = null;
+    startedAtRef.current = 0;
     setIsRecording(false);
   }, []);
 
@@ -67,6 +70,7 @@ export function useAudioRecorder(): AudioRecorderState {
         if (event.data && event.data.size > 0) chunksRef.current.push(event.data);
       };
       recorder.start();
+      startedAtRef.current = performance.now();
       setIsRecording(true);
       return true;
     } catch (err) {
@@ -84,6 +88,7 @@ export function useAudioRecorder(): AudioRecorderState {
       return Promise.resolve(null);
     }
     const extension = formatRef.current?.extension ?? "webm";
+    const recordedMs = startedAtRef.current > 0 ? Math.max(0, performance.now() - startedAtRef.current) : 0;
     return new Promise((resolve) => {
       recorder.onstop = async () => {
         const blob = new Blob(chunksRef.current, {
@@ -96,7 +101,11 @@ export function useAudioRecorder(): AudioRecorderState {
           return;
         }
         try {
-          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const rawBytes = new Uint8Array(await blob.arrayBuffer());
+          const bytes =
+            extension === "webm" && recordedMs > 0
+              ? patchWebmDuration(rawBytes, recordedMs)
+              : rawBytes;
           resolve({ bytes, extension });
         } catch (err) {
           setError(`读取录音失败：${err instanceof Error ? err.message : String(err)}`);

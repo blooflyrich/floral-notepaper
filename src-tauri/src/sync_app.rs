@@ -159,6 +159,7 @@ impl SyncRuntime {
         });
 
         let engine = self.engine.clone();
+        let accept_transport = self.transport.clone();
         let pairings = self.pairings.clone();
         let diag = self.diag.clone();
         let accept_task = self.accept_task.clone();
@@ -172,7 +173,7 @@ impl SyncRuntime {
         let bg_task = self.background_task.clone();
         tauri::async_runtime::spawn(async move {
             let _ = ready_rx.await;
-            spawn_accept_loop(engine, pairings, diag, accept_task);
+            spawn_accept_loop(engine, accept_transport, pairings, diag, accept_task);
             spawn_background_sync(
                 bg_engine.clone(),
                 bg_transport,
@@ -425,6 +426,7 @@ fn spawn_background_sync(
 /// 启动被动 TCP 监听循环。与 self 解耦，便于在 runtime 就绪后统一调度。
 fn spawn_accept_loop(
     engine: Arc<Engine>,
+    transport: Arc<LanTransport>,
     pairings: PairingStore,
     diag: DiagLog,
     accept_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
@@ -436,6 +438,7 @@ fn spawn_accept_loop(
         }
     }
     let handle = tauri::async_runtime::spawn(async move {
+        let local_id = engine.settings_local_id_blocking().unwrap_or_default();
         let acceptor = match TcpAcceptor::bind(17321).await {
             Ok(a) => a,
             Err(e) => {
@@ -448,12 +451,15 @@ fn spawn_accept_loop(
                 Ok(v) => v,
                 Err(_) => break,
             };
-            // 用已配对的 PSK 包装为加密通道（未配对时保持明文）。
-            // 加密本身提供密钥认证；设备身份由 Envelope Hello + 信任列表校验。
+            // 按来源 IP 命中的对端 ID + 全部已信任设备推导候选 PSK：
+            // 既支持新装办公室 PC 首次直连，也支持手机从办公室回到家后立刻响应家里 PC 入站，
+            // 无需等待本机下一轮 UDP 刷新即可首帧通过 AEAD 认证。
             let expected_peer = String::new(); // 被动端从 Hello 帧读取对端真实 ID
-            let result = if let Some(psk) = pairings.psk() {
+            let hinted_peer = transport.peer_id_by_ip(addr.ip());
+            let candidates = pairings.candidate_psks(&local_id, hinted_peer.as_deref());
+            let result = if !candidates.is_empty() {
                 let mut secure =
-                    crate::transport::pairing::SecureChannel::wrap(channel, psk, expected_peer.clone());
+                    crate::transport::pairing::MultiKeySecureChannel::wrap(channel, candidates);
                 engine.serve_incoming(&mut secure, &expected_peer).await
             } else {
                 engine.serve_incoming(&mut channel, &expected_peer).await

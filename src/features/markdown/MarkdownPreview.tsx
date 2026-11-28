@@ -15,6 +15,7 @@ import "katex/dist/katex.min.css";
 import remarkAlerts from "./remarkAlerts";
 import rehypeTaskLists from "./rehypeTaskLists";
 import { resolveMarkdownImageSrc } from "./imageSrc";
+import { attachAudioDurationFix } from "../media/audioDurationFix";
 
 function CodeBlock({ children, language }: { children: React.ReactNode; language?: string }) {
   const { t } = useTranslation();
@@ -370,13 +371,16 @@ export function MarkdownPreview({
   const components = useMemo<Components>(
     () => ({
       ...staticComponents,
-      // 录音与图片共用同一套相对路径 → asset URL 解析。
+      // 录音与图片共用同一套相对路径 → asset URL 解析，并静默修复历史 WebM 缺失时长。
       audio: ({ src, node: _node, ...props }) => (
         <audio
           controls
           preload="metadata"
           src={resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc)}
           className="w-full max-w-[420px] my-2 block"
+          ref={(el) => {
+            if (el) attachAudioDurationFix(el);
+          }}
           {...props}
         />
       ),

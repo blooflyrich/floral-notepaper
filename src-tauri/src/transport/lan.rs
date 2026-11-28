@@ -45,11 +45,16 @@ impl LanTransport {
         self.discovery.stop_loops().await;
     }
 
-    /// 用配对 PSK 包装原始通道为加密通道；未配对时返回原通道（明文，仅本地测试/未加密模式）。
+    /// 按入站来源 IP 反查局域网发现缓存中的对端设备 ID。
+    pub fn peer_id_by_ip(&self, ip: std::net::IpAddr) -> Option<String> {
+        self.discovery.peer_id_by_ip(ip)
+    }
+
+    /// 用对端专属 PSK 包装原始通道为加密通道；未配对时返回原通道（明文，仅本地测试/未加密模式）。
     fn secure(&self, channel: Box<dyn Channel>, peer: &Peer) -> Box<dyn Channel> {
         if let Some(pairings) = &self.pairings {
-            if let Some(psk) = pairings.psk() {
-                if peer.device_id != self.local_device_id {
+            if peer.device_id != self.local_device_id {
+                if let Some(psk) = pairings.psk_for(&self.local_device_id, &peer.device_id) {
                     return Box::new(crate::transport::pairing::SecureChannel::wrap(
                         channel,
                         psk,

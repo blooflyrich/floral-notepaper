@@ -3334,8 +3334,8 @@ export function MainWindow({
 
           {/* v1.3.1：min-h-0 让 flex 子项能收缩，否则长正文会把整列撑开，overflow 不生效。 */}
           <div className="floral-editor-pane flex-1 flex flex-col min-w-0 min-h-0">
-            <div className="floral-editor-toolbar flex items-center justify-between px-4 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20">
-              <div className="flex items-center gap-1">
+            <div className="floral-editor-toolbar flex items-center justify-between gap-2 px-3 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20 overflow-x-auto">
+              <div className="flex items-center gap-1 shrink-0">
                 {/* v1.3.9：移动端顶栏（floral-titlebar）左上角已有返回列表按钮，
                     此处仅桌面端显示侧栏折叠按钮与分隔线，避免手机端左上角出现两个重复回退箭头。 */}
                 {!isMobile && (
@@ -3448,7 +3448,7 @@ export function MainWindow({
                 <button
                   onClick={() => void saveCurrentNote(true)}
                   disabled={!selectedId || saveState === "saving"}
-                  className="px-2.5 h-7 flex items-center justify-center rounded-lg text-[11px] text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                  className="px-2 h-7 flex items-center justify-center rounded-lg text-[11px] whitespace-nowrap shrink-0 text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                   title={t("common.save", { defaultValue: "保存" })}
                 >
                   {t("common.save", { defaultValue: "保存" })}
@@ -3517,7 +3517,7 @@ export function MainWindow({
                 options={isMobile ? mobileViewModeOptions : viewModeOptions}
                 value={isMobile ? renderMode : viewMode}
                 onChange={setViewMode}
-                buttonClassName="px-3 py-1"
+                buttonClassName="px-2.5 py-1.5"
               />
             </div>
 
@@ -3885,8 +3885,8 @@ export function MainWindow({
               )}
             </div>
 
-            <div className="floral-status-bar flex items-center justify-between px-4 h-7 border-t border-paper-deep/20 bg-paper/30 shrink-0">
-              <div className="flex items-center gap-3">
+            <div className="floral-status-bar flex items-center justify-between gap-3 px-4 h-7 border-t border-paper-deep/20 bg-paper/30 shrink-0 overflow-hidden whitespace-nowrap">
+              <div className="flex items-center gap-3 min-w-0 shrink-0">
                 <span className="text-[10px] text-ink-ghost font-mono tabular-nums">
                   {t("main.statusBar.lineNumber", {
                     count: lineCount,

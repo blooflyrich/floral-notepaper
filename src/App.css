@@ -756,6 +756,18 @@ input::placeholder {
   color: #e87462;
 }
 
+/* 编辑工具栏在窄窗口或右侧设置/关于面板挤占时保持单行横排不折字，超窄时平滑横向滚动且隐藏滚动条。 */
+.floral-editor-toolbar {
+  scrollbar-width: none;
+}
+.floral-editor-toolbar::-webkit-scrollbar {
+  display: none;
+}
+.floral-editor-toolbar button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* ==========================================================================
    移动端（Android）布局
    --------------------------------------------------------------------------

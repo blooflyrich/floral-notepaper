@@ -31,7 +31,8 @@
   transition: box-shadow 0.15s ease, outline-color 0.15s ease;
 }
 
-.floral-rich-editor img.floral-rich-img-selected {
+.floral-rich-editor img.floral-rich-img-selected,
+.floral-rich-editor audio.floral-rich-img-selected {
   outline: 2px solid var(--color-bamboo, #2d5a3d);
   outline-offset: 2px;
   box-shadow: 0 6px 20px rgba(45, 90, 61, 0.18);
@@ -89,6 +90,8 @@
   width: 100%;
   max-width: 420px;
   margin: 10px 0;
+  border-radius: 999px;
+  transition: box-shadow 0.15s ease, outline-color 0.15s ease;
 }
 
 .floral-rich-editor p,

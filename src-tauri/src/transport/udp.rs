@@ -398,6 +398,16 @@ impl UdpDiscovery {
         Ok(())
     }
 
+    /// 按来源 IP 查找最近发现的对端设备 ID（供被动入站端优先选择对应 PSK）。
+    pub fn peer_id_by_ip(&self, ip: IpAddr) -> Option<String> {
+        let target = ip.to_string();
+        let map = self.peers.lock().ok()?;
+        map.values()
+            .filter(|(p, _)| p.ip == target)
+            .max_by_key(|(_, seen)| *seen)
+            .map(|(p, _)| p.device_id.clone())
+    }
+
     /// 停止广播与接收循环。同步总开关关闭时调用，确保无任何局域网收发。
     pub async fn stop_loops(&self) {
         self.running.store(false, std::sync::atomic::Ordering::SeqCst);
