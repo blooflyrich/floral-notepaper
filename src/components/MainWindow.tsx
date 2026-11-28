@@ -1628,6 +1628,105 @@ export function MainWindow({
         if (isMobile) setMobilePane("editor");
       }
 
+      // v1.5.2：悬浮窗打开/编辑/追加已有笔记
+      if (item.targetNoteId) {
+        try {
+          if (item.openEditor) {
+            await saveCurrentNote();
+          }
+          let existing = await getNote(item.targetNoteId);
+          const isPlainExisting = existing.kind === "plain";
+          const hasEditPayload =
+            item.updateMode !== "open" &&
+            (Boolean(customTitle && customTitle !== existing.title) ||
+              Boolean(trimmed) ||
+              imagePaths.length > 0 ||
+              audioPaths.length > 0);
+
+          if (hasEditPayload) {
+            const mediaSnippets: string[] = [];
+            for (const rawPath of imagePaths) {
+              try {
+                const rel = await saveImageFromPath(existing.id, rawPath);
+                if (rel) {
+                  mediaSnippets.push(
+                    isPlainExisting ? mediaSnippet("image", rel) : `![](${rel})`,
+                  );
+                }
+              } catch (err) {
+                void logError(`悬浮窗图片入库失败(${rawPath}): ${getErrorMessage(err)}`);
+              }
+            }
+            for (const rawPath of audioPaths) {
+              try {
+                const rel = await saveAudioFromPath(existing.id, rawPath);
+                if (rel) {
+                  mediaSnippets.push(
+                    isPlainExisting
+                      ? mediaSnippet("audio", rel)
+                      : `<audio controls src="${rel}"></audio>`,
+                  );
+                }
+              } catch (err) {
+                void logError(`悬浮窗音频入库失败(${rawPath}): ${getErrorMessage(err)}`);
+              }
+            }
+
+            let nextContent = existing.content;
+            if (item.updateMode === "replace") {
+              if (isPlainExisting) {
+                const textHtml = trimmed ? quickTextToPlainHtml(trimmed) : "";
+                const mediaHtml = mediaSnippets.join("");
+                nextContent = mediaHtml
+                  ? textHtml
+                    ? `${textHtml}<div><br></div>${mediaHtml}<div><br></div>`
+                    : `${mediaHtml}<div><br></div>`
+                  : textHtml;
+              } else {
+                const mediaMd = mediaSnippets.join("\n\n");
+                nextContent = mediaMd ? (trimmed ? `${trimmed}\n\n${mediaMd}` : mediaMd) : trimmed;
+              }
+            } else {
+              // append 模式：无损保留原笔记已有图片/录音/格式，在末尾追加新文字与新媒体
+              if (isPlainExisting) {
+                const parts: string[] = [];
+                if (existing.content.trim()) parts.push(existing.content);
+                if (trimmed) parts.push(quickTextToPlainHtml(trimmed));
+                if (mediaSnippets.length > 0) parts.push(mediaSnippets.join(""));
+                nextContent = parts.join("<div><br></div>");
+              } else {
+                const parts: string[] = [];
+                if (existing.content.trim()) parts.push(existing.content.trimEnd());
+                if (trimmed) parts.push(trimmed);
+                if (mediaSnippets.length > 0) parts.push(mediaSnippets.join("\n\n"));
+                nextContent = parts.join("\n\n");
+              }
+            }
+
+            existing = await updateNote(existing.id, {
+              title: customTitle || existing.title,
+              content: nextContent,
+              category: existing.category,
+              kind: existing.kind,
+            });
+          }
+
+          replaceNoteMetadata(existing);
+          if (item.openEditor || selectedIdRef.current === existing.id) {
+            applyNote(existing);
+            if (item.openEditor) {
+              requestAnimationFrame(() => {
+                if (existing.kind === "plain") richEditorRef.current?.focus();
+                else contentRef.current?.focus();
+              });
+            }
+          }
+        } catch (error) {
+          showToast(getErrorMessage(error));
+        }
+        continue;
+      }
+
       // 纯打开空白编辑器且当前正是一篇空白普通笔记：直接复用，避免垃圾空白笔记
       if (
         item.openEditor &&

@@ -1057,6 +1057,34 @@ class MainActivity : TauriActivity() {
     } catch (error: Throwable) {
       NativeDiagLogger.error(this, TAG, "addJavascriptInterface failed", error)
     }
+    injectStatusBarInset()
+  }
+
+  /** 将真实系统状态栏高度（CSS px）注入前端，确保三星 S24U 等挖孔屏下图片编辑器与顶栏绝不顶到状态栏。 */
+  private fun injectStatusBarInset() {
+    ui.post {
+      val view = appWebView ?: return@post
+      if (isFinishing || isDestroyed) return@post
+      val density = resources.displayMetrics.density.coerceAtLeast(1f)
+      var topPx = 0
+      if (Build.VERSION.SDK_INT >= 30) {
+        val insets = window?.decorView?.rootWindowInsets
+        if (insets != null) {
+          topPx = insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top
+        }
+      }
+      if (topPx <= 0) {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        if (resId > 0) {
+          topPx = resources.getDimensionPixelSize(resId)
+        }
+      }
+      val topCssPx = (topPx / density).toInt().coerceIn(24, 72)
+      view.evaluateJavascript(
+        "(function(){ try { document.documentElement.style.setProperty('--floral-status-bar-top', '\${topCssPx}px'); } catch(e){} })()",
+        null,
+      )
+    }
   }
 
   private fun reactivateFloatingBubbleIfEnabled(showImmediately: Boolean) {
@@ -1244,6 +1272,7 @@ class MainActivity : TauriActivity() {
       FloatingBubbleService.setBubbleVisible(false)
       notifyFloatingStateChanged()
     }
+    injectStatusBarInset()
     dispatchPendingQuickNotesToJs()
   }
 
@@ -1350,7 +1379,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -1365,6 +1396,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -1376,6 +1408,209 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.hypot
+
+data class FloatingLocalNote(
+  val id: String,
+  val title: String,
+  val preview: String,
+  val category: String,
+  val updatedAt: String,
+  val kind: String,
+  val fileName: String,
+)
+
+data class FloatingLoadedNoteBody(
+  val plainText: String,
+  val hasEmbeddedMedia: Boolean,
+  val mediaCount: Int,
+)
+
+/**
+ * 直接只读读取花笺本地 metadata.json 与 notes/ 文件，供悬浮窗内「笔记列表」秒开浏览与检索，
+ * 写入一律走 FloatingBubbleStore -> MainActivity -> Rust NoteStore，避免并发写冲突。
+ */
+object FloatingLocalNoteReader {
+  private fun dataDir(context: Context): File {
+    val path = context.applicationContext.applicationInfo?.dataDir
+    if (!path.isNullOrBlank()) {
+      val f = File(path)
+      if (f.exists()) return f
+    }
+    return context.applicationContext.filesDir
+  }
+
+  private fun stripBom(raw: String): String =
+    if (raw.startsWith("\\uFEFF")) raw.substring(1) else raw
+
+  fun listNotes(context: Context): List<FloatingLocalNote> {
+    return try {
+      val metaFile = File(dataDir(context), "metadata.json")
+      if (!metaFile.exists()) return emptyList()
+      val raw = stripBom(metaFile.readText(Charsets.UTF_8))
+      val root = JSONObject(raw)
+      val arr = root.optJSONArray("notes") ?: return emptyList()
+      val seen = HashSet<String>()
+      val out = ArrayList<FloatingLocalNote>(arr.length())
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val deletedAt = obj.optString("deletedAt", "")
+        if (deletedAt.isNotBlank() && deletedAt != "null") continue
+        val id = obj.optString("id", "").trim()
+        if (id.isEmpty() || !seen.add(id)) continue
+        out.add(
+          FloatingLocalNote(
+            id = id,
+            title = obj.optString("title", ""),
+            preview = obj.optString("preview", ""),
+            category = obj.optString("category", ""),
+            updatedAt = obj.optString("updatedAt", ""),
+            kind = obj.optString("kind", "markdown").ifBlank { "markdown" },
+            fileName = obj.optString("fileName", ""),
+          )
+        )
+      }
+      out.sortByDescending { it.updatedAt }
+      out
+    } catch (_: Throwable) {
+      emptyList()
+    }
+  }
+
+  private fun findNoteFile(notesRoot: File, note: FloatingLocalNote): File? {
+    if (note.fileName.isNotBlank()) {
+      if (note.category.isNotBlank()) {
+        val inCat = File(File(notesRoot, note.category), note.fileName)
+        if (inCat.isFile) return inCat
+      }
+      val direct = File(notesRoot, note.fileName)
+      if (direct.isFile) return direct
+    }
+    val prefix = "\${note.id}_"
+    fun scan(dir: File): File? {
+      val children = dir.listFiles() ?: return null
+      for (child in children) {
+        if (child.isDirectory) {
+          scan(child)?.let { return it }
+        } else if (child.name.startsWith(prefix) && child.name.endsWith(".md")) {
+          return child
+        }
+      }
+      return null
+    }
+    return scan(notesRoot)
+  }
+
+  fun readNoteBody(context: Context, note: FloatingLocalNote): FloatingLoadedNoteBody {
+    return try {
+      val notesRoot = File(dataDir(context), "notes")
+      val file = findNoteFile(notesRoot, note) ?: return FloatingLoadedNoteBody("", false, 0)
+      val raw = stripBom(file.readText(Charsets.UTF_8))
+      val imgTagRegex = Regex("""<img\\b[^>]*>""", RegexOption.IGNORE_CASE)
+      val audioTagRegex = Regex("""<audio\\b[^>]*>[\\s\\S]*?</audio>|<audio\\b[^>]*>""", RegexOption.IGNORE_CASE)
+      val mdImgRegex = Regex("""!\\[[^\\]]*\\]\\([^)]+\\)""")
+      val mediaCount = imgTagRegex.findAll(raw).count() +
+        audioTagRegex.findAll(raw).count() +
+        mdImgRegex.findAll(raw).count()
+      val hasMedia = mediaCount > 0
+
+      val plain = if (note.kind == "plain") {
+        raw
+          .replace(imgTagRegex, " [图片] ")
+          .replace(audioTagRegex, " [录音] ")
+          .replace(Regex("""<br\\s*/?>""", RegexOption.IGNORE_CASE), "\\n")
+          .replace(Regex("""</(div|p|li|h[1-6]|blockquote)>""", RegexOption.IGNORE_CASE), "\\n")
+          .replace(Regex("""<[^>]+>"""), "")
+          .replace("&nbsp;", " ")
+          .replace("&amp;", "&")
+          .replace("&lt;", "<")
+          .replace("&gt;", ">")
+          .replace("&quot;", "\\"")
+          .replace(Regex("""\\n{3,}"""), "\\n\\n")
+          .trim()
+      } else {
+        raw.trim()
+      }
+      FloatingLoadedNoteBody(plain, hasMedia, mediaCount)
+    } catch (_: Throwable) {
+      FloatingLoadedNoteBody("", false, 0)
+    }
+  }
+}
+
+/**
+ * 底部栏手势容器：轻点正常触发内部按钮（截屏/清空/保存），
+ * 单指在底部栏横向滑动（右滑回笔记列表 / 左滑回编辑页）直接拦截触发页面切换。
+ */
+private class SwipeableFooterLayout(
+  context: Context,
+  private val onSwipeRight: (() -> Unit)? = null,
+  private val onSwipeLeft: (() -> Unit)? = null,
+) : LinearLayout(context) {
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private val swipeThreshold = TypedValue.applyDimension(
+    TypedValue.COMPLEX_UNIT_DIP, 44f, context.resources.displayMetrics
+  )
+  private var downX = 0f
+  private var downY = 0f
+  private var swiping = false
+
+  override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+    when (ev.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        downX = ev.rawX
+        downY = ev.rawY
+        swiping = false
+      }
+      MotionEvent.ACTION_MOVE -> {
+        val dx = ev.rawX - downX
+        val dy = ev.rawY - downY
+        if (abs(dx) > touchSlop * 1.4f && abs(dx) > abs(dy) * 1.25f) {
+          swiping = true
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  override fun onTouchEvent(ev: MotionEvent): Boolean {
+    when (ev.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        downX = ev.rawX
+        downY = ev.rawY
+        swiping = false
+        return true
+      }
+      MotionEvent.ACTION_MOVE -> {
+        val dx = ev.rawX - downX
+        val dy = ev.rawY - downY
+        if (!swiping && abs(dx) > touchSlop * 1.4f && abs(dx) > abs(dy) * 1.25f) {
+          swiping = true
+        }
+        if (swiping) {
+          translationX = (dx * 0.18f).coerceIn(-28f, 28f)
+        }
+        return true
+      }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        val dx = ev.rawX - downX
+        animate().translationX(0f).setDuration(140L).start()
+        if (swiping && ev.actionMasked == MotionEvent.ACTION_UP) {
+          if (dx >= swipeThreshold && onSwipeRight != null) {
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            onSwipeRight.invoke()
+          } else if (dx <= -swipeThreshold && onSwipeLeft != null) {
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            onSwipeLeft.invoke()
+          }
+        }
+        swiping = false
+        return true
+      }
+    }
+    return super.onTouchEvent(ev)
+  }
+}
 
 object FloatingBubbleStore {
   private const val PREFS = "floral_floating_bubble"
@@ -1424,6 +1659,8 @@ object FloatingBubbleStore {
   @Synchronized
   fun enqueueQuickNote(
     context: Context,
+    targetNoteId: String? = null,
+    updateMode: String? = null,
     title: String = "",
     text: String = "",
     imagePaths: List<String> = emptyList(),
@@ -1438,6 +1675,12 @@ object FloatingBubbleStore {
     }
     val item = JSONObject()
     item.put("id", UUID.randomUUID().toString())
+    if (!targetNoteId.isNullOrBlank()) {
+      item.put("targetNoteId", targetNoteId)
+    }
+    if (!updateMode.isNullOrBlank()) {
+      item.put("updateMode", updateMode)
+    }
     item.put("title", title)
     item.put("text", text)
     if (imagePaths.isNotEmpty()) {
@@ -1683,6 +1926,26 @@ class FloatingBubbleService : Service() {
   private var micBtnContainer: LinearLayout? = null
   private var micIconView: ToolbarIconView? = null
   private var micTimerText: TextView? = null
+  private var headerBackBtn: TextView? = null
+  private var headerTitleText: TextView? = null
+  private var headerNewBtn: TextView? = null
+  private var editorPageContainer: LinearLayout? = null
+  private var listPageContainer: LinearLayout? = null
+  private var listItemsContainer: LinearLayout? = null
+  private var listSearchInput: EditText? = null
+  private var existingPreviewCard: LinearLayout? = null
+  private var existingPreviewMeta: TextView? = null
+  private var existingPreviewBody: TextView? = null
+  private var saveBtnText: TextView? = null
+  private var imageEditorOverlay: View? = null
+
+  private var cardPageMode: Int = PAGE_EDITOR
+  private var editingNoteId: String? = null
+  private var editingUpdateMode: String? = null
+  private var editingExistingPreview: String = ""
+  private var editingExistingMediaCount: Int = 0
+  private var listSearchQuery: String = ""
+  private var cachedLocalNotes: List<FloatingLocalNote> = emptyList()
 
   private var draftTitle: String = ""
   private var draftBody: String = ""
@@ -2349,11 +2612,11 @@ class FloatingBubbleService : Service() {
       orientation = LinearLayout.VERTICAL
     }
 
-    // 1. 顶部可拖动标题栏
+    // 1. 顶部可拖动标题栏（左侧带「‹ 笔记」返回找其他笔记入口）
     val header = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(dp(14f), dp(9f), dp(10f), dp(9f))
+      setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
       background = GradientDrawable().apply {
         setColor(Color.parseColor("#F1ECE0"))
         cornerRadii = floatArrayOf(
@@ -2363,32 +2626,61 @@ class FloatingBubbleService : Service() {
         )
       }
     }
-    header.addView(View(this).apply {
+
+    val backNotesBtn = TextView(this).apply {
+      text = "‹ 笔记"
+      setTextColor(Color.parseColor("#2D5A3D"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      typeface = Typeface.DEFAULT_BOLD
+      setPadding(dp(8f), dp(4f), dp(9f), dp(4f))
       background = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(Color.parseColor("#2D5A3D"))
+        setColor(Color.parseColor("#E3EEE7"))
+        cornerRadius = dp(8f).toFloat()
       }
-    }, LinearLayout.LayoutParams(dp(8f), dp(8f)))
-    header.addView(TextView(this).apply {
+      setOnClickListener { switchCardPage(PAGE_LIST) }
+    }
+    headerBackBtn = backNotesBtn
+    header.addView(
+      backNotesBtn,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        rightMargin = dp(8f)
+      },
+    )
+
+    val hTitle = TextView(this).apply {
       text = "花笺悬浮窗"
       setTextColor(Color.parseColor("#3D3D38"))
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.DEFAULT_BOLD
-      setPadding(dp(8f), 0, 0, 0)
-    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+      isSingleLine = true
+    }
+    headerTitleText = hTitle
+    header.addView(hTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-    fun makeHeaderBtn(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+    fun makeHeaderBtn(label: String, highlight: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
       text = label
-      setTextColor(Color.parseColor("#5C5B54"))
+      setTextColor(if (highlight) Color.WHITE else Color.parseColor("#5C5B54"))
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      typeface = if (highlight) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
       gravity = Gravity.CENTER
       setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#E6E0D0"))
+        setColor(if (highlight) Color.parseColor("#2D5A3D") else Color.parseColor("#E6E0D0"))
         cornerRadius = dp(8f).toFloat()
       }
       setOnClickListener { onClick() }
     }
+
+    val newNoteBtn = makeHeaderBtn("+ 新建", highlight = true) {
+      startFreshNoteInCard()
+    }
+    headerNewBtn = newNoteBtn
+    header.addView(
+      newNoteBtn,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        rightMargin = dp(6f)
+      },
+    )
 
     header.addView(makeHeaderBtn("⤢ 全屏") { openFullEditorWithDraft() },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -2426,6 +2718,12 @@ class FloatingBubbleService : Service() {
       }
     }
     card.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    // ========= 页面 A：悬浮编辑页 =========
+    val editorPage = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+    }
+    editorPageContainer = editorPage
 
     // 2. 四大媒体快捷工具栏（插入图片 / 粘贴剪贴板图片 / 插入音频 / 现场录音）
     val mediaBar = LinearLayout(this).apply {
@@ -2501,14 +2799,14 @@ class FloatingBubbleService : Service() {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
     })
 
-    card.addView(mediaBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    card.addView(View(this).apply { setBackgroundColor(Color.parseColor("#EAE3D3")) },
+    editorPage.addView(mediaBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    editorPage.addView(View(this).apply { setBackgroundColor(Color.parseColor("#EAE3D3")) },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f).coerceAtLeast(1)))
 
     // 3. 主体编辑区（weight=1f 随悬浮窗高度自由拉伸）
     val contentBox = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      setPadding(dp(14f), dp(8f), dp(14f), dp(12f))
+      setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
     }
 
     val titleEdit = EditText(this).apply {
@@ -2528,6 +2826,39 @@ class FloatingBubbleService : Service() {
     contentBox.addView(View(this).apply { setBackgroundColor(Color.parseColor("#EFE9DB")) },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f).coerceAtLeast(1)))
 
+    // 打开含图片/录音的已有笔记时展示无损只读摘要卡，下方输入直接追加到笔记末尾
+    val previewCard = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      visibility = View.GONE
+      setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#F2ECE0"))
+        cornerRadius = dp(10f).toFloat()
+      }
+    }
+    val previewMeta = TextView(this).apply {
+      setTextColor(Color.parseColor("#2D5A3D"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+      typeface = Typeface.DEFAULT_BOLD
+    }
+    val previewBody = TextView(this).apply {
+      setTextColor(Color.parseColor("#6B6A62"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      maxLines = 3
+      setPadding(0, dp(3f), 0, 0)
+    }
+    previewCard.addView(previewMeta)
+    previewCard.addView(previewBody)
+    existingPreviewCard = previewCard
+    existingPreviewMeta = previewMeta
+    existingPreviewBody = previewBody
+    contentBox.addView(
+      previewCard,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(6f)
+      },
+    )
+
     val bodyEdit = EditText(this).apply {
       hint = "随手记录想法，不打断当前页面…"
       setText(draftBody)
@@ -2543,7 +2874,7 @@ class FloatingBubbleService : Service() {
     cardBodyInput = bodyEdit
     contentBox.addView(bodyEdit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-    // 三星 / Android 11+ 未开启无障碍快捷截屏时的友好引导条（零反复弹窗、不黑屏）
+    // 三星 / Android 11+ 未开启无障碍快捷截屏时的友好引导条
     val shotGuide = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       visibility = if (showShotGuide) View.VISIBLE else View.GONE
@@ -2599,7 +2930,7 @@ class FloatingBubbleService : Service() {
       },
     )
 
-    // 附件缩略图 & 音频条
+    // 附件缩略图 & 音频条（点击缩略图可直接编辑标注/裁剪图片！）
     val thumbRow = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -2618,14 +2949,21 @@ class FloatingBubbleService : Service() {
       },
     )
 
-    // 底部操作栏：截屏插图 + 清空 + 保存笔记（右侧留出右下角缩放手柄位置）
-    val footer = LinearLayout(this).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
+    // 底部操作栏：支持手指向右滑动直接返回找其他笔记！
+    val footer = SwipeableFooterLayout(
+      context = this,
+      onSwipeRight = { switchCardPage(PAGE_LIST) },
+    ).apply {
+      orientation = LinearLayout.VERTICAL
       setPadding(0, dp(2f), dp(14f), 0)
     }
 
-    footer.addView(TextView(this).apply {
+    val footerRow = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+
+    footerRow.addView(TextView(this).apply {
       text = "📸 截屏插图"
       setTextColor(Color.parseColor("#2D5A3D"))
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -2638,9 +2976,9 @@ class FloatingBubbleService : Service() {
       setOnClickListener { triggerScreenshotCapture(fromCard = true) }
     })
 
-    footer.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+    footerRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
-    footer.addView(TextView(this).apply {
+    footerRow.addView(TextView(this).apply {
       text = "清空"
       setTextColor(Color.parseColor("#8A8A80"))
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -2659,7 +2997,7 @@ class FloatingBubbleService : Service() {
       rightMargin = dp(4f)
     })
 
-    footer.addView(TextView(this).apply {
+    val saveBtn = TextView(this).apply {
       text = "保存笔记"
       setTextColor(Color.WHITE)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -2670,10 +3008,106 @@ class FloatingBubbleService : Service() {
         cornerRadius = dp(99f).toFloat()
       }
       setOnClickListener { saveFloatingDraftInPlace() }
-    })
+    }
+    saveBtnText = saveBtn
+    footerRow.addView(saveBtn)
+    footer.addView(footerRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    // 底部柔和手势指示条（提示单手右滑底部栏即可切去笔记列表）
+    val swipeHint = TextView(this).apply {
+      text = "→ 右滑底部栏找其他笔记"
+      gravity = Gravity.CENTER
+      setTextColor(Color.parseColor("#B5AFA2"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+      setPadding(0, dp(4f), 0, 0)
+    }
+    footer.addView(swipeHint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
     contentBox.addView(footer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    card.addView(contentBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+    editorPage.addView(contentBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+    card.addView(editorPage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+    // ========= 页面 B：悬浮笔记列表页（找其他笔记 / 检索 / 点开编辑或追加） =========
+    val listPage = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      visibility = View.GONE
+      setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+    }
+    listPageContainer = listPage
+
+    val searchBox = EditText(this).apply {
+      hint = "🔍 搜索其他笔记标题或内容…"
+      setText(listSearchQuery)
+      setTextColor(Color.parseColor("#1A1A18"))
+      setHintTextColor(Color.parseColor("#9C9A90"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+      isSingleLine = true
+      setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#EFEAE0"))
+        cornerRadius = dp(10f).toFloat()
+      }
+      addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        override fun afterTextChanged(s: Editable?) {
+          listSearchQuery = s?.toString() ?: ""
+          renderLocalNotesList()
+        }
+      })
+    }
+    listSearchInput = searchBox
+    listPage.addView(
+      searchBox,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = dp(8f)
+      },
+    )
+
+    val listItems = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+    }
+    listItemsContainer = listItems
+    val listScroll = ScrollView(this).apply {
+      isVerticalScrollBarEnabled = true
+      addView(listItems, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+    }
+    listPage.addView(listScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+    val listFooter = SwipeableFooterLayout(
+      context = this,
+      onSwipeLeft = { switchCardPage(PAGE_EDITOR) },
+    ).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(0, dp(6f), dp(14f), 0)
+    }
+    val listFooterRow = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    listFooterRow.addView(TextView(this).apply {
+      text = "← 左滑返回编辑"
+      setTextColor(Color.parseColor("#8A8A80"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      setPadding(dp(4f), dp(6f), dp(8f), dp(6f))
+      setOnClickListener { switchCardPage(PAGE_EDITOR) }
+    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    listFooterRow.addView(TextView(this).apply {
+      text = "+ 新建笔记"
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      typeface = Typeface.DEFAULT_BOLD
+      setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#2D5A3D"))
+        cornerRadius = dp(99f).toFloat()
+      }
+      setOnClickListener { startFreshNoteInCard() }
+    })
+    listFooter.addView(listFooterRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    listPage.addView(listFooter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    card.addView(listPage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
     cardFrame.addView(card, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
     // 4. 右下角拖拽调节高宽手柄
@@ -2726,22 +3160,260 @@ class FloatingBubbleService : Service() {
       wm.addView(cardFrame, cardParams)
       floatingCardView = cardFrame
       floatingCardParams = cardParams
+      refreshEditorModeUi()
       refreshAttachmentsStrip()
+      applyCardPageVisibility()
       cardFrame.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(170L).setInterpolator(DecelerateInterpolator()).start()
-      bodyEdit.requestFocus()
-      bodyEdit.setSelection(bodyEdit.text?.length ?: 0)
-      if (!showShotGuide) {
-        ui.postDelayed({
-          try {
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(bodyEdit, InputMethodManager.SHOW_IMPLICIT)
-          } catch (_: Throwable) {}
-        }, 120L)
+      if (cardPageMode == PAGE_EDITOR) {
+        bodyEdit.requestFocus()
+        bodyEdit.setSelection(bodyEdit.text?.length ?: 0)
+        if (!showShotGuide) {
+          ui.postDelayed({
+            try {
+              val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+              imm?.showSoftInput(bodyEdit, InputMethodManager.SHOW_IMPLICIT)
+            } catch (_: Throwable) {}
+          }, 120L)
+        }
       }
     } catch (err: Throwable) {
       NativeDiagLogger.error(this, TAG, "showFloatingNoteCard failed", err)
       bubbleView?.visibility = View.VISIBLE
     }
+  }
+
+  private fun switchCardPage(nextPage: Int) {
+    if (nextPage == PAGE_LIST) {
+      syncDraftFromCardInputs()
+      floatingCardView?.let { v ->
+        try {
+          val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+          imm?.hideSoftInputFromWindow(v.windowToken, 0)
+        } catch (_: Throwable) {}
+      }
+      cachedLocalNotes = FloatingLocalNoteReader.listNotes(this)
+    }
+    cardPageMode = nextPage
+    applyCardPageVisibility()
+  }
+
+  private fun applyCardPageVisibility() {
+    val isList = cardPageMode == PAGE_LIST
+    editorPageContainer?.visibility = if (isList) View.GONE else View.VISIBLE
+    listPageContainer?.visibility = if (isList) View.VISIBLE else View.GONE
+    headerBackBtn?.visibility = if (isList) View.GONE else View.VISIBLE
+    headerNewBtn?.visibility = if (isList) View.VISIBLE else View.GONE
+    if (isList) {
+      cachedLocalNotes = FloatingLocalNoteReader.listNotes(this)
+      headerTitleText?.text = "全部笔记 (\${cachedLocalNotes.size})"
+      renderLocalNotesList()
+    } else {
+      refreshEditorModeUi()
+    }
+  }
+
+  private fun refreshEditorModeUi() {
+    val isAppend = editingNoteId != null && editingUpdateMode == "append"
+    val isReplace = editingNoteId != null && editingUpdateMode == "replace"
+    headerTitleText?.text = when {
+      isAppend -> "追加到已有笔记"
+      isReplace -> "编辑已有笔记"
+      else -> "花笺悬浮窗"
+    }
+    saveBtnText?.text = when {
+      isAppend -> "追加保存"
+      isReplace -> "保存修改"
+      else -> "保存笔记"
+    }
+    if (isAppend) {
+      existingPreviewCard?.visibility = View.VISIBLE
+      existingPreviewMeta?.text = "📎 已有正文与 $editingExistingMediaCount 个媒体（保存自动无损保留）"
+      existingPreviewBody?.text = editingExistingPreview.ifBlank { "（该笔记仅含图片/录音）" }
+      cardBodyInput?.hint = "在末尾追加新文字、截图或录音…"
+    } else {
+      existingPreviewCard?.visibility = View.GONE
+      cardBodyInput?.hint = "随手记录想法，不打断当前页面…"
+    }
+  }
+
+  private fun startFreshNoteInCard() {
+    if (isRecordingAudio) stopVoiceRecording(save = true)
+    editingNoteId = null
+    editingUpdateMode = null
+    editingExistingPreview = ""
+    editingExistingMediaCount = 0
+    draftTitle = ""
+    draftBody = ""
+    draftImages.clear()
+    draftAudios.clear()
+    cardTitleInput?.setText("")
+    cardBodyInput?.setText("")
+    cardPageMode = PAGE_EDITOR
+    applyCardPageVisibility()
+    refreshAttachmentsStrip()
+    cardBodyInput?.requestFocus()
+  }
+
+  private fun openExistingNoteInCard(note: FloatingLocalNote) {
+    if (isRecordingAudio) stopVoiceRecording(save = true)
+    val loaded = FloatingLocalNoteReader.readNoteBody(this, note)
+    editingNoteId = note.id
+    draftTitle = note.title
+    draftImages.clear()
+    draftAudios.clear()
+    if (loaded.hasEmbeddedMedia) {
+      editingUpdateMode = "append"
+      editingExistingPreview = loaded.plainText
+      editingExistingMediaCount = loaded.mediaCount
+      draftBody = ""
+    } else {
+      editingUpdateMode = "replace"
+      editingExistingPreview = ""
+      editingExistingMediaCount = 0
+      draftBody = loaded.plainText
+    }
+    cardTitleInput?.setText(draftTitle)
+    cardBodyInput?.setText(draftBody)
+    cardPageMode = PAGE_EDITOR
+    applyCardPageVisibility()
+    refreshAttachmentsStrip()
+    cardBodyInput?.requestFocus()
+    cardBodyInput?.setSelection(cardBodyInput?.text?.length ?: 0)
+  }
+
+  private fun renderLocalNotesList() {
+    val container = listItemsContainer ?: return
+    container.removeAllViews()
+    val q = listSearchQuery.trim().lowercase(Locale.getDefault())
+    val filtered = if (q.isEmpty()) {
+      cachedLocalNotes
+    } else {
+      cachedLocalNotes.filter {
+        it.title.lowercase(Locale.getDefault()).contains(q) ||
+          it.preview.lowercase(Locale.getDefault()).contains(q) ||
+          it.category.lowercase(Locale.getDefault()).contains(q)
+      }
+    }
+    if (filtered.isEmpty()) {
+      container.addView(TextView(this).apply {
+        text = if (q.isEmpty()) "还没有笔记，点右上角「+ 新建」开始记录" else "未找到匹配的笔记"
+        gravity = Gravity.CENTER
+        setTextColor(Color.parseColor("#9C9A90"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        setPadding(dp(12f), dp(28f), dp(12f), dp(28f))
+      })
+      return
+    }
+    for (note in filtered) {
+      val isSelected = note.id == editingNoteId
+      val row = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
+        background = GradientDrawable().apply {
+          setColor(if (isSelected) Color.parseColor("#E6F0EA") else Color.parseColor("#FFFFFF"))
+          cornerRadius = dp(11f).toFloat()
+          setStroke(dp(1f).coerceAtLeast(1), if (isSelected) Color.parseColor("#9CC2AA") else Color.parseColor("#ECE6D8"))
+        }
+        setOnClickListener { openExistingNoteInCard(note) }
+      }
+      val topRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
+      topRow.addView(TextView(this).apply {
+        text = note.title.ifBlank { note.preview.take(18).ifBlank { "无标题笔记" } }
+        setTextColor(Color.parseColor("#1A1A18"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        typeface = Typeface.DEFAULT_BOLD
+        isSingleLine = true
+      }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+      val shortTime = if (note.updatedAt.length >= 16) note.updatedAt.substring(5, 16).replace("T", " ") else ""
+      if (shortTime.isNotEmpty()) {
+        topRow.addView(TextView(this).apply {
+          text = shortTime
+          setTextColor(Color.parseColor("#9E9C92"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+          setPadding(dp(6f), 0, 0, 0)
+        })
+      }
+      row.addView(topRow)
+
+      if (note.category.isNotBlank()) {
+        row.addView(TextView(this).apply {
+          text = "📁 \${note.category}"
+          setTextColor(Color.parseColor("#2D5A3D"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+          setPadding(0, dp(2f), 0, 0)
+          isSingleLine = true
+        })
+      }
+      val previewLine = note.preview.trim()
+      if (previewLine.isNotEmpty()) {
+        row.addView(TextView(this).apply {
+          text = previewLine
+          setTextColor(Color.parseColor("#75736A"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+          maxLines = 2
+          setPadding(0, dp(3f), 0, 0)
+        })
+      }
+      container.addView(
+        row,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          bottomMargin = dp(6f)
+        },
+      )
+    }
+  }
+
+  private fun openFloatingImageEditor(imageIndex: Int) {
+    if (imageIndex < 0 || imageIndex >= draftImages.size) return
+    val path = draftImages[imageIndex]
+    val wm = windowManager ?: return
+    dismissFloatingImageEditor()
+    floatingCardView?.visibility = View.GONE
+    val overlay = FloatingImageEditorOverlay.create(
+      context = this,
+      imagePath = path,
+      onCancel = {
+        dismissFloatingImageEditor()
+        floatingCardView?.visibility = View.VISIBLE
+      },
+      onSaved = { newPath ->
+        dismissFloatingImageEditor()
+        if (imageIndex in draftImages.indices) {
+          draftImages[imageIndex] = newPath
+        }
+        floatingCardView?.visibility = View.VISIBLE
+        refreshAttachmentsStrip()
+        Toast.makeText(this, "图片编辑已更新 ✓", Toast.LENGTH_SHORT).show()
+      },
+    )
+    if (overlay == null) {
+      floatingCardView?.visibility = View.VISIBLE
+      Toast.makeText(this, "无法读取该图片", Toast.LENGTH_SHORT).show()
+      return
+    }
+    val params = WindowManager.LayoutParams(
+      WindowManager.LayoutParams.MATCH_PARENT,
+      WindowManager.LayoutParams.MATCH_PARENT,
+      overlayWindowType(),
+      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT,
+    )
+    try {
+      wm.addView(overlay, params)
+      imageEditorOverlay = overlay
+    } catch (err: Throwable) {
+      NativeDiagLogger.error(this, TAG, "add imageEditorOverlay failed", err)
+      floatingCardView?.visibility = View.VISIBLE
+    }
+  }
+
+  private fun dismissFloatingImageEditor() {
+    val overlay = imageEditorOverlay ?: return
+    imageEditorOverlay = null
+    try { windowManager?.removeView(overlay) } catch (_: Throwable) {}
   }
 
   private fun decodeThumbnail(path: String, reqSize: Int): Bitmap? {
@@ -2768,20 +3440,38 @@ class FloatingBubbleService : Service() {
     }
     scroll.visibility = View.VISIBLE
 
-    val sizePx = dp(60f)
-    for (path in draftImages.toList()) {
+    val sizePx = dp(66f)
+    for ((idx, path) in draftImages.toList().withIndex()) {
       val wrapper = FrameLayout(this).apply {
         background = GradientDrawable().apply {
           setColor(Color.parseColor("#ECE6D8"))
           cornerRadius = dp(10f).toFloat()
         }
         clipToOutline = true
+        setOnClickListener { openFloatingImageEditor(idx) }
       }
       val img = ImageView(this).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
         decodeThumbnail(path, sizePx)?.let { setImageBitmap(it) }
       }
       wrapper.addView(img, FrameLayout.LayoutParams(sizePx, sizePx))
+
+      // 底部半透明「✎ 编辑」条，一目了然点击即可裁剪/画笔/箭头/马赛克标注
+      val editStrip = TextView(this).apply {
+        text = "✎ 编辑"
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+        gravity = Gravity.CENTER
+        setBackgroundColor(Color.parseColor("#A61A1A18"))
+        setPadding(0, dp(2f), 0, dp(2f))
+      }
+      wrapper.addView(
+        editStrip,
+        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+          gravity = Gravity.BOTTOM
+        },
+      )
+
       val badgeSize = dp(19f)
       wrapper.addView(
         TextView(this).apply {
@@ -2849,6 +3539,7 @@ class FloatingBubbleService : Service() {
   }
 
   private fun dismissFloatingCard(restoreBubble: Boolean) {
+    dismissFloatingImageEditor()
     val view = floatingCardView
     if (view != null) {
       try {
@@ -2867,6 +3558,17 @@ class FloatingBubbleService : Service() {
     micBtnContainer = null
     micIconView = null
     micTimerText = null
+    headerBackBtn = null
+    headerTitleText = null
+    headerNewBtn = null
+    editorPageContainer = null
+    listPageContainer = null
+    listItemsContainer = null
+    listSearchInput = null
+    existingPreviewCard = null
+    existingPreviewMeta = null
+    existingPreviewBody = null
+    saveBtnText = null
     if (restoreBubble) {
       bubbleView?.visibility = View.VISIBLE
       bubbleView?.alpha = 1f
@@ -2877,46 +3579,67 @@ class FloatingBubbleService : Service() {
   private fun saveFloatingDraftInPlace() {
     if (isRecordingAudio) stopVoiceRecording(save = true)
     syncDraftFromCardInputs()
+    val targetId = editingNoteId
+    val mode = editingUpdateMode
     val title = draftTitle.trim()
     val body = draftBody.trim()
     val images = draftImages.filter { File(it).exists() }
     val audios = draftAudios.filter { File(it).exists() }
-    if (title.isEmpty() && body.isEmpty() && images.isEmpty() && audios.isEmpty()) {
+    if (targetId == null && title.isEmpty() && body.isEmpty() && images.isEmpty() && audios.isEmpty()) {
       Toast.makeText(this, "请先输入内容或添加图片/录音", Toast.LENGTH_SHORT).show()
+      return
+    }
+    if (targetId != null && mode == "append" && body.isEmpty() && images.isEmpty() && audios.isEmpty() && title.isEmpty()) {
+      Toast.makeText(this, "请先输入追加内容或添加图片/录音", Toast.LENGTH_SHORT).show()
       return
     }
     FloatingBubbleStore.enqueueQuickNote(
       context = this,
+      targetNoteId = targetId,
+      updateMode = mode,
       title = title,
       text = body,
       imagePaths = images,
       audioPaths = audios,
       openEditor = false,
     )
+    editingNoteId = null
+    editingUpdateMode = null
+    editingExistingPreview = ""
+    editingExistingMediaCount = 0
     draftTitle = ""
     draftBody = ""
     draftImages.clear()
     draftAudios.clear()
     dismissFloatingCard(restoreBubble = true)
     MainActivity.tryDispatchPendingQuickNotes()
-    Toast.makeText(this, "已保存至花笺 ✓", Toast.LENGTH_SHORT).show()
+    Toast.makeText(this, if (targetId != null) "已更新原笔记 ✓" else "已保存至花笺 ✓", Toast.LENGTH_SHORT).show()
   }
 
   private fun openFullEditorWithDraft() {
     if (isRecordingAudio) stopVoiceRecording(save = true)
     syncDraftFromCardInputs()
+    val targetId = editingNoteId
+    val mode = editingUpdateMode
     val title = draftTitle.trim()
     val body = draftBody.trim()
     val images = draftImages.filter { File(it).exists() }
     val audios = draftAudios.filter { File(it).exists() }
+    editingNoteId = null
+    editingUpdateMode = null
+    editingExistingPreview = ""
+    editingExistingMediaCount = 0
     draftTitle = ""
     draftBody = ""
     draftImages.clear()
     draftAudios.clear()
     dismissFloatingCard(restoreBubble = false)
     applyBubbleVisibility(false)
+    val effectiveMode = if (targetId != null && body.isEmpty() && images.isEmpty() && audios.isEmpty()) "open" else mode
     FloatingBubbleStore.enqueueQuickNote(
       context = this,
+      targetNoteId = targetId,
+      updateMode = effectiveMode,
       title = title,
       text = body,
       imagePaths = images,
@@ -3030,6 +3753,8 @@ class FloatingBubbleService : Service() {
     private const val NOTIFICATION_ID = 17322
     private const val ACTION_STOP = "com.floral_notepaper.app.ACTION_STOP_FLOATING"
     private const val EXTRA_SHOW_BUBBLE = "show_bubble"
+    private const val PAGE_EDITOR = 0
+    private const val PAGE_LIST = 1
 
     @Volatile
     private var activeService: WeakReference<FloatingBubbleService>? = null
@@ -3099,10 +3824,510 @@ class FloatingBubbleService : Service() {
 }
 `;
 
+const floatingImageEditorKotlin = `package com.floral_notepaper.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PointF
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * v1.5.2：悬浮窗内原地全屏图片编辑器（零 App 切换，直接在当前应用上层裁剪/涂鸦/荧光笔/箭头/矩形/马赛克）。
+ * 所有坐标均以归一化原图比例 [0..1] 存储，导出时以原图全分辨率渲染，清晰无损。
+ */
+object FloatingImageEditorOverlay {
+  private const val TOOL_CROP = 0
+  private const val TOOL_BRUSH = 1
+  private const val TOOL_HIGHLIGHTER = 2
+  private const val TOOL_ARROW = 3
+  private const val TOOL_RECT = 4
+  private const val TOOL_MOSAIC = 5
+
+  private data class StrokeAction(
+    val tool: Int,
+    val color: Int,
+    val points: MutableList<PointF> = mutableListOf(),
+    var x1: Float = 0f,
+    var y1: Float = 0f,
+    var x2: Float = 0f,
+    var y2: Float = 0f,
+  )
+
+  private class AnnotateCanvasView(
+    context: Context,
+    private val sourceBitmap: Bitmap,
+  ) : View(context) {
+    private val dp = context.resources.displayMetrics.density
+    var currentTool: Int = TOOL_CROP
+    var currentColor: Int = Color.parseColor("#D93829")
+    val actions = mutableListOf<StrokeAction>()
+    private var activeAction: StrokeAction? = null
+
+    // 归一化裁剪框 [0..1]
+    var cropRect: RectF? = null
+    private var dragCropStart: PointF? = null
+
+    private val imgDest = RectF()
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+    }
+    private val dimPaint = Paint().apply { color = Color.parseColor("#88000000") }
+    private val cropBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      style = Paint.Style.STROKE
+      strokeWidth = 2f * dp
+    }
+    private val mosaicPaint = Paint().apply { style = Paint.Style.FILL }
+
+    private fun updateImageRect() {
+      val vw = width.toFloat().coerceAtLeast(1f)
+      val vh = height.toFloat().coerceAtLeast(1f)
+      val pad = 12f * dp
+      val availW = (vw - pad * 2).coerceAtLeast(1f)
+      val availH = (vh - pad * 2).coerceAtLeast(1f)
+      val scale = min(availW / sourceBitmap.width.toFloat(), availH / sourceBitmap.height.toFloat())
+      val dw = sourceBitmap.width * scale
+      val dh = sourceBitmap.height * scale
+      val left = (vw - dw) / 2f
+      val top = (vh - dh) / 2f
+      imgDest.set(left, top, left + dw, top + dh)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+      super.onSizeChanged(w, h, oldw, oldh)
+      updateImageRect()
+    }
+
+    private fun toNormX(x: Float): Float =
+      ((x - imgDest.left) / imgDest.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+    private fun toNormY(y: Float): Float =
+      ((y - imgDest.top) / imgDest.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+      if (imgDest.width() <= 1f) updateImageRect()
+      val nx = toNormX(event.x)
+      val ny = toNormY(event.y)
+
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          if (currentTool == TOOL_CROP) {
+            dragCropStart = PointF(nx, ny)
+            cropRect = RectF(nx, ny, nx, ny)
+          } else {
+            val action = StrokeAction(currentTool, currentColor, x1 = nx, y1 = ny, x2 = nx, y2 = ny)
+            if (currentTool == TOOL_BRUSH || currentTool == TOOL_HIGHLIGHTER) {
+              action.points.add(PointF(nx, ny))
+            }
+            activeAction = action
+          }
+          invalidate()
+          return true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          if (currentTool == TOOL_CROP) {
+            val s = dragCropStart ?: return true
+            cropRect = RectF(min(s.x, nx), min(s.y, ny), max(s.x, nx), max(s.y, ny))
+          } else {
+            val a = activeAction ?: return true
+            if (a.tool == TOOL_BRUSH || a.tool == TOOL_HIGHLIGHTER) {
+              a.points.add(PointF(nx, ny))
+            } else {
+              a.x2 = nx
+              a.y2 = ny
+            }
+          }
+          invalidate()
+          return true
+        }
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+          if (currentTool == TOOL_CROP) {
+            val r = cropRect
+            if (r != null && (r.width() < 0.04f || r.height() < 0.04f)) {
+              cropRect = null
+            }
+            dragCropStart = null
+          } else {
+            activeAction?.let { a ->
+              actions.add(a)
+              activeAction = null
+            }
+          }
+          invalidate()
+          return true
+        }
+      }
+      return super.onTouchEvent(event)
+    }
+
+    private fun drawActionOn(canvas: Canvas, action: StrokeAction, dest: RectF, baseBitmap: Bitmap) {
+      val w = dest.width()
+      val h = dest.height()
+      val unit = min(w, h)
+      when (action.tool) {
+        TOOL_BRUSH -> {
+          if (action.points.size < 2) return
+          drawPaint.color = action.color
+          drawPaint.alpha = 255
+          drawPaint.strokeWidth = (unit * 0.009f).coerceAtLeast(3f)
+          val p = Path()
+          p.moveTo(dest.left + action.points[0].x * w, dest.top + action.points[0].y * h)
+          for (i in 1 until action.points.size) {
+            p.lineTo(dest.left + action.points[i].x * w, dest.top + action.points[i].y * h)
+          }
+          canvas.drawPath(p, drawPaint)
+        }
+        TOOL_HIGHLIGHTER -> {
+          if (action.points.size < 2) return
+          drawPaint.color = action.color
+          drawPaint.alpha = 105
+          drawPaint.strokeWidth = (unit * 0.032f).coerceAtLeast(12f)
+          val p = Path()
+          p.moveTo(dest.left + action.points[0].x * w, dest.top + action.points[0].y * h)
+          for (i in 1 until action.points.size) {
+            p.lineTo(dest.left + action.points[i].x * w, dest.top + action.points[i].y * h)
+          }
+          canvas.drawPath(p, drawPaint)
+        }
+        TOOL_RECT -> {
+          drawPaint.color = action.color
+          drawPaint.alpha = 255
+          drawPaint.strokeWidth = (unit * 0.0085f).coerceAtLeast(3f)
+          val r = RectF(
+            dest.left + min(action.x1, action.x2) * w,
+            dest.top + min(action.y1, action.y2) * h,
+            dest.left + max(action.x1, action.x2) * w,
+            dest.top + max(action.y1, action.y2) * h,
+          )
+          canvas.drawRoundRect(r, 4f, 4f, drawPaint)
+        }
+        TOOL_ARROW -> {
+          drawPaint.color = action.color
+          drawPaint.alpha = 255
+          val sw = (unit * 0.009f).coerceAtLeast(3.5f)
+          drawPaint.strokeWidth = sw
+          val sx = dest.left + action.x1 * w
+          val sy = dest.top + action.y1 * h
+          val ex = dest.left + action.x2 * w
+          val ey = dest.top + action.y2 * h
+          canvas.drawLine(sx, sy, ex, ey, drawPaint)
+          val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+          val headLen = sw * 4.2f
+          val wing = Math.toRadians(28.0)
+          val xA = ex - (headLen * cos(angle - wing)).toFloat()
+          val yA = ey - (headLen * sin(angle - wing)).toFloat()
+          val xB = ex - (headLen * cos(angle + wing)).toFloat()
+          val yB = ey - (headLen * sin(angle + wing)).toFloat()
+          canvas.drawLine(ex, ey, xA, yA, drawPaint)
+          canvas.drawLine(ex, ey, xB, yB, drawPaint)
+        }
+        TOOL_MOSAIC -> {
+          val nLeft = min(action.x1, action.x2)
+          val nTop = min(action.y1, action.y2)
+          val nRight = max(action.x1, action.x2)
+          val nBottom = max(action.y1, action.y2)
+          val block = (unit * 0.028f).coerceAtLeast(8f)
+          var y = dest.top + nTop * h
+          val yEnd = dest.top + nBottom * h
+          val xStart = dest.left + nLeft * w
+          val xEnd = dest.left + nRight * w
+          while (y < yEnd) {
+            var x = xStart
+            while (x < xEnd) {
+              val bx = (((x - dest.left) / w) * baseBitmap.width).toInt().coerceIn(0, baseBitmap.width - 1)
+              val by = (((y - dest.top) / h) * baseBitmap.height).toInt().coerceIn(0, baseBitmap.height - 1)
+              mosaicPaint.color = baseBitmap.getPixel(bx, by)
+              canvas.drawRect(x, y, min(x + block, xEnd), min(y + block, yEnd), mosaicPaint)
+              x += block
+            }
+            y += block
+          }
+        }
+      }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      super.onDraw(canvas)
+      if (imgDest.width() <= 1f) updateImageRect()
+      canvas.drawBitmap(sourceBitmap, null, imgDest, bitmapPaint)
+      for (a in actions) drawActionOn(canvas, a, imgDest, sourceBitmap)
+      activeAction?.let { drawActionOn(canvas, it, imgDest, sourceBitmap) }
+
+      cropRect?.let { r ->
+        val cLeft = imgDest.left + r.left * imgDest.width()
+        val cTop = imgDest.top + r.top * imgDest.height()
+        val cRight = imgDest.left + r.right * imgDest.width()
+        val cBottom = imgDest.top + r.bottom * imgDest.height()
+        canvas.drawRect(imgDest.left, imgDest.top, imgDest.right, cTop, dimPaint)
+        canvas.drawRect(imgDest.left, cBottom, imgDest.right, imgDest.bottom, dimPaint)
+        canvas.drawRect(imgDest.left, cTop, cLeft, cBottom, dimPaint)
+        canvas.drawRect(cRight, cTop, imgDest.right, cBottom, dimPaint)
+        canvas.drawRect(cLeft, cTop, cRight, cBottom, cropBorderPaint)
+      }
+    }
+
+    fun undo(): Boolean {
+      if (actions.isNotEmpty()) {
+        actions.removeAt(actions.lastIndex)
+        invalidate()
+        return true
+      }
+      if (cropRect != null) {
+        cropRect = null
+        invalidate()
+        return true
+      }
+      return false
+    }
+
+    fun renderOutputBitmap(): Bitmap {
+      val full = sourceBitmap.copy(Bitmap.Config.ARGB_8888, true)
+      val canvas = Canvas(full)
+      val fullDest = RectF(0f, 0f, full.width.toFloat(), full.height.toFloat())
+      for (a in actions) {
+        drawActionOn(canvas, a, fullDest, sourceBitmap)
+      }
+      val cr = cropRect ?: return full
+      val left = (cr.left * full.width).toInt().coerceIn(0, full.width - 2)
+      val top = (cr.top * full.height).toInt().coerceIn(0, full.height - 2)
+      val right = (cr.right * full.width).toInt().coerceIn(left + 2, full.width)
+      val bottom = (cr.bottom * full.height).toInt().coerceIn(top + 2, full.height)
+      val cropped = Bitmap.createBitmap(full, left, top, right - left, bottom - top)
+      if (cropped !== full) full.recycle()
+      return cropped
+    }
+  }
+
+  private fun dp(context: Context, v: Float): Int =
+    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, context.resources.displayMetrics).toInt()
+
+  private fun statusBarTopPx(context: Context): Int {
+    val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+    val h = if (resId > 0) context.resources.getDimensionPixelSize(resId) else dp(context, 34f)
+    return h.coerceAtLeast(dp(context, 28f))
+  }
+
+  fun create(
+    context: Context,
+    imagePath: String,
+    onCancel: () -> Unit,
+    onSaved: (String) -> Unit,
+  ): View? {
+    val bitmap = try {
+      BitmapFactory.decodeFile(imagePath)
+    } catch (_: Throwable) {
+      null
+    } ?: return null
+
+    val root = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      setBackgroundColor(Color.parseColor("#EB141715"))
+      setPadding(dp(context, 10f), statusBarTopPx(context) + dp(context, 8f), dp(context, 10f), dp(context, 18f))
+    }
+
+    val canvasView = AnnotateCanvasView(context, bitmap)
+
+    // 顶部操作条（取消 / 撤销 / 清裁剪 / 完成）
+    val topBar = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(dp(context, 10f), dp(context, 7f), dp(context, 10f), dp(context, 7f))
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#F5FAF7F0"))
+        cornerRadius = dp(context, 14f).toFloat()
+      }
+    }
+
+    fun makeTopBtn(label: String, primary: Boolean = false, onClick: () -> Unit): TextView = TextView(context).apply {
+      text = label
+      setTextColor(if (primary) Color.WHITE else Color.parseColor("#3D3D38"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+      typeface = if (primary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+      setPadding(dp(context, 11f), dp(context, 6f), dp(context, 11f), dp(context, 6f))
+      background = GradientDrawable().apply {
+        setColor(if (primary) Color.parseColor("#2D5A3D") else Color.parseColor("#ECE6D8"))
+        cornerRadius = dp(context, 9f).toFloat()
+      }
+      setOnClickListener { onClick() }
+    }
+
+    topBar.addView(makeTopBtn("取消") {
+      bitmap.recycle()
+      onCancel()
+    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+      rightMargin = dp(context, 8f)
+    })
+    topBar.addView(makeTopBtn("↩ 撤销") { canvasView.undo() })
+    topBar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+    topBar.addView(makeTopBtn("✓ 完成", primary = true) {
+      val outBmp = canvasView.renderOutputBitmap()
+      val outFile = File(context.cacheDir, "float_edit_\${System.currentTimeMillis()}.png")
+      val ok = try {
+        FileOutputStream(outFile).use { fos ->
+          outBmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
+          fos.flush()
+        }
+        true
+      } catch (_: Throwable) {
+        false
+      } finally {
+        outBmp.recycle()
+        bitmap.recycle()
+      }
+      if (ok && outFile.exists()) onSaved(outFile.absolutePath) else onCancel()
+    })
+
+    root.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    root.addView(canvasView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+    // 底部工具 + 色板条
+    val bottomDock = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#F5FAF7F0"))
+        cornerRadius = dp(context, 14f).toFloat()
+      }
+    }
+
+    val toolBtns = mutableListOf<Pair<Int, TextView>>()
+    fun refreshToolSelection() {
+      for ((toolId, tv) in toolBtns) {
+        val active = toolId == canvasView.currentTool
+        tv.setTextColor(if (active) Color.WHITE else Color.parseColor("#3D3D38"))
+        tv.background = GradientDrawable().apply {
+          setColor(if (active) Color.parseColor("#2D5A3D") else Color.parseColor("#EFEAE0"))
+          cornerRadius = dp(context, 9f).toFloat()
+        }
+      }
+    }
+
+    val toolRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    val toolDefs = listOf(
+      Pair(TOOL_CROP, "✂ 裁剪"),
+      Pair(TOOL_BRUSH, "✏ 画笔"),
+      Pair(TOOL_ARROW, "↗ 箭头"),
+      Pair(TOOL_RECT, "⬜ 框选"),
+      Pair(TOOL_HIGHLIGHTER, "🖍 荧光"),
+      Pair(TOOL_MOSAIC, "▦ 马赛克"),
+    )
+    for ((id, label) in toolDefs) {
+      val btn = TextView(context).apply {
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(context, 10f), dp(context, 6f), dp(context, 10f), dp(context, 6f))
+        setOnClickListener {
+          canvasView.currentTool = id
+          refreshToolSelection()
+        }
+      }
+      toolBtns.add(Pair(id, btn))
+      toolRow.addView(
+        btn,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          rightMargin = dp(context, 6f)
+        },
+      )
+    }
+    refreshToolSelection()
+    val toolScroll = HorizontalScrollView(context).apply {
+      isHorizontalScrollBarEnabled = false
+      addView(toolRow)
+    }
+    bottomDock.addView(toolScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    val colorRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER
+      setPadding(0, dp(context, 8f), 0, 0)
+    }
+    val colors = listOf(
+      Color.parseColor("#D93829"),
+      Color.parseColor("#E6A23C"),
+      Color.parseColor("#2D7A4D"),
+      Color.parseColor("#2563EB"),
+      Color.parseColor("#1F2421"),
+      Color.parseColor("#FFFFFF"),
+    )
+    val swatchViews = mutableListOf<Pair<Int, View>>()
+    fun refreshSwatches() {
+      for ((c, v) in swatchViews) {
+        val active = c == canvasView.currentColor
+        v.background = GradientDrawable().apply {
+          shape = GradientDrawable.OVAL
+          setColor(c)
+          setStroke(
+            dp(context, if (active) 2.5f else 1.2f).coerceAtLeast(1),
+            if (active) Color.parseColor("#2D5A3D") else Color.parseColor("#B8B4AA"),
+          )
+        }
+        v.scaleX = if (active) 1.18f else 1f
+        v.scaleY = if (active) 1.18f else 1f
+      }
+    }
+    val swatchSize = dp(context, 24f)
+    for (c in colors) {
+      val v = View(context).apply {
+        setOnClickListener {
+          canvasView.currentColor = c
+          if (canvasView.currentTool == TOOL_CROP) {
+            canvasView.currentTool = TOOL_BRUSH
+            refreshToolSelection()
+          }
+          refreshSwatches()
+        }
+      }
+      swatchViews.add(Pair(c, v))
+      colorRow.addView(
+        v,
+        LinearLayout.LayoutParams(swatchSize, swatchSize).apply {
+          leftMargin = dp(context, 7f)
+          rightMargin = dp(context, 7f)
+        },
+      )
+    }
+    refreshSwatches()
+    bottomDock.addView(colorRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    root.addView(bottomDock, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    return root
+  }
+}
+`;
+
 const files = [
   { name: "NativeDiagLogger.kt", content: nativeDiagLoggerKotlin },
   { name: "FloralAccessibilityService.kt", content: accessibilityServiceKotlin },
   { name: "FloatingMediaPickerActivity.kt", content: floatingMediaPickerKotlin },
+  { name: "FloatingImageEditor.kt", content: floatingImageEditorKotlin },
   { name: "ScreenCaptureService.kt", content: screenCaptureServiceKotlin },
   { name: "MainActivity.kt", content: mainActivityKotlin },
   { name: "FloatingBubbleService.kt", content: floatingServiceKotlin },

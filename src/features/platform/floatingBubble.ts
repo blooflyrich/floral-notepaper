@@ -3,6 +3,8 @@
 
 export interface PendingQuickNote {
   id?: string;
+  targetNoteId?: string;
+  updateMode?: "replace" | "append" | "open";
   title?: string;
   text: string;
   imagePaths?: string[];
@@ -106,6 +108,14 @@ export function takePendingQuickNotes(): PendingQuickNote[] {
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
       .map((item) => ({
         id: typeof item.id === "string" ? item.id : undefined,
+        targetNoteId:
+          typeof item.targetNoteId === "string" && item.targetNoteId.trim().length > 0
+            ? item.targetNoteId.trim()
+            : undefined,
+        updateMode:
+          item.updateMode === "replace" || item.updateMode === "append" || item.updateMode === "open"
+            ? item.updateMode
+            : undefined,
         title: typeof item.title === "string" ? item.title : undefined,
         text: typeof item.text === "string" ? item.text : "",
         imagePaths: Array.isArray(item.imagePaths)
