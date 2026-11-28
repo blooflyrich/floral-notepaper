@@ -105,6 +105,13 @@ export function Tile({
     ...(rotation ? { transform: `rotate(${rotation}deg)` } : {}),
     ...style,
   };
+  const hasHtmlContent = useMemo(
+    () =>
+      /<\s*(?:div|span|table|br|p|center|font|u|mark|img|audio|source|section|blockquote|h[1-6])\b/i.test(
+        content,
+      ),
+    [content],
+  );
 
   return (
     <div
@@ -122,12 +129,12 @@ export function Tile({
           </div>
         )}
         {content ? (
-          renderMarkdown ? (
+          renderMarkdown || hasHtmlContent ? (
             <div style={{ color: contentColor }}>
               <MarkdownPreview
                 content={content}
                 fontSize={fontSize}
-                renderHtml={false}
+                renderHtml={hasHtmlContent}
                 imageBaseDir={imageBaseDir}
                 onContentChange={onContentChange}
               />

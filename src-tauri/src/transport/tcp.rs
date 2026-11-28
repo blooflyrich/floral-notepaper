@@ -17,8 +17,9 @@ use crate::transport::{
     peer::Peer,
 };
 
-/// 单帧上限，与 sync::envelope::MAX_FRAME_BYTES 对齐。
-const MAX_FRAME: usize = 32 * 1024 * 1024;
+/// 单帧上限：在 sync::envelope::MAX_FRAME_BYTES（32MB 明文）基础上预留加密头尾开销
+///（4B 内层长度 + 12B Nonce + 16B Poly1305 Tag），避免贴近上限的合法加密帧被 TCP 层拦截。
+const MAX_FRAME: usize = 32 * 1024 * 1024 + 4096;
 
 /// 基于 TCP 的字节通道。
 pub struct TcpChannel {

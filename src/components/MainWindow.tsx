@@ -1054,11 +1054,14 @@ export function MainWindow({
                   if (saveStateRef.current === "dirty" || saveStateRef.current === "saving") {
                     return;
                   }
+                  const nextKind: NoteKind = note.kind === "plain" ? "plain" : "markdown";
                   titleValueRef.current = note.title;
                   contentValueRef.current = note.content;
+                  noteKindRef.current = nextKind;
                   saveStateRef.current = "saved";
                   setTitle(note.title);
                   setContent(note.content);
+                  setNoteKind(nextKind);
                   setSaveState("saved");
                 })
                 .catch(() => undefined);
@@ -1122,12 +1125,33 @@ export function MainWindow({
       if (imagePaths.length > 0 && selectedIdRef.current && !isExternalRef.current) {
         const noteId = selectedIdRef.current;
         void (async () => {
-          const textarea = contentRef.current;
-          if (!textarea) return;
           try {
             const rels = await Promise.all(imagePaths.map((p) => saveImageFromPath(noteId, p)));
-            const markdown = rels.map((rel) => `![](${rel})`).join("\n");
-            insertTextAtCursor(textarea, setContent, markdown);
+            if (noteKindRef.current === "plain") {
+              const html = rels.map((rel) => mediaSnippet("image", rel)).join("");
+              if (richEditorRef.current) {
+                richEditorRef.current.insertHtml(html);
+              } else {
+                setContent((prev) => {
+                  const next = prev + html;
+                  contentValueRef.current = next;
+                  return next;
+                });
+              }
+            } else {
+              const markdown = rels.map((rel) => `![](${rel})`).join("\n");
+              const textarea = contentRef.current;
+              if (textarea) {
+                insertTextAtCursor(textarea, setContent, markdown);
+              } else {
+                setContent((prev) => {
+                  const prefix = prev.length > 0 && !prev.endsWith("\n") ? "\n\n" : "";
+                  const next = `${prev}${prefix}${markdown}\n`;
+                  contentValueRef.current = next;
+                  return next;
+                });
+              }
+            }
             saveStateRef.current = "dirty";
             setSaveState("dirty");
           } catch (error) {
@@ -1797,6 +1821,21 @@ export function MainWindow({
     try {
       await renameCategory(oldName, newName);
       await refreshNotes();
+      const childPrefix = `${oldName}/`;
+      setActiveCategory((current) => {
+        if (current === oldName) return newName;
+        if (current.startsWith(childPrefix)) return `${newName}/${current.slice(childPrefix.length)}`;
+        return current;
+      });
+      setCollapsedCategories((prev) => {
+        const next = new Set<string>();
+        for (const cat of prev) {
+          if (cat === oldName) next.add(newName);
+          else if (cat.startsWith(childPrefix)) next.add(`${newName}/${cat.slice(childPrefix.length)}`);
+          else next.add(cat);
+        }
+        return next;
+      });
       setRenamingCategory(null);
       setRenameCategoryValue("");
     } catch (error) {
@@ -1808,7 +1847,7 @@ export function MainWindow({
     try {
       await deleteCategory(name);
       await refreshNotes();
-      if (activeCategory === name) {
+      if (activeCategory === name || activeCategory.startsWith(`${name}/`)) {
         setActiveCategory("");
       }
     } catch (error) {
@@ -1828,11 +1867,13 @@ export function MainWindow({
     });
   };
 
-  const markDirty = () => {
-    if (!selectedId) return;
+  const markDirty = useCallback(() => {
+    // 用 ref 判断：在空白态直接插图/录音自动新建笔记时，applyNote 已更新 ref，
+    // 但当前异步帧内 selectedId state 尚未重渲染，读旧闭包会漏标 dirty 导致不自动保存。
+    if (!selectedIdRef.current) return;
     saveStateRef.current = "dirty";
     setSaveState("dirty");
-  };
+  }, []);
 
   /** 点击预览中的图片：加载为 dataUrl 并打开编辑画布。 */
   const handleImageClick = useCallback(
@@ -1911,8 +1952,12 @@ export function MainWindow({
         } catch {
           // 原图保存失败不阻断编辑结果保存
         }
-        // 替换正文中该图片的引用（第一个匹配）
-        setContent((prev) => prev.replace(imageEditSession.src, ref));
+        // 替换正文中该图片的引用（第一个匹配），并同步 ref 避免立即 Ctrl+S 读到旧快照
+        setContent((prev) => {
+          const next = prev.replace(imageEditSession.src, ref);
+          contentValueRef.current = next;
+          return next;
+        });
         markDirty();
         setImageEditSession(null);
         showToast(t("imageEditor.saved", { defaultValue: "图片已保存" }), "info");
@@ -1920,7 +1965,7 @@ export function MainWindow({
         showToast(getErrorMessage(err), "error");
       }
     },
-    [imageEditSession, t],
+    [imageEditSession, markDirty, t],
   );
 
   /** 恢复原图：把 originals/ 中的字节另存为新附件并替换引用。 */
@@ -1931,7 +1976,11 @@ export function MainWindow({
       const bytes = imageEditSession.originalBytes ?? (await restoreOriginal(name));
       const ext = extensionFromSource(imageEditSession.src);
       const ref = await saveAttachment(new Uint8Array(bytes), ext);
-      setContent((prev) => prev.replace(imageEditSession.src, ref));
+      setContent((prev) => {
+        const next = prev.replace(imageEditSession.src, ref);
+        contentValueRef.current = next;
+        return next;
+      });
       markDirty();
       setImageEditSession(null);
       showToast(t("imageEditor.restored", { defaultValue: "已恢复原图" }), "info");
@@ -1941,7 +1990,7 @@ export function MainWindow({
         "error",
       );
     }
-  }, [imageEditSession, t]);
+  }, [imageEditSession, markDirty, t]);
 
   const ensureNoteSaved = useCallback(async (): Promise<string | null> => {
     if (selectedId) return selectedId;
@@ -1981,7 +2030,7 @@ export function MainWindow({
   const insertAudioPaths = useCallback(
     (paths: string[]) => {
       if (paths.length === 0) return;
-      if (isPlainNote) {
+      if (noteKindRef.current === "plain" && !isExternalRef.current) {
         richEditorRef.current?.insertHtml(
           paths.map((path) => mediaSnippet("audio", path)).join("<p><br></p>"),
         );
@@ -1991,12 +2040,19 @@ export function MainWindow({
           .map((path) => `\n\n<audio controls src="${path}"></audio>\n\n`)
           .join("");
         const textarea = contentRef.current;
-        if (textarea) insertTextAtCursor(textarea, setContent, snippet);
-        else setContent(content + snippet);
+        if (textarea) {
+          insertTextAtCursor(textarea, setContent, snippet);
+        } else {
+          setContent((prev) => {
+            const next = prev + snippet;
+            contentValueRef.current = next;
+            return next;
+          });
+        }
       }
       markDirty();
     },
-    [isPlainNote, content, markDirty],
+    [markDirty],
   );
 
   const audioInputRef = useRef<HTMLInputElement>(null);
@@ -2103,6 +2159,10 @@ export function MainWindow({
 
   const handleUndo = () => {
     if (!selectedId) return;
+    if (isPlainNote) {
+      richEditorRef.current?.undo();
+      return;
+    }
     const textarea = contentRef.current;
     if (runEditorCommand(textarea, "undo")) {
       setContent(textarea?.value ?? content);
@@ -2112,6 +2172,10 @@ export function MainWindow({
 
   const handleRedo = () => {
     if (!selectedId) return;
+    if (isPlainNote) {
+      richEditorRef.current?.redo();
+      return;
+    }
     const textarea = contentRef.current;
     if (runEditorCommand(textarea, "redo")) {
       setContent(textarea?.value ?? content);
@@ -3520,7 +3584,8 @@ export function MainWindow({
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
-                    contentRef.current?.focus();
+                    if (isPlainNote) richEditorRef.current?.focus();
+                    else contentRef.current?.focus();
                   }
                 }}
                 placeholder={t("common.untitledNote", { defaultValue: "无标题笔记" })}
@@ -3746,6 +3811,7 @@ export function MainWindow({
                             fontSize={settingsConfig?.fontSize ?? 14}
                             disabled={!selectedId}
                             onImageClick={(src) => void handleImageClick(src)}
+                            onPasteFiles={(files) => void processImageFiles(files)}
                             onContentReady={handleContentReady}
                             placeholder={t("main.editor.contentPlaceholder", {
                               defaultValue: "开始写作……",

@@ -92,12 +92,13 @@ export function marqueeSelect(
   boxes: readonly BoundingBox[],
   marquee: Rect,
   shiftKey: boolean,
+  current: ReadonlySet<string> = new Set(),
 ): Set<string> {
   const x1 = Math.min(marquee.x, marquee.x + marquee.width);
   const x2 = Math.max(marquee.x, marquee.x + marquee.width);
   const y1 = Math.min(marquee.y, marquee.y + marquee.height);
   const y2 = Math.max(marquee.y, marquee.y + marquee.height);
-  const hit = new Set<string>();
+  const hit = new Set<string>(shiftKey ? current : []);
   for (const { id, box } of boxes) {
     const bx1 = Math.min(box.x, box.x + box.width);
     const bx2 = Math.max(box.x, box.x + box.width);
@@ -108,7 +109,7 @@ export function marqueeSelect(
       hit.add(id);
     }
   }
-  return shiftKey ? hit : hit; // 框选本身就是重新确定选区
+  return hit;
 }
 
 /** 判断一次鼠标按下是否应当"落笔新建对象"。选择工具下永远为 false。 */

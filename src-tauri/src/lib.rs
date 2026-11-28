@@ -176,6 +176,7 @@ fn notes_import_markdown(
     let note = default_store()?
         .import_markdown_file(&PathBuf::from(path), &category.unwrap_or_default())?;
     let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
     Ok(note)
 }
 
@@ -243,6 +244,7 @@ fn categories_create(app: AppHandle, name: String) -> Result<(), AppError> {
 fn categories_rename(app: AppHandle, old_name: String, new_name: String) -> Result<(), AppError> {
     default_store()?.rename_category(&old_name, &new_name)?;
     let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
     Ok(())
 }
 
@@ -250,6 +252,7 @@ fn categories_rename(app: AppHandle, old_name: String, new_name: String) -> Resu
 fn categories_delete(app: AppHandle, name: String) -> Result<(), AppError> {
     default_store()?.delete_category(&name)?;
     let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
     Ok(())
 }
 
@@ -261,6 +264,7 @@ fn notes_move_category(
 ) -> Result<NoteMetadata, AppError> {
     let result = default_store()?.move_note_to_category(&id, &category)?;
     let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
     Ok(result)
 }
 
@@ -381,8 +385,11 @@ fn attachments_restore_original(name: String) -> Result<Vec<u8>, AppError> {
 }
 
 #[tauri::command]
-fn notes_migrate_images(id: String) -> Result<Note, AppError> {
-    default_store()?.migrate_note_images(&id)
+fn notes_migrate_images(app: AppHandle, id: String) -> Result<Note, AppError> {
+    let note = default_store()?.migrate_note_images(&id)?;
+    let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
+    Ok(note)
 }
 
 // ---------- 局域网同步命令（桌面与 Android 双端通用）----------

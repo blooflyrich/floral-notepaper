@@ -72,6 +72,10 @@ describe("工具状态机（需求 3.3）", () => {
     expect(marqueeSelect(boxes, { x: 60, y: 60, width: -60, height: -60 }, false)).toEqual(
       new Set(["in"]),
     );
+    // Shift 框选在已有选集基础上追加
+    expect(
+      marqueeSelect(boxes, { x: 0, y: 0, width: 50, height: 50 }, true, new Set(["existing"])),
+    ).toEqual(new Set(["existing", "in"]));
   });
 });
 

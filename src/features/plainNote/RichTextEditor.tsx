@@ -8,6 +8,30 @@ export interface RichTextEditorHandle {
   /** 在当前光标处插入一段 HTML（图片 / 录音），自动转换为可显示的 asset URL。 */
   insertHtml: (fragment: string) => void;
   focus: () => void;
+  undo: () => boolean;
+  redo: () => boolean;
+}
+
+const IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/svg+xml",
+]);
+
+function extractImageFiles(dataTransfer: DataTransfer | null): File[] {
+  if (!dataTransfer) return [];
+  const files: File[] = [];
+  for (let i = 0; i < dataTransfer.items.length; i += 1) {
+    const item = dataTransfer.items[i];
+    if (item.kind === "file" && IMAGE_MIME_TYPES.has(item.type)) {
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  return files;
 }
 
 interface RichTextEditorProps {
@@ -18,6 +42,8 @@ interface RichTextEditorProps {
   fontSize?: number;
   disabled?: boolean;
   onImageClick?: (storedSrc: string) => void;
+  /** 粘贴或拖入图片文件时交由外部落盘为独立图片，避免把巨型 base64 塞进正文。 */
+  onPasteFiles?: (files: File[]) => void;
   /** 正文写入 DOM 完成首帧后触发，用于撤掉切换遮罩（不再等大图解码）。 */
   onContentReady?: () => void;
   placeholder?: string;
@@ -40,6 +66,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       fontSize = 14,
       disabled,
       onImageClick,
+      onPasteFiles,
       onContentReady,
       placeholder,
     },
@@ -124,6 +151,32 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         focus() {
           divRef.current?.focus();
         },
+        undo() {
+          const el = divRef.current;
+          if (!el || disabled) return false;
+          el.focus();
+          let ok = false;
+          try {
+            ok = document.execCommand("undo");
+          } catch {
+            ok = false;
+          }
+          if (ok) readBack();
+          return ok;
+        },
+        redo() {
+          const el = divRef.current;
+          if (!el || disabled) return false;
+          el.focus();
+          let ok = false;
+          try {
+            ok = document.execCommand("redo");
+          } catch {
+            ok = false;
+          }
+          if (ok) readBack();
+          return ok;
+        },
       }),
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [imageBaseDir, disabled, onChange],
@@ -147,6 +200,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           if (stored) onImageClick(stored);
         }}
         onPaste={(event) => {
+          if (disabled) return;
+          // 优先拦截截图 / 复制的图片文件，统一走本地独立文件落盘，绝不直接写入几百 KB base64。
+          const imageFiles = extractImageFiles(event.clipboardData);
+          if (imageFiles.length > 0 && onPasteFiles) {
+            event.preventDefault();
+            onPasteFiles(imageFiles);
+            return;
+          }
           // 粘贴网页富文本时先阻止，交给浏览器插入纯文本，避免把任意 HTML
           // （含 on* 事件、远程追踪图片）直接带进笔记正文。
           const html = event.clipboardData.getData("text/html");
@@ -161,7 +222,24 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           }
           readBack();
         }}
-        onDrop={(event) => event.preventDefault()}
+        onDragOver={(event) => {
+          if (disabled || !onPasteFiles) return;
+          const hasImage = Array.from(event.dataTransfer.items).some(
+            (item) => item.kind === "file" && IMAGE_MIME_TYPES.has(item.type),
+          );
+          if (hasImage) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (disabled || !onPasteFiles) return;
+          const imageFiles = extractImageFiles(event.dataTransfer);
+          if (imageFiles.length > 0) {
+            onPasteFiles(imageFiles);
+          }
+        }}
       />
     );
   },

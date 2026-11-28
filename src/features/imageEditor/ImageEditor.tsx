@@ -97,8 +97,19 @@ export function ImageEditor({
   const [stroke, setStroke] = useState("#c0392b");
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [drawing, setDrawing] = useState<EditorObject | null>(null);
-  const [marquee, setMarquee] = useState<{ start: Point; current: Point } | null>(null);
+  const [marquee, setMarquee] = useState<{
+    start: Point;
+    current: Point;
+    shiftKey: boolean;
+    baseSelection: Set<string>;
+  } | null>(null);
   const [crop, setCrop] = useState(false);
+  const [cropRect, setCropRect] = useState<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const [rotation, setRotation] = useState(0);
 
   /** 文字输入浮层：新建时 id 为空，双击已有文字时带上对象 id。 */
@@ -112,7 +123,11 @@ export function ImageEditor({
   const trRef = useRef<Konva.Transformer>(null);
   const imageNodeRef = useRef<Konva.Image>(null);
   const layerRef = useRef<Konva.Layer>(null);
+  const cropLayerRef = useRef<Konva.Layer>(null);
+  const cropRectRef = useRef<Konva.Rect>(null);
+  const cropTrRef = useRef<Konva.Transformer>(null);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
+  const [drawSize, setDrawSize] = useState({ width: 720, height: 520 });
   const [stageSize, setStageSize] = useState({ width: 720, height: 520 });
 
   /** 弹出文字输入框；x/y 只用于新建对象，浮层本身固定在视口居中。 */
@@ -182,26 +197,82 @@ export function ImageEditor({
     img.crossOrigin = "anonymous";
     img.onload = () => {
       setImage(img);
-      const maxW = 720;
-      const maxH = 480;
-      const scale = Math.min(maxW / img.width, maxH / img.height, 1);
-      setStageSize({
-        width: Math.max(320, Math.round(img.width * scale)),
-        height: Math.max(240, Math.round(img.height * scale)),
-      });
     };
     img.src = imageSrc;
   }, [imageSrc]);
 
+  // 根据底图原始宽高与当前旋转角度计算外接盒与画布尺寸，杜绝 90°/270° 旋转裁边
+  useEffect(() => {
+    if (!image) return;
+    const rad = (rotation * Math.PI) / 180;
+    const absCos = Math.abs(Math.cos(rad));
+    const absSin = Math.abs(Math.sin(rad));
+    const rawW = Math.max(1, image.width);
+    const rawH = Math.max(1, image.height);
+    const boundW = rawW * absCos + rawH * absSin;
+    const boundH = rawW * absSin + rawH * absCos;
+    const maxW = 720;
+    const maxH = 480;
+    const scale = Math.min(maxW / boundW, maxH / boundH, 1);
+    const nextDrawW = Math.max(1, Math.round(rawW * scale));
+    const nextDrawH = Math.max(1, Math.round(rawH * scale));
+    const nextStageW = Math.max(320, Math.round(boundW * scale));
+    const nextStageH = Math.max(240, Math.round(boundH * scale));
+    setDrawSize({
+      width: image.width >= 320 || image.height >= 240 ? nextDrawW : Math.max(nextDrawW, Math.round(nextStageW * (rawW / boundW))),
+      height: image.width >= 320 || image.height >= 240 ? nextDrawH : Math.max(nextDrawH, Math.round(nextStageH * (rawH / boundH))),
+    });
+    setStageSize({ width: nextStageW, height: nextStageH });
+  }, [image, rotation]);
+
+  // 裁剪框初始化与画布尺寸夹紧
+  useEffect(() => {
+    if (!crop) {
+      setCropRect(null);
+      return;
+    }
+    setCropRect((prev) => {
+      if (!prev) {
+        const x = Math.round(stageSize.width * 0.1);
+        const y = Math.round(stageSize.height * 0.1);
+        return {
+          x,
+          y,
+          width: Math.max(32, stageSize.width - x * 2),
+          height: Math.max(32, stageSize.height - y * 2),
+        };
+      }
+      const x = Math.min(Math.max(0, prev.x), Math.max(0, stageSize.width - 32));
+      const y = Math.min(Math.max(0, prev.y), Math.max(0, stageSize.height - 32));
+      return {
+        x,
+        y,
+        width: Math.min(Math.max(32, prev.width), stageSize.width - x),
+        height: Math.min(Math.max(32, prev.height), stageSize.height - y),
+      };
+    });
+  }, [crop, stageSize.width, stageSize.height]);
+
+  useEffect(() => {
+    if (!crop || !cropTrRef.current || !cropRectRef.current) return;
+    cropTrRef.current.nodes([cropRectRef.current]);
+    cropTrRef.current.getLayer()?.batchDraw();
+  }, [crop, cropRect]);
+
   // Transformer 跟随选中的对象节点
   useEffect(() => {
     if (!trRef.current || !layerRef.current) return;
+    if (crop) {
+      trRef.current.nodes([]);
+      trRef.current.getLayer()?.batchDraw();
+      return;
+    }
     const nodes = layerRef.current
       .find((node: Konva.Node) => typeof node.id() === "string" && selected.has(node.id()))
       .filter((node) => node.getClassName() !== "Transformer");
     trRef.current.nodes(nodes);
     trRef.current.getLayer()?.batchDraw();
-  }, [selected, objects]);
+  }, [selected, objects, crop]);
 
   const pointerPos = useCallback((): Point => {
     const stage = stageRef.current;
@@ -212,9 +283,33 @@ export function ImageEditor({
 
   const objectBoxes = useMemo(
     () =>
-      objects
-        .filter((o) => o.kind === "rect" || o.kind === "ellipse" || o.kind === "text")
-        .map((o) => ({
+      objects.map((o) => {
+        if ((o.kind === "brush" || o.kind === "arrow") && o.points && o.points.length >= 2) {
+          const ox = o.x ?? 0;
+          const oy = o.y ?? 0;
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          for (let i = 0; i + 1 < o.points.length; i += 2) {
+            const px = ox + o.points[i];
+            const py = oy + o.points[i + 1];
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+          return {
+            id: o.id,
+            box: {
+              x: minX,
+              y: minY,
+              width: Math.max(4, maxX - minX),
+              height: Math.max(4, maxY - minY),
+            },
+          };
+        }
+        return {
           id: o.id,
           box: {
             x: o.x ?? 0,
@@ -222,13 +317,14 @@ export function ImageEditor({
             width: o.width ?? 10,
             height: o.height ?? 10,
           },
-        })),
+        };
+      }),
     [objects],
   );
 
   const handleMouseDown = (e: KonvaEventObject<MouseEvent>) => {
-    // 文字输入浮层打开期间画布不响应，避免一次失焦确认顺带又放置一个文字对象。
-    if (textEdit) return;
+    // 文字输入浮层或裁剪框调整期间画布不响应普通落笔/点选。
+    if (textEdit || crop) return;
     const pos = pointerPos();
     const targetIsStage = e.target === e.target.getStage() || e.target === imageNodeRef.current;
     const shift = e.evt.shiftKey;
@@ -240,8 +336,9 @@ export function ImageEditor({
       // v1.3.4：Transformer 的边框 / 锚点没有业务 id，点它们也要当「点空白」，
       // 否则空 id 或旧选中集合会被保留，蓝色选框永远消不掉。
       if (targetIsStage || !id || cls === "Transformer" || parentCls === "Transformer") {
-        setSelected(new Set());
-        setMarquee({ start: pos, current: pos });
+        const baseSelection = shift ? new Set(selected) : new Set<string>();
+        setSelected(baseSelection);
+        setMarquee({ start: pos, current: pos, shiftKey: shift, baseSelection });
       } else {
         setSelected(applyObjectSelection(selected, id, shift));
       }
@@ -284,12 +381,19 @@ export function ImageEditor({
     const pos = pointerPos();
     if (marquee) {
       setMarquee({ ...marquee, current: pos });
-      setSelected(marqueeSelect(objectBoxes, {
-        x: marquee.start.x,
-        y: marquee.start.y,
-        width: pos.x - marquee.start.x,
-        height: pos.y - marquee.start.y,
-      }, false));
+      setSelected(
+        marqueeSelect(
+          objectBoxes,
+          {
+            x: marquee.start.x,
+            y: marquee.start.y,
+            width: pos.x - marquee.start.x,
+            height: pos.y - marquee.start.y,
+          },
+          marquee.shiftKey,
+          marquee.baseSelection,
+        ),
+      );
       return;
     }
     if (!drawing) return;
@@ -391,10 +495,14 @@ export function ImageEditor({
       objects.map((o) => {
         const node = layer.findOne(`#${o.id}`) as Konva.Node | undefined;
         if (!node) return o;
+        // Konva Ellipse 的 (x, y) 是中心点，而数据模型存左上角 (x, y)；
+        // 不还原会造成每次拖动后向右下偏移半个宽高。
+        const nextX = o.kind === "ellipse" ? node.x() - (o.width ?? 0) / 2 : node.x();
+        const nextY = o.kind === "ellipse" ? node.y() - (o.height ?? 0) / 2 : node.y();
         return {
           ...o,
-          x: node.x(),
-          y: node.y(),
+          x: nextX,
+          y: nextY,
           rotation: node.rotation(),
           scaleX: node.scaleX(),
           scaleY: node.scaleY(),
@@ -406,8 +514,24 @@ export function ImageEditor({
   const handleSave = () => {
     const stage = stageRef.current;
     if (!stage) return;
-    // 合成底图 + 对象层为一个 PNG data URL。
-    const dataUrl = stage.toDataURL({ pixelRatio: 2 });
+    // 导出前同步隐藏选中控制点与裁剪遮罩层，避免把蓝色选框或锚点画进成品 PNG。
+    trRef.current?.nodes([]);
+    cropLayerRef.current?.visible(false);
+    layerRef.current?.draw();
+    cropLayerRef.current?.draw();
+    const exportConfig: Parameters<Konva.Stage["toDataURL"]>[0] =
+      crop && cropRect
+        ? {
+            x: Math.round(cropRect.x),
+            y: Math.round(cropRect.y),
+            width: Math.max(1, Math.round(cropRect.width)),
+            height: Math.max(1, Math.round(cropRect.height)),
+            pixelRatio: 2,
+          }
+        : { pixelRatio: 2 };
+    const dataUrl = stage.toDataURL(exportConfig);
+    cropLayerRef.current?.visible(true);
+    cropLayerRef.current?.draw();
     onSave(dataUrl, objects);
   };
 
@@ -518,13 +642,13 @@ export function ImageEditor({
               <KImage
                 ref={imageNodeRef}
                 image={image}
-                width={stageSize.width}
-                height={stageSize.height}
+                width={drawSize.width}
+                height={drawSize.height}
                 rotation={rotation}
-                offsetX={rotation ? stageSize.width / 2 : 0}
-                offsetY={rotation ? stageSize.height / 2 : 0}
-                x={rotation ? stageSize.width / 2 : 0}
-                y={rotation ? stageSize.height / 2 : 0}
+                offsetX={drawSize.width / 2}
+                offsetY={drawSize.height / 2}
+                x={stageSize.width / 2}
+                y={stageSize.height / 2}
               />
             )}
           </Layer>
@@ -617,6 +741,91 @@ export function ImageEditor({
               }
             />
           </Layer>
+          {crop && cropRect && (
+            <Layer ref={cropLayerRef}>
+              {/* 四周半透明遮罩突出保留区 */}
+              <Rect x={0} y={0} width={stageSize.width} height={cropRect.y} fill="rgba(0,0,0,0.42)" listening={false} />
+              <Rect
+                x={0}
+                y={cropRect.y + cropRect.height}
+                width={stageSize.width}
+                height={Math.max(0, stageSize.height - cropRect.y - cropRect.height)}
+                fill="rgba(0,0,0,0.42)"
+                listening={false}
+              />
+              <Rect x={0} y={cropRect.y} width={cropRect.x} height={cropRect.height} fill="rgba(0,0,0,0.42)" listening={false} />
+              <Rect
+                x={cropRect.x + cropRect.width}
+                y={cropRect.y}
+                width={Math.max(0, stageSize.width - cropRect.x - cropRect.width)}
+                height={cropRect.height}
+                fill="rgba(0,0,0,0.42)"
+                listening={false}
+              />
+              <Rect
+                ref={cropRectRef}
+                x={cropRect.x}
+                y={cropRect.y}
+                width={cropRect.width}
+                height={cropRect.height}
+                stroke="#ffffff"
+                strokeWidth={1.5}
+                dash={[6, 4]}
+                draggable
+                dragBoundFunc={(pos) => ({
+                  x: Math.min(Math.max(0, pos.x), Math.max(0, stageSize.width - cropRect.width)),
+                  y: Math.min(Math.max(0, pos.y), Math.max(0, stageSize.height - cropRect.height)),
+                })}
+                onDragEnd={(e) => {
+                  const nx = Math.min(Math.max(0, e.target.x()), Math.max(0, stageSize.width - cropRect.width));
+                  const ny = Math.min(Math.max(0, e.target.y()), Math.max(0, stageSize.height - cropRect.height));
+                  setCropRect((prev) => (prev ? { ...prev, x: nx, y: ny } : prev));
+                }}
+                onTransformEnd={() => {
+                  const node = cropRectRef.current;
+                  if (!node) return;
+                  const rawW = node.width() * node.scaleX();
+                  const rawH = node.height() * node.scaleY();
+                  node.scaleX(1);
+                  node.scaleY(1);
+                  const nx = Math.min(Math.max(0, node.x()), Math.max(0, stageSize.width - 32));
+                  const ny = Math.min(Math.max(0, node.y()), Math.max(0, stageSize.height - 32));
+                  const nw = Math.min(Math.max(32, rawW), stageSize.width - nx);
+                  const nh = Math.min(Math.max(32, rawH), stageSize.height - ny);
+                  node.position({ x: nx, y: ny });
+                  node.size({ width: nw, height: nh });
+                  setCropRect({ x: nx, y: ny, width: nw, height: nh });
+                }}
+              />
+              <Transformer
+                ref={cropTrRef}
+                rotateEnabled={false}
+                keepRatio={false}
+                enabledAnchors={[
+                  "top-left",
+                  "top-center",
+                  "top-right",
+                  "middle-left",
+                  "middle-right",
+                  "bottom-left",
+                  "bottom-center",
+                  "bottom-right",
+                ]}
+                boundBoxFunc={(oldBox, newBox) => {
+                  if (newBox.width < 32 || newBox.height < 32) return oldBox;
+                  if (
+                    newBox.x < 0 ||
+                    newBox.y < 0 ||
+                    newBox.x + newBox.width > stageSize.width ||
+                    newBox.y + newBox.height > stageSize.height
+                  ) {
+                    return oldBox;
+                  }
+                  return newBox;
+                }}
+              />
+            </Layer>
+          )}
         </Stage>
       </div>
       {/* v1.3.4：文字输入浮层挂到 body 并在视口居中，彻底脱离画布坐标系、

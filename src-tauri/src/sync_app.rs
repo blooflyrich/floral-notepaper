@@ -241,14 +241,16 @@ impl SyncRuntime {
     }
 
     pub fn set_enabled(&self, enabled: bool) -> Result<(), String> {
-        {
+        let was_enabled = {
             let mut s = self.settings.write().map_err(|e| e.to_string())?;
+            let prev = s.enabled;
             s.enabled = enabled;
-        }
+            prev
+        };
         save_settings(&self.settings_path, &self.settings)?;
-        if enabled {
+        if enabled && !was_enabled {
             self.start_runtime();
-        } else {
+        } else if !enabled && was_enabled {
             // 关闭后完全不广播、不监听、不连接：取消去抖与后台周期任务 + 停循环。
             if let Ok(mut guard) = self.debounce_task.lock() {
                 if let Some(handle) = guard.take() {

@@ -120,40 +120,64 @@ export function toDisplayHtml(
   });
 }
 
+function isAssetProtocolUrl(value: string): boolean {
+  return /^(?:asset:\/\/|https?:\/\/asset\.localhost\/)/i.test(value);
+}
+
+function recoverRelativeMediaFromAssetUrl(value: string): string | null {
+  if (!isAssetProtocolUrl(value)) return null;
+  let decoded = value;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    decoded = value;
+  }
+  const normalized = decoded.replace(/\\/g, "/");
+  const match = normalized.match(/(?:^|\/)((?:images|audio|attachments)\/[^?#]+)$/i);
+  return match ? match[1] : null;
+}
+
 /**
- * contenteditable 的 innerHTML → 存储态 HTML：还原相对路径、去掉浏览器
- * 附加的临时属性与所有 on* 事件属性，避免把不可信 HTML 存进笔记正文。
+ * contenteditable 的 innerHTML → 存储态 HTML：还原相对路径、按白名单去掉浏览器
+ * 或骨架屏附加的临时属性（style / loading / decoding / class）与所有 on* 事件属性，
+ * 避免把不可信 HTML 或半透明骨架态存进笔记正文并污染同步哈希。
  */
 export function toStoredHtml(displayHtml: string): string {
-  return displayHtml.replace(TAG_RE, (full, tagName: string, attrsRaw: string) => {
-    if (full.startsWith("</")) return full;
+  return stripBlocked(displayHtml).replace(TAG_RE, (full, tagName: string, attrsRaw: string) => {
+    const tag = tagName.toLowerCase();
+    if (full.startsWith("</")) {
+      return ALLOWED_TAGS.has(tag) ? `</${tag}>` : "";
+    }
+    if (!ALLOWED_TAGS.has(tag)) return "";
     const attrs = parseAttrs(attrsRaw);
     const original = attrs.find(([name]) => name === STORED_SRC_ATTR)?.[1];
+    const allowedForTag = ALLOWED_ATTRS[tag];
     const kept: string[] = [];
     for (const [name, value] of attrs) {
-      if (
-        name === STORED_SRC_ATTR ||
-        name.startsWith("on") ||
-        name === "contenteditable" ||
-        name === "spellcheck"
-      ) {
+      if (!allowedForTag?.has(name)) {
+        continue;
+      }
+      if (name === "href" && !isSafeExternalSrc(value)) {
         continue;
       }
       if (name === "src" && original) {
         kept.push(`src="${escapeAttr(original)}"`);
         continue;
       }
-      if (name === "src" && /^asset:\/\//i.test(value)) {
-        // 兜底：没有 data-floral-src 时，从 asset URL 尾部还原相对路径。
-        const match = value.match(/(?:^|\/)(images\/[^?#]+|audio\/[^?#]+|attachments\/[^?#]+)$/i);
-        if (match) {
-          kept.push(`src="${escapeAttr(match[1])}"`);
+      if (name === "src") {
+        // 兜底：没有 data-floral-src 时，从 asset:// 或 http(s)://asset.localhost/ 还原相对路径。
+        const recovered = recoverRelativeMediaFromAssetUrl(value);
+        if (recovered) {
+          kept.push(`src="${escapeAttr(recovered)}"`);
+          continue;
+        }
+        if (!LOCAL_SRC_RE.test(value) && !isSafeExternalSrc(value)) {
           continue;
         }
       }
       kept.push(value ? `${name}="${escapeAttr(value)}"` : name);
     }
-    return `<${tagName.toLowerCase()}${kept.length > 0 ? ` ${kept.join(" ")}` : ""}>`;
+    return `<${tag}${kept.length > 0 ? ` ${kept.join(" ")}` : ""}>`;
   });
 }
 

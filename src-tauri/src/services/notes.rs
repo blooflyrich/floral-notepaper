@@ -346,7 +346,15 @@ fn data_dir_from_notes_dir(notes_dir: &str) -> PathBuf {
     path.to_path_buf()
 }
 
-const DATA_DIR_ITEMS: [&str; 4] = ["metadata.json", "notes", "images", "backgrounds"];
+const DATA_DIR_ITEMS: [&str; 7] = [
+    "metadata.json",
+    "notes",
+    "images",
+    "backgrounds",
+    "attachments",
+    "audio",
+    "sync",
+];
 
 // 旧版无论 notesDir 指向哪里，metadata.json、images、backgrounds 都固定存放在旧主目录；
 // 数据目录解析到其他位置时必须一并带走，否则笔记内图片引用全部失效、created_at 丢失
@@ -410,7 +418,13 @@ fn rescue_loose_legacy_notes(legacy_base_dir: &Path, data_dir: &Path) {
                 if name.starts_with('.')
                     || matches!(
                         name.as_str(),
-                        "notes" | "images" | "backgrounds" | "updates"
+                        "notes"
+                            | "images"
+                            | "backgrounds"
+                            | "attachments"
+                            | "audio"
+                            | "sync"
+                            | "updates"
                     )
                 {
                     continue;
@@ -1497,10 +1511,12 @@ impl NoteStore {
 
     /// 同步认可的媒体根目录。图片与录音共用一条附件通道，正文引用原样保留：
     ///   - `images/_shared/<sha256>.png`、`images/<note_id>/<uuid>.png`
+    ///   - `attachments/<sha256>.<ext>`（图片编辑器保存结果与 base64 读时迁移产物；排除 `originals/`）
     ///   - `audio/<note_id>/<uuid>.webm`（录音 / 插入的音频文件）
-    pub(crate) fn sync_media_roots(&self) -> [(&'static str, PathBuf); 2] {
+    pub(crate) fn sync_media_roots(&self) -> [(&'static str, PathBuf); 3] {
         [
             ("images", self.data_dir.join("images")),
+            ("attachments", self.data_dir.join("attachments")),
             ("audio", self.data_dir.join("audio")),
         ]
     }
@@ -1530,8 +1546,14 @@ impl NoteStore {
         }
         let allowed = match parts[0] {
             "images" => IMAGE_EXT,
+            "attachments" => {
+                if parts.len() != 2 {
+                    return Err(reject("attachments 下只允许单层图片文件，不跨端同步 originals/"));
+                }
+                IMAGE_EXT
+            }
             "audio" => AUDIO_EXT,
-            _ => return Err(reject("只允许 images/ 或 audio/ 前缀")),
+            _ => return Err(reject("只允许 images/、attachments/ 或 audio/ 前缀")),
         };
         for part in &parts[1..] {
             if part.is_empty()
@@ -1560,7 +1582,7 @@ impl NoteStore {
             .fold(self.data_dir.clone(), |acc, part| acc.join(part)))
     }
 
-    /// 枚举本机 `images/` 与 `audio/` 下所有媒体，生成同步清单（路径 + 内容哈希 + 大小）。
+    /// 枚举本机 `images/`、`attachments/` 与 `audio/` 下所有媒体，生成同步清单（路径 + 内容哈希 + 大小）。
     /// 结果按路径排序，保证两端清单比较确定；读取失败的单文件跳过而不中断整轮。
     pub fn sync_list_media(&self) -> Result<Vec<AttachmentMeta>, AppError> {
         let mut out = Vec::new();
@@ -1584,8 +1606,9 @@ impl NoteStore {
                         format!("{rel_dir}/{name}")
                     };
                     if path.is_dir() {
-                        // 只允许根目录下再有一层（_shared 或 note_id）。
-                        if rel_dir.is_empty() {
+                        // images/ 与 audio/ 允许根目录下再有一层（_shared 或 note_id）；
+                        // attachments/ 只同步顶层内容寻址图片，跳过 originals/ 子目录。
+                        if prefix != "attachments" && rel_dir.is_empty() {
                             stack.push((path, rel_part));
                         }
                         continue;
@@ -1793,12 +1816,23 @@ impl NoteStore {
         fs::rename(&old_path, &new_path)?;
 
         let mut metadata_file = self.load_metadata()?;
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
         let child_prefix = format!("{old_name}/");
         for note in &mut metadata_file.notes {
-            if note.category == old_name {
-                note.category = new_name.to_string();
-            } else if let Some(tail) = note.category.strip_prefix(&child_prefix) {
-                note.category = format!("{new_name}/{tail}");
+            let next_cat = if note.category == old_name {
+                Some(new_name.to_string())
+            } else {
+                note.category
+                    .strip_prefix(&child_prefix)
+                    .map(|tail| format!("{new_name}/{tail}"))
+            };
+            if let Some(cat) = next_cat {
+                note.category = cat;
+                // 与 move_note_to_category 一致：分类重命名必须推进 LWW 时钟，
+                // 否则设备 ID 较小的一端在同步时会被对端的旧分类名反向覆盖。
+                let next_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+                note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
             }
         }
         self.save_metadata(&metadata_file)?;
@@ -1809,6 +1843,8 @@ impl NoteStore {
         let notes_dir = self.notes_dir();
         let category_path = notes_dir.join(name);
         let dir_exists = category_path.exists();
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
 
         if dir_exists {
             // Safety: ensure the category path is actually inside notes_dir
@@ -1839,6 +1875,8 @@ impl NoteStore {
                         fs::rename(&old_path, &new_path)?;
                     }
                     note.category = String::new();
+                    let next_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+                    note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
                 }
             }
             self.save_metadata(&metadata_file)?;
@@ -1854,6 +1892,8 @@ impl NoteStore {
             for note in &mut metadata_file.notes {
                 if note.category == name || note.category.starts_with(&child_prefix) {
                     note.category = String::new();
+                    let next_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+                    note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
                     changed = true;
                 }
             }
@@ -1933,7 +1973,7 @@ impl NoteStore {
             tile_double_click_to_edit: false,
             tile_save_returns_to_pin: false,
             tile_render_markdown: false,
-            render_html_markdown: false,
+            render_html_markdown: default_render_html_markdown(),
             split_scroll_sync: true,
             surface_width: None,
             surface_height: None,
@@ -2166,13 +2206,12 @@ impl NoteStore {
 
         self.scan_dir_for_notes(&notes_dir, "", &mut notes)?;
 
-        for entry in fs::read_dir(&notes_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_dir() {
-                let category = entry.file_name().to_string_lossy().to_string();
-                self.scan_dir_for_notes(&path, &category, &mut notes)?;
-            }
+        // v1.3.0 起分类支持 A/B/C 多级子目录，必须递归枚举全部层级，
+        // 否则 metadata.json 损坏重建时会丢掉二级及以上子目录中的笔记。
+        let mut categories = Vec::new();
+        collect_category_dirs(&notes_dir, "", &mut categories)?;
+        for category in categories {
+            self.scan_dir_for_notes(&notes_dir.join(&category), &category, &mut notes)?;
         }
 
         Ok(MetadataFile { notes })
@@ -2782,14 +2821,19 @@ fn cleanup_html_markup(content: &str) -> String {
     normalize_blank_lines(&out.replace("&nbsp;", " "))
 }
 
-/// 从 HTML 标签里读取属性值（支持单/双引号）。按属性名 + '=' 匹配，
-/// 避免把 `srcset` / `data-floral-image` 误判为 `src`。
+/// 从 HTML 标签里读取属性值（支持单/双引号）。校验前导词边界 + 属性名 + '='，
+/// 避免把 `srcset`、`data-floral-src` 或 `data-floral-image` 误判为 `src`。
 fn html_attr(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let mut pos = 0usize;
     while let Some(offset) = lower[pos..].find(name) {
         let at = pos + offset;
-        if tag.as_bytes().get(at + name.len()).copied() == Some(b'=') {
+        let valid_boundary = at > 0
+            && matches!(
+                tag.as_bytes()[at - 1],
+                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'/'
+            );
+        if valid_boundary && tag.as_bytes().get(at + name.len()).copied() == Some(b'=') {
             let rest = tag.get(at + name.len() + 1..)?.trim_start();
             let quote = rest.chars().next()?;
             if quote == '"' || quote == '\'' {
@@ -3033,7 +3077,7 @@ mod tests {
             tile_double_click_to_edit: true,
             tile_save_returns_to_pin: true,
             tile_render_markdown: false,
-            render_html_markdown: false,
+            render_html_markdown: default_render_html_markdown(),
             split_scroll_sync: true,
             surface_width: None,
             surface_height: None,
@@ -3742,5 +3786,101 @@ mod tests {
     #[test]
     fn render_html_markdown_defaults_to_true_for_new_configs() {
         assert!(default_render_html_markdown());
+        let store = test_store("default-config-html");
+        assert!(store.default_config().render_html_markdown);
+    }
+
+    #[test]
+    fn rebuild_metadata_recovers_multi_level_nested_category_notes() {
+        let store = test_store("repair-nested-categories");
+        let deep = store
+            .create_note(SaveNoteRequest {
+                kind: String::new(),
+                title: "深层分类笔记".into(),
+                content: "# 深层分类笔记\n内容".into(),
+                category: "交易笔记/Brahim/基础课程".into(),
+            })
+            .expect("create nested note");
+
+        fs::write(store.metadata_path(), "corrupted").expect("corrupt metadata");
+        let repaired = store.list_notes().expect("repair nested metadata");
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(repaired[0].id, deep.id);
+        assert_eq!(repaired[0].category, "交易笔记/Brahim/基础课程");
+    }
+
+    #[test]
+    fn rename_and_delete_category_advance_note_lww_clock() {
+        let store = test_store("category-lww-clock");
+        let created = store
+            .create_note(SaveNoteRequest {
+                kind: String::new(),
+                title: "分类时钟测试".into(),
+                content: "正文".into(),
+                category: "A/B".into(),
+            })
+            .expect("create categorized note");
+        let clock0 = store.sync_get_meta(&created.id).updated_at;
+
+        store.rename_category("A", "X").expect("rename parent category");
+        let meta1 = store.sync_get_meta(&created.id);
+        assert_eq!(meta1.category, "X/B");
+        assert!(meta1.updated_at > clock0, "重命名分类必须推进 LWW 时钟");
+
+        store.delete_category("X").expect("delete parent category");
+        let meta2 = store.sync_get_meta(&created.id);
+        assert_eq!(meta2.category, "");
+        assert!(meta2.updated_at > meta1.updated_at, "删除分类也必须推进 LWW 时钟");
+    }
+
+    #[test]
+    fn sync_list_media_includes_edited_attachments_and_skips_originals() {
+        let store = test_store("sync-media-attachments");
+        let ref_path = store.save_attachment(b"\x89PNG-edited", "png").expect("save attachment");
+        store
+            .save_original_image("backup.png", b"\x89PNG-original")
+            .expect("save original");
+
+        let list = store.sync_list_media().expect("list media");
+        let rel = ref_path.trim_start_matches('/');
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].path, rel);
+        assert!(store.safe_media_path("attachments/originals/backup.png").is_err());
+    }
+
+    #[test]
+    fn migrate_data_to_includes_attachments_audio_and_sync_dirs() {
+        let root = test_root("migrate-all-dirs");
+        let config_dir = root.join("config");
+        let data_dir = root.join("data");
+        let store = NoteStore::new(config_dir.clone(), data_dir.clone());
+        fs::create_dir_all(&config_dir).expect("create config dir");
+        write_json_atomic(&store.config_path(), &store.default_config()).expect("seed config");
+
+        let note = store
+            .create_note(SaveNoteRequest {
+                kind: "plain".into(),
+                title: "全量迁移".into(),
+                content: "<p>hi</p>".into(),
+                category: String::new(),
+            })
+            .expect("create note");
+        let att_ref = store.save_attachment(b"\x89PNG-att", "png").expect("save att");
+        let audio_rel = store.save_audio(&note.id, b"WEBM-audio", "webm").expect("save audio");
+        fs::create_dir_all(data_dir.join("sync")).expect("create sync dir");
+        fs::write(data_dir.join("sync").join("state.json"), r#"{"version":1,"deviceId":"d1"}"#)
+            .expect("write sync state");
+
+        let target = root.join("migrated");
+        let new_store = store.migrate_data_to(&target).expect("migrate all");
+        assert_eq!(new_store.get_attachment(&att_ref).expect("att after migrate"), b"\x89PNG-att");
+        assert!(target.join(&audio_rel).exists());
+        assert!(target.join("sync").join("state.json").exists());
+    }
+
+    #[test]
+    fn html_attr_ignores_data_floral_src_when_reading_src() {
+        let tag = r#"<img data-floral-src="http://asset.localhost/foo" src="images/_shared/real.png">"#;
+        assert_eq!(html_attr(tag, "src").as_deref(), Some("images/_shared/real.png"));
     }
 }

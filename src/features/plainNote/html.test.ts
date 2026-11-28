@@ -73,4 +73,15 @@ describe("普通笔记富文本正文", () => {
     expect(toDisplayHtml("", base, convert)).toBe("");
     expect(toStoredHtml("<p><br></p>").trim()).toBe("<p><br></p>");
   });
+
+  it("toStoredHtml 剥除骨架淡入临时 style / loading / decoding，且兼容 asset.localhost 还原", () => {
+    const skeletonHtml =
+      '<img data-floral-src="images/n1/a.png" src="http://asset.localhost/E%3A%5CY%5Cimages%5Cn1%5Ca.png" style="opacity: 0; min-height: 96px;" loading="eager" decoding="sync">' +
+      '<img src="http://asset.localhost/E%3A%5C%E8%8A%B1%E7%AC%BA%5Cattachments%5Cabc.png" style="opacity: 1;">';
+    const stored = toStoredHtml(skeletonHtml);
+    expect(stored).toBe('<img src="images/n1/a.png"><img src="attachments/abc.png">');
+    expect(stored).not.toContain("style=");
+    expect(stored).not.toContain("loading=");
+    expect(stored).not.toContain("decoding=");
+  });
 });

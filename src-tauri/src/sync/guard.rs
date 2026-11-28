@@ -90,6 +90,7 @@ fn changed_doc_ids(before: &SyncState, after: &SyncState) -> Vec<String> {
                     || bs.base_hash != as_.base_hash
                     || bs.deleted != as_.deleted
                     || bs.device_id != as_.device_id
+                    || bs.meta_updated_at != as_.meta_updated_at
             }
         };
         if differs {
@@ -258,5 +259,21 @@ mod tests {
         let mut remote2 = remote.clone();
         remote2.watermarks.insert("dev-b".into(), 99);
         assert!(verify_write_guard(&baseline, &local, &remote2).is_safe());
+    }
+
+    #[test]
+    fn guard_reports_doc_id_when_only_meta_updated_at_changed() {
+        let mut local = SyncState::new("dev-a".into());
+        let remote = SyncState::new("dev-b".into());
+        local.docs.insert("meta-only".into(), doc("meta-only", 1, "h1", "dev-a"));
+        let baseline = RoundBaseline::new(local.clone(), remote.clone());
+
+        local.docs.get_mut("meta-only").unwrap().meta_updated_at = 2000;
+        match verify_write_guard(&baseline, &local, &remote) {
+            GuardVerdict::Aborted { reason } => {
+                assert!(reason.contains("meta-only"), "应指出元数据变更的 doc_id: {reason}");
+            }
+            other => panic!("期望放弃写入，实际 {other:?}"),
+        }
     }
 }

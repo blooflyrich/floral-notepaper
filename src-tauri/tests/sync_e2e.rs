@@ -898,3 +898,35 @@ async fn e2e_real_fs_title_only_edit_propagates_and_converges() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn e2e_real_fs_store_syncs_edited_attachment_files_and_skips_originals() {
+    let (dir, a_store, b_store) = fs_pair("edited-att");
+    let hub = Arc::new(LoopbackHub::new());
+    let edited = b"\x89PNG\r\n-edited-canvas-bytes".to_vec();
+    let hash = sha256_hex(&edited);
+    let att_meta = AttachmentMeta {
+        path: format!("attachments/{hash}.png"),
+        hash: hash.clone(),
+        size: edited.len() as u64,
+        ext: "png".into(),
+    };
+    let body = format!("![编辑后](/attachments/{hash}.png)");
+    a_store.save_note("note-edited", &body).await.unwrap();
+    assert!(a_store.write_attachment(&att_meta, &edited).await.unwrap());
+
+    // 本机保留的 originals/ 原图备份不参与跨端附件广播。
+    let orig_dir = dir.join("a").join("attachments").join("originals");
+    std::fs::create_dir_all(&orig_dir).unwrap();
+    std::fs::write(orig_dir.join("raw.png"), b"local-only-original").unwrap();
+
+    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
+    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
+    let (ra, rb) = run_round_fs(a, b, &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { attachments_pushed: 1, .. }), "{ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { attachments_pulled: 1, .. }), "{rb:?}");
+    assert_eq!(b_store.read_attachment(&att_meta.path).await.unwrap(), edited);
+    assert!(!dir.join("b").join("attachments").join("originals").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
