@@ -13,20 +13,35 @@
 export type EditorTool =
   | "select" // 选择/指针（默认）
   | "brush" // 画笔（涂鸦/手绘）
+  | "highlighter" // 荧光笔（半透明宽笔触高亮重点）
   | "arrow" // 箭头标注
   | "rect" // 矩形框
   | "ellipse" // 椭圆框
-  | "text"; // 文字标签
+  | "text" // 文字标签
+  | "step" // 序号标 ①②③（步骤/要点批注）
+  | "mosaic"; // 马赛克遮挡（打码隐私信息）
 
 /** 工具栏顺序：选择工具永远排第一且为默认。 */
 export const TOOL_ORDER: readonly EditorTool[] = [
   "select",
   "brush",
+  "highlighter",
   "arrow",
   "rect",
   "ellipse",
   "text",
+  "step",
+  "mosaic",
 ] as const;
+
+/** 计算下一个自动递增的序号标数字（取已有最大序号 + 1）。 */
+export function nextStepNumber(existingNumbers: readonly number[]): number {
+  let max = 0;
+  for (const n of existingNumbers) {
+    if (Number.isFinite(n) && n > max) max = Math.floor(n);
+  }
+  return max + 1;
+}
 
 export const DEFAULT_TOOL: EditorTool = "select";
 

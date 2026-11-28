@@ -10,6 +10,7 @@ import {
   deleteSelected,
   isDrawingTool,
   marqueeSelect,
+  nextStepNumber,
   redoHistory,
   shouldStartDrawing,
   toolAfterDraw,
@@ -26,11 +27,22 @@ describe("工具状态机（需求 3.3）", () => {
 
   it("只有绘制工具左键才落笔，选择工具永不落笔", () => {
     expect(isDrawingTool("select")).toBe(false);
-    for (const tool of ["brush", "arrow", "rect", "ellipse", "text"] as const) {
+    for (const tool of [
+      "brush",
+      "highlighter",
+      "arrow",
+      "rect",
+      "ellipse",
+      "text",
+      "step",
+      "mosaic",
+    ] as const) {
       expect(isDrawingTool(tool)).toBe(true);
     }
     expect(shouldStartDrawing("select", true)).toBe(false);
     expect(shouldStartDrawing("brush", true)).toBe(true);
+    expect(nextStepNumber([])).toBe(1);
+    expect(nextStepNumber([1, 2, 4])).toBe(5);
   });
 
   it("选择工具下点选对象：普通点击单选，Shift 追加/取消", () => {

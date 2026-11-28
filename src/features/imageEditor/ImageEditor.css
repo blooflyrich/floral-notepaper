@@ -1,4 +1,4 @@
-/* 图片编辑器（需求 3.2 / 3.3）：覆盖层画布 + 工具栏。遵循花笺纸张风格。 */
+/* 图片编辑器（v1.3.9）：借鉴 Snipaste / PixPin / Excalidraw 悬浮双栏，贴合花笺宣纸+竹青风格。 */
 
 .image-editor {
   position: fixed;
@@ -7,135 +7,305 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 24px;
-  background: rgba(28, 32, 28, 0.72);
-  backdrop-filter: blur(6px);
-  overflow: auto;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 18px 16px;
+  background: rgba(20, 23, 21, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  overflow: hidden;
 }
 
-.image-editor-toolbar {
-  width: min(100%, 900px);
+.image-editor-topbar {
+  width: min(100%, 1080px);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 18px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: var(--paper, #f6f1e4);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--color-paper, #f6f3ec) 96%, transparent);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  flex-shrink: 0;
 }
 
 .image-editor-tools,
-.image-editor-options,
+.image-editor-utility,
 .image-editor-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
-.image-editor-options {
-  gap: 10px;
+.image-editor-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--color-paper-deep, #dcd4c3);
+  margin: 0 4px;
+  flex-shrink: 0;
 }
 
-.image-editor-options label {
+.image-editor-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  font-size: 12px;
-  color: var(--ink-soft, #5a5a4a);
-}
-
-.image-editor-options input[type="range"] {
-  width: 84px;
-}
-
-.image-editor-options input[type="color"] {
-  width: 28px;
-  height: 26px;
-  padding: 0;
-  border: none;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
+  color: var(--color-ink-soft, #3d3d38);
+  font-size: 12px;
+  font-family: var(--font-body);
   cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease,
+    transform 0.08s ease;
 }
 
-.image-editor-tool,
-.image-editor-actions button,
-.image-editor-options button,
-.image-editor-text-actions button {
-  padding: 6px 12px;
-  border: 1px solid var(--paper-deep, #d8cfb8);
-  border-radius: 7px;
-  background: var(--paper-warm, #efe8d5);
-  color: var(--ink, #33352c);
-  font-size: 13px;
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.1s ease;
+.image-editor-btn:hover:not(:disabled) {
+  background: var(--color-paper-warm, #ece6d8);
+  color: var(--color-ink, #1a1a18);
 }
 
-.image-editor-tool:hover,
-.image-editor-actions button:hover,
-.image-editor-options button:hover,
-.image-editor-text-actions button:hover {
-  background: var(--paper-deep, #e2d8bf);
+.image-editor-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
-.image-editor-options button:disabled {
-  opacity: 0.42;
+.image-editor-btn:disabled {
+  opacity: 0.36;
   cursor: not-allowed;
 }
 
-.image-editor-history-btn {
-  min-width: 52px;
+.image-editor-btn.active {
+  background: var(--color-bamboo, #2d5a3d);
+  color: #ffffff;
+  border-color: var(--color-bamboo, #2d5a3d);
+  box-shadow: 0 2px 8px rgba(45, 90, 61, 0.28);
 }
 
-.image-editor-tool.active,
-.image-editor-options button.active {
-  background: var(--bamboo, #5a7d5a);
-  color: #fff;
-  border-color: var(--bamboo, #5a7d5a);
+.image-editor-btn.danger:hover:not(:disabled) {
+  background: var(--color-danger-bg, #fef2f2);
+  color: #c44536;
 }
 
-.image-editor-actions {
-  margin-left: auto;
+.image-editor-btn.subtle {
+  border-color: var(--color-paper-deep, #ddd5c4);
+  background: var(--color-paper-warm, #f0ebe0);
 }
 
-.image-editor-actions button.primary {
-  background: var(--bamboo, #5a7d5a);
-  color: #fff;
-  border-color: var(--bamboo, #5a7d5a);
+.image-editor-btn.primary {
+  padding: 0 14px;
+  background: var(--color-bamboo, #2d5a3d);
+  color: #ffffff;
+  border-color: var(--color-bamboo, #2d5a3d);
+  font-weight: 500;
 }
 
-.image-editor-crop-hint {
-  width: min(100%, 900px);
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: rgba(90, 125, 90, 0.16);
-  color: var(--ink-soft, #5a5a4a);
+.image-editor-btn.primary:hover {
+  background: var(--color-bamboo-light, #3a7a52);
+  color: #ffffff;
+}
+
+.image-editor-crop-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(45, 90, 61, 0.88);
+  color: #f6f3ec;
   font-size: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  flex-shrink: 0;
+}
+
+.image-editor-crop-banner button {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.image-editor-crop-banner button:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.image-editor-stage-viewport {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 6px;
 }
 
 .image-editor-canvas-wrap {
-  /* 文字输入浮层按画布坐标绝对定位，必须建立定位上下文 */
   position: relative;
-  max-width: 100%;
-  max-height: 68vh;
-  overflow: auto;
   border-radius: 10px;
   background:
-    repeating-conic-gradient(#e8e2d2 0% 25%, #f4efe1 0% 50%) 50% / 20px 20px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+    repeating-conic-gradient(#e8e2d2 0% 25%, #f4efe1 0% 50%) 50% / 18px 18px;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.45);
+  touch-action: none;
+  flex-shrink: 0;
 }
 
 .image-editor-canvas-wrap canvas {
   display: block;
+  border-radius: 10px;
 }
 
-/* 文字工具：点击画布后弹出的真实输入框（此前是写死一个「标注」文本）。
-   v1.3.4：portal 到 body + fixed + 视口居中，桌面端与移动端统一，
-   不再受画布坐标系、overflow:auto 裁剪或窗口尺寸影响。 */
+/* 底部悬浮风格坞（色板 + 粗细 + 连续标注 + 缩放） */
+.image-editor-bottombar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  padding: 7px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--color-paper, #f6f3ec) 95%, transparent);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28);
+  flex-shrink: 0;
+}
+
+.image-editor-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.image-editor-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid rgba(0, 0, 0, 0.12);
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.image-editor-swatch:hover {
+  transform: scale(1.12);
+}
+
+.image-editor-swatch.active {
+  transform: scale(1.15);
+  box-shadow:
+    0 0 0 2px var(--color-paper, #f6f3ec),
+    0 0 0 4px var(--color-bamboo, #2d5a3d);
+}
+
+.image-editor-color-custom {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1.5px solid var(--color-paper-deep, #d8cfb8);
+  background: conic-gradient(#d93829, #e6a23c, #2d7a4d, #2563eb, #8b5cf6, #d93829);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.image-editor-color-custom input[type="color"] {
+  position: absolute;
+  inset: -4px;
+  width: 30px;
+  height: 30px;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.image-editor-sizes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.image-editor-size-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.image-editor-size-btn:hover {
+  background: var(--color-paper-warm, #f0ebe0);
+}
+
+.image-editor-size-btn.active {
+  background: var(--color-bamboo-mist, #e8f0eb);
+  border-color: color-mix(in srgb, var(--color-bamboo, #2d5a3d) 40%, transparent);
+}
+
+.image-editor-size-dot {
+  border-radius: 999px;
+  background: var(--color-ink-soft, #3d3d38);
+}
+
+.image-editor-size-btn.active .image-editor-size-dot {
+  background: var(--color-bamboo, #2d5a3d);
+}
+
+.image-editor-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-ink-faint, #8a8a80);
+}
+
+.image-editor-zoom button {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-ink-soft, #3d3d38);
+  cursor: pointer;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.image-editor-zoom button:hover {
+  background: var(--color-paper-warm, #f0ebe0);
+}
+
+.image-editor-hint {
+  font-size: 11.5px;
+  color: rgba(246, 243, 236, 0.72);
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.image-editor-hint strong {
+  color: #ffffff;
+}
+
+/* 文字工具：portal 到 body 并固定视口居中，绝不受画布坐标系或 overflow 裁剪。 */
 .image-editor-text-overlay {
   position: fixed;
   left: 50%;
@@ -144,30 +314,47 @@
   z-index: 3000;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border: 1px solid var(--bamboo, #5a7d5a);
-  border-radius: 8px;
-  background: var(--paper, #f6f1e4);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--color-bamboo, #2d5a3d);
+  border-radius: 12px;
+  background: var(--color-paper, #f6f3ec);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.36);
 }
 
 .image-editor-text-input {
-  width: 220px;
-  min-height: 64px;
-  padding: 6px 8px;
-  border: 1px solid var(--paper-deep, #d8cfb8);
-  border-radius: 5px;
-  background: #fff;
-  color: var(--ink, #33352c);
-  font-size: 16px;
-  line-height: 1.4;
+  width: 260px;
+  min-height: 72px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-paper-deep, #d8cfb8);
+  border-radius: 8px;
+  background: var(--color-cloud, #ffffff);
+  color: var(--color-ink, #1a1a18);
+  font-size: 15px;
+  line-height: 1.5;
   resize: both;
 }
 
 .image-editor-text-input:focus {
-  outline: 2px solid var(--bamboo, #5a7d5a);
+  outline: 2px solid var(--color-bamboo, #2d5a3d);
   outline-offset: -1px;
+}
+
+.image-editor-text-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.image-editor-text-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--color-ink-soft, #3d3d38);
+  cursor: pointer;
+  user-select: none;
 }
 
 .image-editor-text-actions {
@@ -177,24 +364,52 @@
 }
 
 .image-editor-text-actions button {
-  padding: 3px 10px;
+  padding: 4px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--color-paper-deep, #d8cfb8);
+  background: var(--color-paper-warm, #f0ebe0);
+  color: var(--color-ink, #1a1a18);
   font-size: 12px;
+  cursor: pointer;
 }
 
-.image-editor-hint {
-  width: min(100%, 900px);
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.82);
-  text-align: center;
+.image-editor-text-actions button.primary {
+  background: var(--color-bamboo, #2d5a3d);
+  border-color: var(--color-bamboo, #2d5a3d);
+  color: #ffffff;
 }
 
-.image-editor-hint strong {
-  color: #fff;
-}
-
-/* 窄屏（手机 App）：只收窄输入框宽度，位置仍由上面的居中规则统一决定。 */
 @media (max-width: 768px) {
+  .image-editor {
+    padding: 8px 8px 10px;
+    gap: 8px;
+  }
+
+  .image-editor-topbar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .image-editor-btn {
+    height: 30px;
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+
+  .image-editor-tool-label {
+    display: none;
+  }
+
+  .image-editor-bottombar {
+    padding: 6px 10px;
+    gap: 6px 10px;
+  }
+
+  .image-editor-hint {
+    display: none;
+  }
+
   .image-editor-text-input {
-    width: min(78vw, 260px);
+    width: min(82vw, 280px);
   }
 }

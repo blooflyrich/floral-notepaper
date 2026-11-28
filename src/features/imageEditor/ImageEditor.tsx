@@ -1,18 +1,32 @@
 /**
- * 图片编辑画布（需求 3.2 / 3.3）。
+ * 图片编辑画布（v1.3.9：借鉴 Snipaste / PixPin / Excalidraw / Flameshot）。
  *
- * 交互严格遵循 tools.ts 定义的状态机：
- * - 默认「选择/指针」工具：左键点选/拖动对象、控制点缩放旋转、Shift 多选、空白框选、Delete 删除；
- * - 只有切换到绘制工具后左键才落笔；每次绘制完成自动切回选择工具；
- * - Esc 无条件回选择工具。
- *
- * 底图用 Konva.Image，涂鸦/标注/文字作为可独立操作的对象层。
+ * 面向日常笔记批注与修改的精炼工具集：
+ * - 默认「选择/指针」工具（V）：点选/拖动、控制点缩放旋转、Shift 多选、框选、Delete 删除；
+ * - 标注工具：画笔(B)、荧光笔(H)、箭头(A)、矩形(R)、椭圆(O)、文字(T，支持高对比底色)、
+ *   自动递增序号标 ①②③(N)、马赛克遮挡(M)；
+ * - 辅助能力：6 色一键色板 + 3 档粗细圆点 + 选中对象实时改色/改粗细 + 连续标注锁定 +
+ *   缩放 + 90° 旋转 + 可视化裁剪 + 50 步撤销重做 + 恢复原图 + 完整触控支持。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Konva from "konva";
 import type { KonvaEventObject } from "konva/lib/Node";
-import { Stage, Layer, Image as KImage, Line, Rect, Ellipse, Arrow, Text, Transformer } from "react-konva";
+import {
+  Arrow,
+  Circle,
+  Group,
+  Image as KImage,
+  Label,
+  Layer,
+  Line,
+  Rect,
+  Ellipse,
+  Stage,
+  Tag,
+  Text,
+  Transformer,
+} from "react-konva";
 import {
   DEFAULT_TOOL,
   TOOL_ORDER,
@@ -24,6 +38,7 @@ import {
   deleteSelected,
   isDrawingTool,
   marqueeSelect,
+  nextStepNumber,
   redoHistory,
   toolAfterDraw,
   toolAfterEscape,
@@ -35,13 +50,15 @@ import {
 
 export interface EditorObject {
   id: string;
-  kind: "brush" | "arrow" | "rect" | "ellipse" | "text";
+  kind: "brush" | "highlighter" | "arrow" | "rect" | "ellipse" | "text" | "step" | "mosaic";
   points?: number[];
   x?: number;
   y?: number;
   width?: number;
   height?: number;
   text?: string;
+  textBg?: boolean;
+  stepNumber?: number;
   stroke: string;
   strokeWidth: number;
   rotation?: number;
@@ -61,19 +78,176 @@ export interface ImageEditorProps {
   onRestoreOriginal?: () => void;
 }
 
-const TOOL_LABELS: Record<EditorTool, string> = {
-  select: "选择/指针",
-  brush: "画笔",
-  arrow: "箭头",
-  rect: "矩形",
-  ellipse: "椭圆",
-  text: "文字",
+const TOOL_META: Record<EditorTool, { label: string; shortcut: string }> = {
+  select: { label: "选择", shortcut: "V" },
+  brush: { label: "画笔", shortcut: "B" },
+  highlighter: { label: "荧光笔", shortcut: "H" },
+  arrow: { label: "箭头", shortcut: "A" },
+  rect: { label: "矩形", shortcut: "R" },
+  ellipse: { label: "椭圆", shortcut: "O" },
+  text: { label: "文字", shortcut: "T" },
+  step: { label: "序号", shortcut: "N" },
+  mosaic: { label: "马赛克", shortcut: "M" },
 };
+
+const COLOR_SWATCHES = [
+  { hex: "#d93829", label: "朱砂红" },
+  { hex: "#e6a23c", label: "琥珀黄" },
+  { hex: "#2d7a4d", label: "竹青绿" },
+  { hex: "#2563eb", label: "晴空蓝" },
+  { hex: "#1f2421", label: "墨黑" },
+  { hex: "#ffffff", label: "纯白" },
+] as const;
+
+const STROKE_PRESETS = [
+  { width: 2, dot: 5, label: "细 (2px)" },
+  { width: 4, dot: 9, label: "中 (4px)" },
+  { width: 8, dot: 13, label: "粗 (8px)" },
+] as const;
 
 let objectSeq = 0;
 function nextId(): string {
   objectSeq += 1;
   return `obj-${Date.now()}-${objectSeq}`;
+}
+
+function normalizeRect(x: number, y: number, w: number, h: number) {
+  return {
+    x: w < 0 ? x + w : x,
+    y: h < 0 ? y + h : y,
+    width: Math.abs(w),
+    height: Math.abs(h),
+  };
+}
+
+/** 从底图采样生成真实像素块马赛克离屏画布，用于遮挡隐私信息。 */
+function buildMosaicCanvas(
+  image: HTMLImageElement | null,
+  drawSize: { width: number; height: number },
+  stageSize: { width: number; height: number },
+  rotation: number,
+  rect: { x: number; y: number; width: number; height: number },
+): HTMLCanvasElement | null {
+  const w = Math.max(4, Math.round(rect.width));
+  const h = Math.max(4, Math.round(rect.height));
+  if (typeof document === "undefined") return null;
+
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext("2d");
+  if (!ctx) return null;
+
+  const blockSize = Math.max(8, Math.min(16, Math.round(Math.min(w, h) / 4)));
+  const smallW = Math.max(2, Math.ceil(w / blockSize));
+  const smallH = Math.max(2, Math.ceil(h / blockSize));
+
+  if (image) {
+    const sample = document.createElement("canvas");
+    sample.width = w;
+    sample.height = h;
+    const sctx = sample.getContext("2d");
+    if (sctx) {
+      sctx.fillStyle = "#e8e2d2";
+      sctx.fillRect(0, 0, w, h);
+      sctx.save();
+      sctx.translate(stageSize.width / 2 - rect.x, stageSize.height / 2 - rect.y);
+      sctx.rotate((rotation * Math.PI) / 180);
+      sctx.drawImage(image, -drawSize.width / 2, -drawSize.height / 2, drawSize.width, drawSize.height);
+      sctx.restore();
+
+      const tiny = document.createElement("canvas");
+      tiny.width = smallW;
+      tiny.height = smallH;
+      const tctx = tiny.getContext("2d");
+      if (tctx) {
+        tctx.imageSmoothingEnabled = true;
+        tctx.drawImage(sample, 0, 0, w, h, 0, 0, smallW, smallH);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(tiny, 0, 0, smallW, smallH, 0, 0, w, h);
+        return out;
+      }
+    }
+  }
+
+  // 兜底棋盘格马赛克
+  for (let y = 0; y < h; y += blockSize) {
+    for (let x = 0; x < w; x += blockSize) {
+      const dark = ((Math.floor(x / blockSize) + Math.floor(y / blockSize)) & 1) === 0;
+      ctx.fillStyle = dark ? "#c9c4b8" : "#e3ded2";
+      ctx.fillRect(x, y, blockSize, blockSize);
+    }
+  }
+  return out;
+}
+
+function ToolIcon({ tool }: { tool: EditorTool }) {
+  switch (tool) {
+    case "select":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 3l14 9-7 2-3 7z" />
+        </svg>
+      );
+    case "brush":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+        </svg>
+      );
+    case "highlighter":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9 11l-6 6v3h9l3-3" />
+          <path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+        </svg>
+      );
+    case "arrow":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="5" y1="19" x2="19" y2="5" />
+          <polyline points="10 5 19 5 19 14" />
+        </svg>
+      );
+    case "rect":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="4" y="5" width="16" height="14" rx="2" />
+        </svg>
+      );
+    case "ellipse":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <ellipse cx="12" cy="12" rx="9" ry="6.5" />
+        </svg>
+      );
+    case "text":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="4 7 4 4 20 4 20 7" />
+          <line x1="9" y1="20" x2="15" y2="20" />
+          <line x1="12" y1="4" x2="12" y2="20" />
+        </svg>
+      );
+    case "step":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M11 9l1.5-1.5V16" />
+        </svg>
+      );
+    case "mosaic":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="3" width="6" height="6" fill="currentColor" opacity="0.7" />
+          <rect x="9" y="9" width="6" height="6" fill="currentColor" opacity="0.7" />
+          <rect x="15" y="3" width="6" height="6" fill="currentColor" opacity="0.35" />
+          <rect x="3" y="15" width="6" height="6" fill="currentColor" opacity="0.35" />
+          <rect x="15" y="15" width="6" height="6" fill="currentColor" opacity="0.7" />
+        </svg>
+      );
+  }
 }
 
 export function ImageEditor({
@@ -84,8 +258,7 @@ export function ImageEditor({
   onRestoreOriginal,
 }: ImageEditorProps) {
   const [tool, setTool] = useState<EditorTool>(DEFAULT_TOOL);
-  // 所有对象变更都必须经过 history，撤销/重做才能覆盖新建、删除、拖动、
-  // 缩放与文字修改，而不是只有其中一部分可回退。
+  const [keepToolLocked, setKeepToolLocked] = useState(false);
   const [history, setHistory] = useState<History<EditorObject[]>>(() =>
     createHistory(initialObjects),
   );
@@ -94,8 +267,9 @@ export function ImageEditor({
     setHistory((h) => commitHistory(h, next));
   }, []);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [stroke, setStroke] = useState("#c0392b");
-  const [strokeWidth, setStrokeWidth] = useState(3);
+  const [stroke, setStroke] = useState("#d93829");
+  const [strokeWidth, setStrokeWidth] = useState(4);
+  const [zoom, setZoom] = useState(1);
   const [drawing, setDrawing] = useState<EditorObject | null>(null);
   const [marquee, setMarquee] = useState<{
     start: Point;
@@ -113,9 +287,13 @@ export function ImageEditor({
   const [rotation, setRotation] = useState(0);
 
   /** 文字输入浮层：新建时 id 为空，双击已有文字时带上对象 id。 */
-  const [textEdit, setTextEdit] = useState<
-    { x: number; y: number; value: string; id?: string } | null
-  >(null);
+  const [textEdit, setTextEdit] = useState<{
+    x: number;
+    y: number;
+    value: string;
+    textBg: boolean;
+    id?: string;
+  } | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -130,66 +308,60 @@ export function ImageEditor({
   const [drawSize, setDrawSize] = useState({ width: 720, height: 520 });
   const [stageSize, setStageSize] = useState({ width: 720, height: 520 });
 
-  /** 弹出文字输入框；x/y 只用于新建对象，浮层本身固定在视口居中。 */
-  const openTextEdit = (x: number, y: number, value = "", id?: string) => {
-    // v1.3.4：v1.3.3 按 stage 坐标把浮层贴在点击处，桌面端窗口尺寸 / 滚动
-    // 容器变化时仍可能落进被裁剪的位置（用户反馈「没有弹出文字输入框」）。
-    // 统一 portal 到 body 并居中，彻底摆脱坐标系与容器裁剪。
-    setTextEdit({ x, y, value, id });
+  const openTextEdit = (x: number, y: number, value = "", id?: string, textBg = true) => {
+    setTextEdit({ x, y, value, textBg, id });
   };
 
   const textEditOpen = textEdit !== null;
   useEffect(() => {
-    // 只在浮层打开时聚焦一次；输入过程中不重复 focus/select，否则光标会跳。
     if (textEditOpen) {
       textInputRef.current?.focus();
       textInputRef.current?.select();
     }
   }, [textEditOpen]);
 
-  /** accept=false 表示放弃（Esc / 取消按钮）。 */
-  const finishTextEdit = (accept: boolean) => {
-    if (!textEdit) return;
-    const value = textEdit.value.trim();
-    // 取消（Esc / 「取消」按钮）必须完全不改动对象，包括双击编辑已有文字。
-    if (!accept) {
-      setTextEdit(null);
-      // v1.3.3：文字工具完成后保持原工具，方便连续标注；否则用户输完一次
-      // 再点画布会毫无反应，容易误判成「文字编辑没有输入框」。
-      setTool(tool === "text" ? "text" : toolAfterDraw(tool));
-      return;
-    }
-    if (textEdit.id) {
-      if (value) {
-        commitObjects(
-          objects.map((o) => (o.id === textEdit.id ? { ...o, text: value } : o)),
-        );
-        setSelected(new Set([textEdit.id]));
-      } else {
-        // 把已有文字清空视为删除该标注。
-        commitObjects(objects.filter((o) => o.id !== textEdit.id));
-        setSelected(new Set());
+  const finishTextEdit = useCallback(
+    (accept: boolean) => {
+      if (!textEdit) return;
+      const value = textEdit.value.trim();
+      if (!accept) {
+        setTextEdit(null);
+        setTool(tool === "text" ? "text" : toolAfterDraw(tool));
+        return;
       }
-    } else if (value) {
-      const obj: EditorObject = {
-        id: nextId(),
-        kind: "text",
-        x: textEdit.x,
-        y: textEdit.y,
-        width: 220,
-        height: 28,
-        text: value,
-        stroke,
-        strokeWidth,
-      };
-      commitObjects([...objects, obj]);
-      setSelected(new Set([obj.id]));
-    }
-    setTextEdit(null);
-    // 与取消分支一致：文字工具完成后保持，方便连续标注，也避免用户
-    // 输完一次后再点画布毫无反应、误判成「没有输入框」。
-    setTool(tool === "text" ? "text" : toolAfterDraw(tool));
-  };
+      if (textEdit.id) {
+        if (value) {
+          commitObjects(
+            objects.map((o) =>
+              o.id === textEdit.id ? { ...o, text: value, textBg: textEdit.textBg } : o,
+            ),
+          );
+          setSelected(new Set([textEdit.id]));
+        } else {
+          commitObjects(objects.filter((o) => o.id !== textEdit.id));
+          setSelected(new Set());
+        }
+      } else if (value) {
+        const obj: EditorObject = {
+          id: nextId(),
+          kind: "text",
+          x: textEdit.x,
+          y: textEdit.y,
+          width: 220,
+          height: 28,
+          text: value,
+          textBg: textEdit.textBg,
+          stroke,
+          strokeWidth,
+        };
+        commitObjects([...objects, obj]);
+        setSelected(new Set([obj.id]));
+      }
+      setTextEdit(null);
+      setTool(tool === "text" ? "text" : toolAfterDraw(tool));
+    },
+    [textEdit, tool, objects, stroke, strokeWidth, commitObjects],
+  );
 
   // 加载底图
   useEffect(() => {
@@ -201,7 +373,7 @@ export function ImageEditor({
     img.src = imageSrc;
   }, [imageSrc]);
 
-  // 根据底图原始宽高与当前旋转角度计算外接盒与画布尺寸，杜绝 90°/270° 旋转裁边
+  // 响应式计算画布尺寸与旋转外接盒，大屏更舒展、小屏不溢出，且 90°/270° 绝不裁边
   useEffect(() => {
     if (!image) return;
     const rad = (rotation * Math.PI) / 180;
@@ -211,21 +383,29 @@ export function ImageEditor({
     const rawH = Math.max(1, image.height);
     const boundW = rawW * absCos + rawH * absSin;
     const boundH = rawW * absSin + rawH * absCos;
-    const maxW = 720;
-    const maxH = 480;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1080;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 760;
+    const maxW = Math.max(300, Math.min(vw - 48, 1020));
+    const maxH = Math.max(240, Math.min(vh - 190, 640));
     const scale = Math.min(maxW / boundW, maxH / boundH, 1);
     const nextDrawW = Math.max(1, Math.round(rawW * scale));
     const nextDrawH = Math.max(1, Math.round(rawH * scale));
-    const nextStageW = Math.max(320, Math.round(boundW * scale));
-    const nextStageH = Math.max(240, Math.round(boundH * scale));
+    const nextStageW = Math.max(280, Math.round(boundW * scale));
+    const nextStageH = Math.max(200, Math.round(boundH * scale));
     setDrawSize({
-      width: image.width >= 320 || image.height >= 240 ? nextDrawW : Math.max(nextDrawW, Math.round(nextStageW * (rawW / boundW))),
-      height: image.width >= 320 || image.height >= 240 ? nextDrawH : Math.max(nextDrawH, Math.round(nextStageH * (rawH / boundH))),
+      width:
+        image.width >= 280 || image.height >= 200
+          ? nextDrawW
+          : Math.max(nextDrawW, Math.round(nextStageW * (rawW / boundW))),
+      height:
+        image.width >= 280 || image.height >= 200
+          ? nextDrawH
+          : Math.max(nextDrawH, Math.round(nextStageH * (rawH / boundH))),
     });
     setStageSize({ width: nextStageW, height: nextStageH });
   }, [image, rotation]);
 
-  // 裁剪框初始化与画布尺寸夹紧
+  // 裁剪框初始化与夹紧
   useEffect(() => {
     if (!crop) {
       setCropRect(null);
@@ -259,7 +439,7 @@ export function ImageEditor({
     cropTrRef.current.getLayer()?.batchDraw();
   }, [crop, cropRect]);
 
-  // Transformer 跟随选中的对象节点
+  // Transformer 跟随选中对象
   useEffect(() => {
     if (!trRef.current || !layerRef.current) return;
     if (crop) {
@@ -274,17 +454,38 @@ export function ImageEditor({
     trRef.current.getLayer()?.batchDraw();
   }, [selected, objects, crop]);
 
+  // 为每个马赛克对象生成像素块离屏画布
+  const mosaicCanvases = useMemo(() => {
+    const map = new Map<string, HTMLCanvasElement>();
+    for (const o of objects) {
+      if (o.kind !== "mosaic") continue;
+      const canvas = buildMosaicCanvas(image, drawSize, stageSize, rotation, {
+        x: o.x ?? 0,
+        y: o.y ?? 0,
+        width: o.width ?? 24,
+        height: o.height ?? 24,
+      });
+      if (canvas) map.set(o.id, canvas);
+    }
+    return map;
+  }, [objects, image, drawSize, stageSize, rotation]);
+
   const pointerPos = useCallback((): Point => {
     const stage = stageRef.current;
     if (!stage) return { x: 0, y: 0 };
     const p = stage.getPointerPosition();
-    return p ? { x: p.x, y: p.y } : { x: 0, y: 0 };
-  }, []);
+    if (!p) return { x: 0, y: 0 };
+    return { x: p.x / zoom, y: p.y / zoom };
+  }, [zoom]);
 
   const objectBoxes = useMemo(
     () =>
       objects.map((o) => {
-        if ((o.kind === "brush" || o.kind === "arrow") && o.points && o.points.length >= 2) {
+        if (
+          (o.kind === "brush" || o.kind === "highlighter" || o.kind === "arrow") &&
+          o.points &&
+          o.points.length >= 2
+        ) {
           const ox = o.x ?? 0;
           const oy = o.y ?? 0;
           let minX = Infinity;
@@ -309,6 +510,17 @@ export function ImageEditor({
             },
           };
         }
+        if (o.kind === "step") {
+          return {
+            id: o.id,
+            box: {
+              x: (o.x ?? 0) - 16,
+              y: (o.y ?? 0) - 16,
+              width: 32,
+              height: 32,
+            },
+          };
+        }
         return {
           id: o.id,
           box: {
@@ -322,19 +534,51 @@ export function ImageEditor({
     [objects],
   );
 
-  const handleMouseDown = (e: KonvaEventObject<MouseEvent>) => {
-    // 文字输入浮层或裁剪框调整期间画布不响应普通落笔/点选。
+  const handleColorChange = (nextHex: string) => {
+    setStroke(nextHex);
+    if (selected.size > 0) {
+      commitObjects(
+        objects.map((o) => (selected.has(o.id) ? { ...o, stroke: nextHex } : o)),
+      );
+    }
+  };
+
+  const handleStrokeWidthChange = (nextWidth: number) => {
+    setStrokeWidth(nextWidth);
+    if (selected.size > 0) {
+      commitObjects(
+        objects.map((o) => (selected.has(o.id) ? { ...o, strokeWidth: nextWidth } : o)),
+      );
+    }
+  };
+
+  const handleDeleteSelected = useCallback(() => {
+    if (selected.size === 0) return;
+    const remaining = deleteSelected(
+      objects.map((o) => o.id),
+      selected,
+    );
+    if (remaining.length !== objects.length) {
+      commitObjects(objects.filter((o) => !selected.has(o.id)));
+    }
+    setSelected(new Set());
+  }, [selected, objects, commitObjects]);
+
+  const handlePointerDown = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {
     if (textEdit || crop) return;
     const pos = pointerPos();
     const targetIsStage = e.target === e.target.getStage() || e.target === imageNodeRef.current;
-    const shift = e.evt.shiftKey;
+    const shift = "shiftKey" in e.evt ? e.evt.shiftKey : false;
 
     if (tool === "select") {
-      const id = e.target.id();
+      // 若点在 Group/Label 子节点上，向上找到带业务 id 的节点
+      let node: Konva.Node | null = e.target;
+      while (node && !node.id() && node !== e.target.getStage()) {
+        node = node.getParent();
+      }
+      const id = node?.id() ?? "";
       const cls = e.target.getClassName();
       const parentCls = e.target.getParent()?.getClassName?.() ?? "";
-      // v1.3.4：Transformer 的边框 / 锚点没有业务 id，点它们也要当「点空白」，
-      // 否则空 id 或旧选中集合会被保留，蓝色选框永远消不掉。
       if (targetIsStage || !id || cls === "Transformer" || parentCls === "Transformer") {
         const baseSelection = shift ? new Set(selected) : new Set<string>();
         setSelected(baseSelection);
@@ -345,23 +589,40 @@ export function ImageEditor({
       return;
     }
 
-    // 绘制类工具：左键落笔/放置
-    if (tool === "brush") {
+    // 触屏绘制时阻止页面跟着滚动
+    if ("touches" in e.evt) {
+      e.evt.preventDefault();
+    }
+
+    if (tool === "brush" || tool === "highlighter") {
       setDrawing({
         id: nextId(),
-        kind: "brush",
+        kind: tool,
         points: [pos.x, pos.y],
         stroke,
         strokeWidth,
       });
     } else if (tool === "text") {
-      // v1.3.5：真实鼠标按下会把焦点从即将聚焦的 textarea 抢到画布 / body，
-      // 触发 onBlur 立刻把浮层关掉（实测浮层只存活 1ms，用户看到「没弹出
-      // 输入框」）。阻止 mousedown 默认行为，让浮层的 focus() 能真正生效。
       e.evt?.preventDefault?.();
-      // 不再直接写死一个「标注」：先弹出文本框，用户输入后才创建对象。
-      // 输入完成（或取消）时统一切回选择工具。
       openTextEdit(pos.x, pos.y);
+    } else if (tool === "step") {
+      const nextNum = nextStepNumber(
+        objects.filter((o) => o.kind === "step").map((o) => o.stepNumber ?? 0),
+      );
+      const obj: EditorObject = {
+        id: nextId(),
+        kind: "step",
+        x: pos.x,
+        y: pos.y,
+        stepNumber: nextNum,
+        stroke,
+        strokeWidth,
+      };
+      commitObjects([...objects, obj]);
+      setSelected(new Set());
+      if (!keepToolLocked) {
+        setTool(toolAfterDraw(tool));
+      }
     } else {
       setDrawing({
         id: nextId(),
@@ -377,7 +638,10 @@ export function ImageEditor({
     }
   };
 
-  const handleMouseMove = () => {
+  const handlePointerMove = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {
+    if ((drawing || marquee) && "touches" in e.evt) {
+      e.evt.preventDefault();
+    }
     const pos = pointerPos();
     if (marquee) {
       setMarquee({ ...marquee, current: pos });
@@ -397,7 +661,7 @@ export function ImageEditor({
       return;
     }
     if (!drawing) return;
-    if (drawing.kind === "brush") {
+    if (drawing.kind === "brush" || drawing.kind === "highlighter") {
       setDrawing({ ...drawing, points: [...(drawing.points ?? []), pos.x, pos.y] });
     } else if (drawing.kind === "arrow") {
       setDrawing({ ...drawing, points: [drawing.x ?? 0, drawing.y ?? 0, pos.x, pos.y] });
@@ -410,34 +674,47 @@ export function ImageEditor({
     }
   };
 
-  const handleMouseUp = () => {
+  const handlePointerUp = () => {
     if (marquee) {
       setMarquee(null);
       return;
     }
     if (drawing) {
       const valid =
-        (drawing.kind === "brush" && (drawing.points?.length ?? 0) >= 4) ||
+        ((drawing.kind === "brush" || drawing.kind === "highlighter") &&
+          (drawing.points?.length ?? 0) >= 4) ||
         (drawing.kind === "arrow" && (drawing.points?.length ?? 0) === 4) ||
-        (drawing.kind === "rect" && Math.abs(drawing.width ?? 0) > 3 && Math.abs(drawing.height ?? 0) > 3) ||
-        (drawing.kind === "ellipse" && Math.abs(drawing.width ?? 0) > 3 && Math.abs(drawing.height ?? 0) > 3);
+        ((drawing.kind === "rect" || drawing.kind === "ellipse" || drawing.kind === "mosaic") &&
+          Math.abs(drawing.width ?? 0) > 4 &&
+          Math.abs(drawing.height ?? 0) > 4);
       if (valid) {
-        commitObjects([...objects, drawing]);
-        // v1.3.4：画完不再自动套蓝色 Transformer 框（用户反馈「框无法消失」）。
-        // 对象在 select 工具下仍可直接拖动，需要缩放/旋转时左键点它即可。
+        let finalized = drawing;
+        if (
+          drawing.kind === "rect" ||
+          drawing.kind === "ellipse" ||
+          drawing.kind === "mosaic"
+        ) {
+          const norm = normalizeRect(
+            drawing.x ?? 0,
+            drawing.y ?? 0,
+            drawing.width ?? 0,
+            drawing.height ?? 0,
+          );
+          finalized = { ...drawing, ...norm };
+        }
+        commitObjects([...objects, finalized]);
         setSelected(new Set());
       }
       setDrawing(null);
-      // 关键：绘制完成后自动切回选择工具，画出的对象立即可拖动。
-      setTool(toolAfterDraw(tool));
+      if (!keepToolLocked) {
+        setTool(toolAfterDraw(tool));
+      }
     }
   };
 
-  // 键盘：Ctrl/Cmd+Z 撤销、Ctrl+Shift+Z / Ctrl+Y 重做；
-  // Esc 回选择工具；Delete/Backspace 删除选中对象。
+  // 键盘快捷键：V/B/H/A/R/O/T/N/M 切工具、Ctrl+Z/Y 撤销重做、Delete 删除、Esc 退出
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // 文字输入框打开时，只有 Esc 由全局处理，其余交给 textarea 自身。
       if (textEdit) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -452,7 +729,7 @@ export function ImageEditor({
           target.tagName === "TEXTAREA" ||
           target.isContentEditable)
       ) {
-        return; // 颜色/粗细/旋转控件聚焦时不劫持快捷键
+        return;
       }
 
       const mod = e.ctrlKey || e.metaKey;
@@ -470,33 +747,51 @@ export function ImageEditor({
         return;
       }
       if (e.key === "Escape") {
-        setTool(toolAfterEscape(tool));
-        setSelected(new Set());
-      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (crop) {
+          setCrop(false);
+        } else {
+          setTool(toolAfterEscape(tool));
+          setSelected(new Set());
+        }
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
         if (selected.size > 0) {
           e.preventDefault();
-          const remaining = deleteSelected(objects.map((o) => o.id), selected);
-          if (remaining.length !== objects.length) {
-            commitObjects(objects.filter((o) => !selected.has(o.id)));
-          }
-          setSelected(new Set());
+          handleDeleteSelected();
+        }
+        return;
+      }
+      if (!mod && !e.altKey) {
+        const shortcutMap: Record<string, EditorTool> = {
+          v: "select",
+          b: "brush",
+          h: "highlighter",
+          a: "arrow",
+          r: "rect",
+          o: "ellipse",
+          t: "text",
+          n: "step",
+          m: "mosaic",
+        };
+        const mapped = shortcutMap[key];
+        if (mapped) {
+          setCrop(false);
+          setTool(mapped);
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tool, selected, objects, textEdit, stroke, strokeWidth]);
+  }, [tool, selected, textEdit, crop, finishTextEdit, handleDeleteSelected]);
 
   const commitTransform = () => {
     const layer = layerRef.current;
     if (!layer) return;
-    // 拖动 / 控制点缩放旋转结束后提交一份快照，撤销可回到变换前的位置。
     commitObjects(
       objects.map((o) => {
         const node = layer.findOne(`#${o.id}`) as Konva.Node | undefined;
         if (!node) return o;
-        // Konva Ellipse 的 (x, y) 是中心点，而数据模型存左上角 (x, y)；
-        // 不还原会造成每次拖动后向右下偏移半个宽高。
         const nextX = o.kind === "ellipse" ? node.x() - (o.width ?? 0) / 2 : node.x();
         const nextY = o.kind === "ellipse" ? node.y() - (o.height ?? 0) / 2 : node.y();
         return {
@@ -514,7 +809,6 @@ export function ImageEditor({
   const handleSave = () => {
     const stage = stageRef.current;
     if (!stage) return;
-    // 导出前同步隐藏选中控制点与裁剪遮罩层，避免把蓝色选框或锚点画进成品 PNG。
     trRef.current?.nodes([]);
     cropLayerRef.current?.visible(false);
     layerRef.current?.draw();
@@ -522,13 +816,13 @@ export function ImageEditor({
     const exportConfig: Parameters<Konva.Stage["toDataURL"]>[0] =
       crop && cropRect
         ? {
-            x: Math.round(cropRect.x),
-            y: Math.round(cropRect.y),
-            width: Math.max(1, Math.round(cropRect.width)),
-            height: Math.max(1, Math.round(cropRect.height)),
-            pixelRatio: 2,
+            x: Math.round(cropRect.x * zoom),
+            y: Math.round(cropRect.y * zoom),
+            width: Math.max(1, Math.round(cropRect.width * zoom)),
+            height: Math.max(1, Math.round(cropRect.height * zoom)),
+            pixelRatio: 2 / zoom,
           }
-        : { pixelRatio: 2 };
+        : { pixelRatio: 2 / zoom };
     const dataUrl = stage.toDataURL(exportConfig);
     cropLayerRef.current?.visible(true);
     cropLayerRef.current?.draw();
@@ -537,315 +831,687 @@ export function ImageEditor({
 
   return (
     <div className="image-editor" role="dialog" aria-label="图片编辑器">
-      <div className="image-editor-toolbar">
-        <div className="image-editor-tools" role="toolbar" aria-label="编辑工具">
+      {/* 顶部悬浮主工具栏 */}
+      <div className="image-editor-topbar">
+        <div className="image-editor-tools" role="toolbar" aria-label="标注工具">
           {TOOL_ORDER.map((t) => (
             <button
               type="button"
               key={t}
-              className={`image-editor-tool ${tool === t ? "active" : ""}`}
-              onClick={() => setTool(t)}
-              title={TOOL_LABELS[t]}
+              className={`image-editor-btn ${!crop && tool === t ? "active" : ""}`}
+              onClick={() => {
+                setCrop(false);
+                setTool(t);
+              }}
+              title={`${TOOL_META[t].label} (${TOOL_META[t].shortcut})`}
+              aria-label={TOOL_META[t].label}
             >
-              {TOOL_LABELS[t]}
+              <ToolIcon tool={t} />
+              <span className="image-editor-tool-label">{TOOL_META[t].label}</span>
             </button>
           ))}
         </div>
-        <div className="image-editor-options">
+
+        <div className="image-editor-utility">
           <button
             type="button"
-            className="image-editor-history-btn"
-            title="撤销上一步（Ctrl+Z）"
+            className="image-editor-btn"
+            title="撤销 (Ctrl+Z)"
+            aria-label="撤销"
             disabled={!canUndo(history)}
             onClick={() => {
               setHistory((h) => undoHistory(h));
               setSelected(new Set());
             }}
           >
-            撤销
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 7v6h6" />
+              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+            </svg>
           </button>
           <button
             type="button"
-            className="image-editor-history-btn"
-            title="重做（Ctrl+Shift+Z / Ctrl+Y）"
+            className="image-editor-btn"
+            title="重做 (Ctrl+Shift+Z)"
+            aria-label="重做"
             disabled={!canRedo(history)}
             onClick={() => {
               setHistory((h) => redoHistory(h));
               setSelected(new Set());
             }}
           >
-            重做
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 7v6h-6" />
+              <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
+            </svg>
           </button>
-          <label>
-            颜色
-            <input type="color" value={stroke} onChange={(e) => setStroke(e.target.value)} />
-          </label>
-          <label>
-            粗细
-            <input
-              type="range"
-              min={1}
-              max={20}
-              value={strokeWidth}
-              onChange={(e) => setStrokeWidth(Number(e.target.value))}
-            />
-            <span>{strokeWidth}px</span>
-          </label>
-          <label>
-            旋转
-            <input
-              type="range"
-              min={-180}
-              max={180}
-              value={rotation}
-              onChange={(e) => setRotation(Number(e.target.value))}
-            />
-            <span>{rotation}°</span>
-          </label>
-          <button type="button" onClick={() => setRotation((r) => (r + 90) % 360)}>
-            旋转90°
+          <button
+            type="button"
+            className="image-editor-btn danger"
+            title="删除选中标注 (Delete)"
+            aria-label="删除选中标注"
+            disabled={selected.size === 0}
+            onClick={handleDeleteSelected}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            </svg>
           </button>
-          <button type="button" className={crop ? "active" : ""} onClick={() => setCrop((c) => !c)}>
-            裁剪
+
+          <span className="image-editor-divider" />
+
+          <button
+            type="button"
+            className="image-editor-btn"
+            onClick={() => setRotation((r) => (r + 90) % 360)}
+            title={`顺时针旋转 90°（当前 ${rotation}°）`}
+            aria-label="旋转90°"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+            <span className="image-editor-tool-label">旋转</span>
+          </button>
+          <button
+            type="button"
+            className={`image-editor-btn ${crop ? "active" : ""}`}
+            onClick={() => setCrop((c) => !c)}
+            title="裁剪图片区域"
+            aria-label="裁剪"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M6.13 1L6 16a2 2 0 0 0 2 2h15" />
+              <path d="M1 6.13L16 6a2 2 0 0 1 2 2v15" />
+            </svg>
+            <span className="image-editor-tool-label">裁剪</span>
           </button>
           {onRestoreOriginal && (
-            <button type="button" onClick={onRestoreOriginal}>
+            <button
+              type="button"
+              className="image-editor-btn"
+              onClick={onRestoreOriginal}
+              title="恢复未编辑前的原图"
+            >
               恢复原图
             </button>
           )}
         </div>
+
         <div className="image-editor-actions">
-          <button type="button" onClick={onCancel}>取消</button>
-          <button type="button" className="primary" onClick={handleSave}>保存</button>
+          <button type="button" className="image-editor-btn subtle" onClick={onCancel}>
+            取消
+          </button>
+          <button type="button" className="image-editor-btn primary" onClick={handleSave}>
+            保存
+          </button>
         </div>
       </div>
 
-      {crop && (
-        <div className="image-editor-crop-hint">
-          裁剪模式：拖动选择区域的八个控制点调整范围（保存时应用）
+      {crop && cropRect && (
+        <div className="image-editor-crop-banner">
+          <span>
+            裁剪模式 · {Math.round(cropRect.width)} × {Math.round(cropRect.height)} px（拖动边框调整，点保存生效）
+          </span>
+          <button type="button" onClick={() => setCrop(false)}>
+            退出裁剪
+          </button>
         </div>
       )}
 
-      <div className="image-editor-canvas-wrap" ref={wrapRef}>
-        <Stage
-          ref={stageRef}
-          width={stageSize.width}
-          height={stageSize.height}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          style={{ cursor: isDrawingTool(tool) ? "crosshair" : "default" }}
-        >
-          <Layer>
-            {image && (
-              <KImage
-                ref={imageNodeRef}
-                image={image}
-                width={drawSize.width}
-                height={drawSize.height}
-                rotation={rotation}
-                offsetX={drawSize.width / 2}
-                offsetY={drawSize.height / 2}
-                x={stageSize.width / 2}
-                y={stageSize.height / 2}
-              />
-            )}
-          </Layer>
-          <Layer ref={layerRef}>
-            {objects.map((o) => {
-              const common = {
-                id: o.id,
-                // v1.3.4：Line/Arrow 用绝对 points，拖动后 commitTransform 写回的
-                // x/y 必须真正传给节点，否则 React 重渲染会把笔迹拉回原位，
-                // 表现为「画出来的笔迹只能移动一次」。
-                x: o.x ?? 0,
-                y: o.y ?? 0,
-                stroke: o.stroke,
-                strokeWidth: o.strokeWidth,
-                rotation: o.rotation ?? 0,
-                scaleX: o.scaleX ?? 1,
-                scaleY: o.scaleY ?? 1,
-                draggable: tool === "select", // 只有选择工具下才可拖动，绝不误放置
-                onClick: (e: KonvaEventObject<MouseEvent>) => {
-                  if (tool !== "select") return;
-                  e.cancelBubble = true;
-                  setSelected(applyObjectSelection(selected, o.id, e.evt.shiftKey));
-                },
-                onTransformEnd: commitTransform,
-                onDragEnd: commitTransform,
-              };
-              if (o.kind === "brush") {
-                return <Line key={o.id} {...common} points={o.points ?? []} lineCap="round" lineJoin="round" tension={0.4} />;
-              }
-              if (o.kind === "arrow") {
-                return <Arrow key={o.id} {...common} points={o.points ?? [0, 0, 10, 10]} pointerLength={10} pointerWidth={10} />;
-              }
-              if (o.kind === "rect") {
-                return <Rect key={o.id} {...common} x={o.x} y={o.y} width={o.width} height={o.height} />;
-              }
-              if (o.kind === "ellipse") {
-                return <Ellipse key={o.id} {...common} x={(o.x ?? 0) + (o.width ?? 0) / 2} y={(o.y ?? 0) + (o.height ?? 0) / 2} radiusX={Math.abs((o.width ?? 0) / 2)} radiusY={Math.abs((o.height ?? 0) / 2)} />;
-              }
-              return (
-                <Text
-                  key={o.id}
-                  {...common}
-                  x={o.x}
-                  y={o.y}
-                  width={o.width}
-                  text={o.text ?? ""}
-                  fontSize={20}
-                  fill={o.stroke}
-                  onDblClick={() => {
-                    if (tool !== "select") return;
-                    openTextEdit(o.x ?? 0, o.y ?? 0, o.text ?? "", o.id);
-                  }}
-                  onDblTap={() => {
-                    if (tool !== "select") return;
-                    openTextEdit(o.x ?? 0, o.y ?? 0, o.text ?? "", o.id);
-                  }}
+      {/* 中央画布区 */}
+      <div className="image-editor-stage-viewport">
+        <div className="image-editor-canvas-wrap" ref={wrapRef}>
+          <Stage
+            ref={stageRef}
+            width={Math.round(stageSize.width * zoom)}
+            height={Math.round(stageSize.height * zoom)}
+            scaleX={zoom}
+            scaleY={zoom}
+            onMouseDown={handlePointerDown}
+            onMouseMove={handlePointerMove}
+            onMouseUp={handlePointerUp}
+            onMouseLeave={handlePointerUp}
+            onTouchStart={handlePointerDown}
+            onTouchMove={handlePointerMove}
+            onTouchEnd={handlePointerUp}
+            style={{ cursor: crop ? "default" : isDrawingTool(tool) ? "crosshair" : "default" }}
+          >
+            <Layer>
+              {image && (
+                <KImage
+                  ref={imageNodeRef}
+                  image={image}
+                  width={drawSize.width}
+                  height={drawSize.height}
+                  rotation={rotation}
+                  offsetX={drawSize.width / 2}
+                  offsetY={drawSize.height / 2}
+                  x={stageSize.width / 2}
+                  y={stageSize.height / 2}
                 />
-              );
-            })}
-            {drawing && drawing.kind === "brush" && (
-              <Line points={drawing.points ?? []} stroke={drawing.stroke} strokeWidth={drawing.strokeWidth} lineCap="round" tension={0.4} />
-            )}
-            {drawing && drawing.kind === "arrow" && (
-              <Arrow points={drawing.points ?? []} stroke={drawing.stroke} strokeWidth={drawing.strokeWidth} pointerLength={10} pointerWidth={10} />
-            )}
-            {drawing && (drawing.kind === "rect" || drawing.kind === "ellipse") &&
-              (drawing.kind === "rect" ? (
-                <Rect x={drawing.x} y={drawing.y} width={drawing.width} height={drawing.height} stroke={drawing.stroke} strokeWidth={drawing.strokeWidth} />
-              ) : (
-                <Ellipse x={(drawing.x ?? 0) + (drawing.width ?? 0) / 2} y={(drawing.y ?? 0) + (drawing.height ?? 0) / 2} radiusX={Math.abs((drawing.width ?? 0) / 2)} radiusY={Math.abs((drawing.height ?? 0) / 2)} stroke={drawing.stroke} strokeWidth={drawing.strokeWidth} />
-              ))}
-            {marquee && (
-              <Rect
-                x={Math.min(marquee.start.x, marquee.current.x)}
-                y={Math.min(marquee.start.y, marquee.current.y)}
-                width={Math.abs(marquee.current.x - marquee.start.x)}
-                height={Math.abs(marquee.current.y - marquee.start.y)}
-                stroke="#3b82f6"
-                strokeWidth={1}
-                dash={[4, 4]}
-                fill="rgba(59,130,246,0.08)"
-              />
-            )}
-            <Transformer
-              ref={trRef}
-              rotateEnabled
-              enabledAnchors={["top-left", "top-right", "bottom-left", "bottom-right", "middle-left", "middle-right", "top-center", "bottom-center"]}
-              boundBoxFunc={(oldBox, newBox) =>
-                newBox.width < 8 || newBox.height < 8 ? oldBox : newBox
-              }
-            />
-          </Layer>
-          {crop && cropRect && (
-            <Layer ref={cropLayerRef}>
-              {/* 四周半透明遮罩突出保留区 */}
-              <Rect x={0} y={0} width={stageSize.width} height={cropRect.y} fill="rgba(0,0,0,0.42)" listening={false} />
-              <Rect
-                x={0}
-                y={cropRect.y + cropRect.height}
-                width={stageSize.width}
-                height={Math.max(0, stageSize.height - cropRect.y - cropRect.height)}
-                fill="rgba(0,0,0,0.42)"
-                listening={false}
-              />
-              <Rect x={0} y={cropRect.y} width={cropRect.x} height={cropRect.height} fill="rgba(0,0,0,0.42)" listening={false} />
-              <Rect
-                x={cropRect.x + cropRect.width}
-                y={cropRect.y}
-                width={Math.max(0, stageSize.width - cropRect.x - cropRect.width)}
-                height={cropRect.height}
-                fill="rgba(0,0,0,0.42)"
-                listening={false}
-              />
-              <Rect
-                ref={cropRectRef}
-                x={cropRect.x}
-                y={cropRect.y}
-                width={cropRect.width}
-                height={cropRect.height}
-                stroke="#ffffff"
-                strokeWidth={1.5}
-                dash={[6, 4]}
-                draggable
-                dragBoundFunc={(pos) => ({
-                  x: Math.min(Math.max(0, pos.x), Math.max(0, stageSize.width - cropRect.width)),
-                  y: Math.min(Math.max(0, pos.y), Math.max(0, stageSize.height - cropRect.height)),
-                })}
-                onDragEnd={(e) => {
-                  const nx = Math.min(Math.max(0, e.target.x()), Math.max(0, stageSize.width - cropRect.width));
-                  const ny = Math.min(Math.max(0, e.target.y()), Math.max(0, stageSize.height - cropRect.height));
-                  setCropRect((prev) => (prev ? { ...prev, x: nx, y: ny } : prev));
-                }}
-                onTransformEnd={() => {
-                  const node = cropRectRef.current;
-                  if (!node) return;
-                  const rawW = node.width() * node.scaleX();
-                  const rawH = node.height() * node.scaleY();
-                  node.scaleX(1);
-                  node.scaleY(1);
-                  const nx = Math.min(Math.max(0, node.x()), Math.max(0, stageSize.width - 32));
-                  const ny = Math.min(Math.max(0, node.y()), Math.max(0, stageSize.height - 32));
-                  const nw = Math.min(Math.max(32, rawW), stageSize.width - nx);
-                  const nh = Math.min(Math.max(32, rawH), stageSize.height - ny);
-                  node.position({ x: nx, y: ny });
-                  node.size({ width: nw, height: nh });
-                  setCropRect({ x: nx, y: ny, width: nw, height: nh });
-                }}
-              />
+              )}
+            </Layer>
+            <Layer ref={layerRef}>
+              {objects.map((o) => {
+                const common = {
+                  id: o.id,
+                  x: o.x ?? 0,
+                  y: o.y ?? 0,
+                  stroke: o.stroke,
+                  strokeWidth: o.strokeWidth,
+                  rotation: o.rotation ?? 0,
+                  scaleX: o.scaleX ?? 1,
+                  scaleY: o.scaleY ?? 1,
+                  draggable: tool === "select",
+                  onClick: (e: KonvaEventObject<MouseEvent>) => {
+                    if (tool !== "select") return;
+                    e.cancelBubble = true;
+                    setSelected(applyObjectSelection(selected, o.id, e.evt.shiftKey));
+                  },
+                  onTap: (e: KonvaEventObject<TouchEvent>) => {
+                    if (tool !== "select") return;
+                    e.cancelBubble = true;
+                    setSelected(applyObjectSelection(selected, o.id, false));
+                  },
+                  onTransformEnd: commitTransform,
+                  onDragEnd: commitTransform,
+                };
+                if (o.kind === "brush") {
+                  return (
+                    <Line
+                      key={o.id}
+                      {...common}
+                      points={o.points ?? []}
+                      lineCap="round"
+                      lineJoin="round"
+                      tension={0.4}
+                    />
+                  );
+                }
+                if (o.kind === "highlighter") {
+                  return (
+                    <Line
+                      key={o.id}
+                      {...common}
+                      points={o.points ?? []}
+                      strokeWidth={Math.max(12, o.strokeWidth * 4.5)}
+                      opacity={0.36}
+                      lineCap="round"
+                      lineJoin="round"
+                      tension={0.35}
+                    />
+                  );
+                }
+                if (o.kind === "arrow") {
+                  return (
+                    <Arrow
+                      key={o.id}
+                      {...common}
+                      fill={o.stroke}
+                      points={o.points ?? [0, 0, 10, 10]}
+                      pointerLength={Math.max(10, o.strokeWidth * 3)}
+                      pointerWidth={Math.max(10, o.strokeWidth * 2.8)}
+                    />
+                  );
+                }
+                if (o.kind === "rect") {
+                  return (
+                    <Rect
+                      key={o.id}
+                      {...common}
+                      x={o.x}
+                      y={o.y}
+                      width={o.width}
+                      height={o.height}
+                      cornerRadius={2}
+                    />
+                  );
+                }
+                if (o.kind === "ellipse") {
+                  return (
+                    <Ellipse
+                      key={o.id}
+                      {...common}
+                      x={(o.x ?? 0) + (o.width ?? 0) / 2}
+                      y={(o.y ?? 0) + (o.height ?? 0) / 2}
+                      radiusX={Math.abs((o.width ?? 0) / 2)}
+                      radiusY={Math.abs((o.height ?? 0) / 2)}
+                    />
+                  );
+                }
+                if (o.kind === "mosaic") {
+                  const mosaicCanvas = mosaicCanvases.get(o.id);
+                  return mosaicCanvas ? (
+                    <KImage
+                      key={o.id}
+                      id={o.id}
+                      image={mosaicCanvas}
+                      x={o.x ?? 0}
+                      y={o.y ?? 0}
+                      width={Math.abs(o.width ?? 24)}
+                      height={Math.abs(o.height ?? 24)}
+                      rotation={o.rotation ?? 0}
+                      scaleX={o.scaleX ?? 1}
+                      scaleY={o.scaleY ?? 1}
+                      draggable={tool === "select"}
+                      onClick={common.onClick}
+                      onTap={common.onTap}
+                      onTransformEnd={commitTransform}
+                      onDragEnd={commitTransform}
+                    />
+                  ) : (
+                    <Rect
+                      key={o.id}
+                      {...common}
+                      stroke="rgba(0,0,0,0.2)"
+                      strokeWidth={1}
+                      fill="rgba(180,180,175,0.85)"
+                      width={o.width}
+                      height={o.height}
+                    />
+                  );
+                }
+                if (o.kind === "step") {
+                  const numColor = o.stroke.toLowerCase() === "#ffffff" ? "#1f2421" : "#ffffff";
+                  return (
+                    <Group
+                      key={o.id}
+                      id={o.id}
+                      x={o.x ?? 0}
+                      y={o.y ?? 0}
+                      rotation={o.rotation ?? 0}
+                      scaleX={o.scaleX ?? 1}
+                      scaleY={o.scaleY ?? 1}
+                      draggable={tool === "select"}
+                      onClick={common.onClick}
+                      onTap={common.onTap}
+                      onTransformEnd={commitTransform}
+                      onDragEnd={commitTransform}
+                    >
+                      <Circle
+                        radius={15}
+                        fill={o.stroke}
+                        stroke="#ffffff"
+                        strokeWidth={2}
+                        shadowColor="rgba(0,0,0,0.3)"
+                        shadowBlur={5}
+                        shadowOffsetY={1}
+                      />
+                      <Text
+                        text={String(o.stepNumber ?? 1)}
+                        x={-15}
+                        y={-8}
+                        width={30}
+                        align="center"
+                        fontSize={16}
+                        fontStyle="bold"
+                        fill={numColor}
+                        listening={false}
+                      />
+                    </Group>
+                  );
+                }
+                // text
+                const useBg = o.textBg !== false;
+                const isWhiteText = o.stroke.toLowerCase() === "#ffffff";
+                const handleEditThisText = () => {
+                  if (tool !== "select") return;
+                  openTextEdit(o.x ?? 0, o.y ?? 0, o.text ?? "", o.id, useBg);
+                };
+                if (useBg) {
+                  return (
+                    <Label
+                      key={o.id}
+                      id={o.id}
+                      x={o.x ?? 0}
+                      y={o.y ?? 0}
+                      rotation={o.rotation ?? 0}
+                      scaleX={o.scaleX ?? 1}
+                      scaleY={o.scaleY ?? 1}
+                      draggable={tool === "select"}
+                      onClick={common.onClick}
+                      onTap={common.onTap}
+                      onDblClick={handleEditThisText}
+                      onDblTap={handleEditThisText}
+                      onTransformEnd={commitTransform}
+                      onDragEnd={commitTransform}
+                    >
+                      <Tag
+                        fill={isWhiteText ? "rgba(26,28,26,0.78)" : "rgba(255,253,248,0.9)"}
+                        stroke={o.stroke}
+                        strokeWidth={1}
+                        cornerRadius={6}
+                        shadowColor="rgba(0,0,0,0.16)"
+                        shadowBlur={6}
+                      />
+                      <Text
+                        text={o.text ?? ""}
+                        fontSize={Math.max(16, 14 + o.strokeWidth * 1.5)}
+                        padding={6}
+                        fill={o.stroke}
+                      />
+                    </Label>
+                  );
+                }
+                return (
+                  <Text
+                    key={o.id}
+                    {...common}
+                    x={o.x}
+                    y={o.y}
+                    width={o.width}
+                    text={o.text ?? ""}
+                    fontSize={Math.max(16, 14 + o.strokeWidth * 1.5)}
+                    fill={o.stroke}
+                    onDblClick={handleEditThisText}
+                    onDblTap={handleEditThisText}
+                  />
+                );
+              })}
+
+              {/* 正在绘制中的实时预览 */}
+              {drawing && drawing.kind === "brush" && (
+                <Line
+                  points={drawing.points ?? []}
+                  stroke={drawing.stroke}
+                  strokeWidth={drawing.strokeWidth}
+                  lineCap="round"
+                  lineJoin="round"
+                  tension={0.4}
+                />
+              )}
+              {drawing && drawing.kind === "highlighter" && (
+                <Line
+                  points={drawing.points ?? []}
+                  stroke={drawing.stroke}
+                  strokeWidth={Math.max(12, drawing.strokeWidth * 4.5)}
+                  opacity={0.36}
+                  lineCap="round"
+                  lineJoin="round"
+                  tension={0.35}
+                />
+              )}
+              {drawing && drawing.kind === "arrow" && (
+                <Arrow
+                  points={drawing.points ?? []}
+                  stroke={drawing.stroke}
+                  fill={drawing.stroke}
+                  strokeWidth={drawing.strokeWidth}
+                  pointerLength={Math.max(10, drawing.strokeWidth * 3)}
+                  pointerWidth={Math.max(10, drawing.strokeWidth * 2.8)}
+                />
+              )}
+              {drawing && drawing.kind === "rect" && (
+                <Rect
+                  x={drawing.x}
+                  y={drawing.y}
+                  width={drawing.width}
+                  height={drawing.height}
+                  stroke={drawing.stroke}
+                  strokeWidth={drawing.strokeWidth}
+                  cornerRadius={2}
+                />
+              )}
+              {drawing && drawing.kind === "ellipse" && (
+                <Ellipse
+                  x={(drawing.x ?? 0) + (drawing.width ?? 0) / 2}
+                  y={(drawing.y ?? 0) + (drawing.height ?? 0) / 2}
+                  radiusX={Math.abs((drawing.width ?? 0) / 2)}
+                  radiusY={Math.abs((drawing.height ?? 0) / 2)}
+                  stroke={drawing.stroke}
+                  strokeWidth={drawing.strokeWidth}
+                />
+              )}
+              {drawing && drawing.kind === "mosaic" && (
+                <Rect
+                  {...normalizeRect(
+                    drawing.x ?? 0,
+                    drawing.y ?? 0,
+                    drawing.width ?? 0,
+                    drawing.height ?? 0,
+                  )}
+                  stroke="#ffffff"
+                  strokeWidth={1.5}
+                  dash={[5, 4]}
+                  fill="rgba(45, 90, 61, 0.22)"
+                />
+              )}
+
+              {marquee && (
+                <Rect
+                  x={Math.min(marquee.start.x, marquee.current.x)}
+                  y={Math.min(marquee.start.y, marquee.current.y)}
+                  width={Math.abs(marquee.current.x - marquee.start.x)}
+                  height={Math.abs(marquee.current.y - marquee.start.y)}
+                  stroke="#3b82f6"
+                  strokeWidth={1}
+                  dash={[4, 4]}
+                  fill="rgba(59,130,246,0.08)"
+                />
+              )}
               <Transformer
-                ref={cropTrRef}
-                rotateEnabled={false}
-                keepRatio={false}
+                ref={trRef}
+                rotateEnabled
                 enabledAnchors={[
                   "top-left",
-                  "top-center",
                   "top-right",
+                  "bottom-left",
+                  "bottom-right",
                   "middle-left",
                   "middle-right",
-                  "bottom-left",
+                  "top-center",
                   "bottom-center",
-                  "bottom-right",
                 ]}
-                boundBoxFunc={(oldBox, newBox) => {
-                  if (newBox.width < 32 || newBox.height < 32) return oldBox;
-                  if (
-                    newBox.x < 0 ||
-                    newBox.y < 0 ||
-                    newBox.x + newBox.width > stageSize.width ||
-                    newBox.y + newBox.height > stageSize.height
-                  ) {
-                    return oldBox;
-                  }
-                  return newBox;
-                }}
+                boundBoxFunc={(oldBox, newBox) =>
+                  newBox.width < 8 || newBox.height < 8 ? oldBox : newBox
+                }
               />
             </Layer>
-          )}
-        </Stage>
+            {crop && cropRect && (
+              <Layer ref={cropLayerRef}>
+                <Rect x={0} y={0} width={stageSize.width} height={cropRect.y} fill="rgba(0,0,0,0.45)" listening={false} />
+                <Rect
+                  x={0}
+                  y={cropRect.y + cropRect.height}
+                  width={stageSize.width}
+                  height={Math.max(0, stageSize.height - cropRect.y - cropRect.height)}
+                  fill="rgba(0,0,0,0.45)"
+                  listening={false}
+                />
+                <Rect x={0} y={cropRect.y} width={cropRect.x} height={cropRect.height} fill="rgba(0,0,0,0.45)" listening={false} />
+                <Rect
+                  x={cropRect.x + cropRect.width}
+                  y={cropRect.y}
+                  width={Math.max(0, stageSize.width - cropRect.x - cropRect.width)}
+                  height={cropRect.height}
+                  fill="rgba(0,0,0,0.45)"
+                  listening={false}
+                />
+                <Rect
+                  ref={cropRectRef}
+                  x={cropRect.x}
+                  y={cropRect.y}
+                  width={cropRect.width}
+                  height={cropRect.height}
+                  stroke="#ffffff"
+                  strokeWidth={1.5}
+                  dash={[6, 4]}
+                  draggable
+                  dragBoundFunc={(pos) => ({
+                    x: Math.min(Math.max(0, pos.x), Math.max(0, stageSize.width - cropRect.width)),
+                    y: Math.min(Math.max(0, pos.y), Math.max(0, stageSize.height - cropRect.height)),
+                  })}
+                  onDragEnd={(e) => {
+                    const nx = Math.min(Math.max(0, e.target.x()), Math.max(0, stageSize.width - cropRect.width));
+                    const ny = Math.min(Math.max(0, e.target.y()), Math.max(0, stageSize.height - cropRect.height));
+                    setCropRect((prev) => (prev ? { ...prev, x: nx, y: ny } : prev));
+                  }}
+                  onTransformEnd={() => {
+                    const node = cropRectRef.current;
+                    if (!node) return;
+                    const rawW = node.width() * node.scaleX();
+                    const rawH = node.height() * node.scaleY();
+                    node.scaleX(1);
+                    node.scaleY(1);
+                    const nx = Math.min(Math.max(0, node.x()), Math.max(0, stageSize.width - 32));
+                    const ny = Math.min(Math.max(0, node.y()), Math.max(0, stageSize.height - 32));
+                    const nw = Math.min(Math.max(32, rawW), stageSize.width - nx);
+                    const nh = Math.min(Math.max(32, rawH), stageSize.height - ny);
+                    node.position({ x: nx, y: ny });
+                    node.size({ width: nw, height: nh });
+                    setCropRect({ x: nx, y: ny, width: nw, height: nh });
+                  }}
+                />
+                <Transformer
+                  ref={cropTrRef}
+                  rotateEnabled={false}
+                  keepRatio={false}
+                  enabledAnchors={[
+                    "top-left",
+                    "top-center",
+                    "top-right",
+                    "middle-left",
+                    "middle-right",
+                    "bottom-left",
+                    "bottom-center",
+                    "bottom-right",
+                  ]}
+                  boundBoxFunc={(oldBox, newBox) => {
+                    if (newBox.width < 32 || newBox.height < 32) return oldBox;
+                    if (
+                      newBox.x < 0 ||
+                      newBox.y < 0 ||
+                      newBox.x + newBox.width > stageSize.width ||
+                      newBox.y + newBox.height > stageSize.height
+                    ) {
+                      return oldBox;
+                    }
+                    return newBox;
+                  }}
+                />
+              </Layer>
+            )}
+          </Stage>
+        </div>
       </div>
-      {/* v1.3.4：文字输入浮层挂到 body 并在视口居中，彻底脱离画布坐标系、
-          overflow:auto 裁剪与桌面/移动端窗口差异，任何位置点击都完整可见。 */}
+
+      {/* 底部悬浮风格坞 */}
+      <div className="image-editor-bottombar">
+        <div className="image-editor-swatches" role="group" aria-label="快捷颜色">
+          {COLOR_SWATCHES.map((swatch) => (
+            <button
+              key={swatch.hex}
+              type="button"
+              className={`image-editor-swatch ${stroke.toLowerCase() === swatch.hex ? "active" : ""}`}
+              style={{ backgroundColor: swatch.hex }}
+              title={swatch.label}
+              aria-label={swatch.label}
+              onClick={() => handleColorChange(swatch.hex)}
+            />
+          ))}
+          <label className="image-editor-color-custom" title="自定义颜色">
+            <input
+              type="color"
+              value={stroke}
+              onChange={(e) => handleColorChange(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <span className="image-editor-divider" />
+
+        <div className="image-editor-sizes" role="group" aria-label="笔触粗细">
+          {STROKE_PRESETS.map((preset) => (
+            <button
+              key={preset.width}
+              type="button"
+              className={`image-editor-size-btn ${strokeWidth === preset.width ? "active" : ""}`}
+              title={preset.label}
+              aria-label={preset.label}
+              onClick={() => handleStrokeWidthChange(preset.width)}
+            >
+              <span
+                className="image-editor-size-dot"
+                style={{ width: `${preset.dot}px`, height: `${preset.dot}px` }}
+              />
+            </button>
+          ))}
+        </div>
+
+        <span className="image-editor-divider" />
+
+        <button
+          type="button"
+          className={`image-editor-btn ${keepToolLocked ? "active" : ""}`}
+          style={{ height: "28px", padding: "0 9px", fontSize: "11.5px" }}
+          onClick={() => setKeepToolLocked((v) => !v)}
+          title={
+            keepToolLocked
+              ? "已开启连续标注（画完保持当前工具，点此关闭）"
+              : "开启连续标注（画完不自动切回选择工具，适合批量标序号/箭头）"
+          }
+          aria-pressed={keepToolLocked}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            {keepToolLocked ? (
+              <>
+                <rect x="5" y="11" width="14" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </>
+            ) : (
+              <>
+                <rect x="5" y="11" width="14" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 7.5-1.9" />
+              </>
+            )}
+          </svg>
+          <span>连续</span>
+        </button>
+
+        <span className="image-editor-divider" />
+
+        <div className="image-editor-zoom">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
+            title="缩小"
+            aria-label="缩小"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            style={{ width: "auto", padding: "0 5px", fontSize: "11px" }}
+            onClick={() => setZoom(1)}
+            title="重置为 100%"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100))}
+            title="放大"
+            aria-label="放大"
+          >
+            +
+          </button>
+        </div>
+      </div>
+
+      {/* 文字输入浮层：portal 到 body 居中 */}
       {textEdit
         ? createPortal(
             <div className="image-editor-text-overlay">
-              {/* v1.3.5：去掉 onBlur 自动确认。真实点击画布打开浮层时，
-                  浏览器会把焦点移走并立刻 blur，输入框一闪就没；
-                  统一由「确定 / 取消 / Enter / Esc」收口。 */}
               <textarea
                 ref={textInputRef}
                 className="image-editor-text-input"
                 value={textEdit.value}
-                placeholder="输入标注文字…"
+                placeholder="输入批注文字…"
                 spellCheck={false}
                 onChange={(e) =>
-                  setTextEdit((prev) =>
-                    prev ? { ...prev, value: e.target.value } : prev,
-                  )
+                  setTextEdit((prev) => (prev ? { ...prev, value: e.target.value } : prev))
                 }
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
@@ -854,36 +1520,60 @@ export function ImageEditor({
                   }
                 }}
               />
-              <div className="image-editor-text-actions">
-                {/* 阻止 mousedown 默认行为，避免 textarea 先 blur 触发确认 */}
-                <button
-                  type="button"
+              <div className="image-editor-text-footer">
+                <label
+                  className="image-editor-text-toggle"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => finishTextEdit(true)}
                 >
-                  确定
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => finishTextEdit(false)}
-                >
-                  取消
-                </button>
+                  <input
+                    type="checkbox"
+                    checked={textEdit.textBg}
+                    onChange={(e) =>
+                      setTextEdit((prev) =>
+                        prev ? { ...prev, textBg: e.target.checked } : prev,
+                      )
+                    }
+                  />
+                  <span>底色卡片</span>
+                </label>
+                <div className="image-editor-text-actions">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => finishTextEdit(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => finishTextEdit(true)}
+                  >
+                    确定
+                  </button>
+                </div>
               </div>
             </div>,
             document.body,
           )
         : null}
+
       <div className="image-editor-hint">
-        当前工具：<strong>{TOOL_LABELS[tool]}</strong>
+        当前：<strong>{TOOL_META[tool].label}</strong>
         {textEdit
-          ? " · 输入文字后按 Enter 或点「确定」，Shift+Enter 换行，Esc 取消"
+          ? " · Enter 确认，Shift+Enter 换行，Esc 取消"
           : tool === "select"
-            ? " · 左键选中/拖动对象，Shift 多选，拖空白处框选，双击文字可修改，Delete 删除，Ctrl+Z 撤销，Esc 保持选择工具"
-            : tool === "text"
-              ? " · 在画布上点击要放文字的位置，会弹出输入框"
-              : " · 左键落笔/放置，完成后自动切回选择工具，按 Esc 立即返回"}
+            ? " · 拖动/缩放对象，双击文字改字，点下方色块可实时改色，Delete 删除，Ctrl+Z 撤销"
+            : tool === "step"
+              ? " · 点击画布放置自动递增序号 ①②③"
+              : tool === "mosaic"
+                ? " · 拖拽矩形区域对隐私信息打码"
+                : tool === "text"
+                  ? " · 点击画布弹出批注输入框"
+                  : keepToolLocked
+                    ? " · 连续标注模式已锁定，按 Esc 或 V 返回选择工具"
+                    : " · 拖拽绘制，完成后自动切回选择工具（可点底部「连续」锁定）"}
       </div>
     </div>
   );

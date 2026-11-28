@@ -3336,51 +3336,37 @@ export function MainWindow({
           <div className="floral-editor-pane flex-1 flex flex-col min-w-0 min-h-0">
             <div className="floral-editor-toolbar flex items-center justify-between px-4 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20">
               <div className="flex items-center gap-1">
-                <button
-                  onClick={() => {
-                    if (isMobile) setMobilePane("list");
-                    else setSidebarCollapsed(!sidebarCollapsed);
-                  }}
-                  className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer shrink-0"
-                  title={
-                    isMobile
-                      ? t("main.window.backToNotes", { defaultValue: "返回笔记列表" })
-                      : sidebarCollapsed
-                        ? t("main.window.expandSidebar", { defaultValue: "展开侧栏" })
-                        : t("main.window.collapseSidebar", { defaultValue: "收起侧栏" })
-                  }
-                >
-                  {isMobile ? (
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                {/* v1.3.9：移动端顶栏（floral-titlebar）左上角已有返回列表按钮，
+                    此处仅桌面端显示侧栏折叠按钮与分隔线，避免手机端左上角出现两个重复回退箭头。 */}
+                {!isMobile && (
+                  <>
+                    <button
+                      onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+                      className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer shrink-0"
+                      title={
+                        sidebarCollapsed
+                          ? t("main.window.expandSidebar", { defaultValue: "展开侧栏" })
+                          : t("main.window.collapseSidebar", { defaultValue: "收起侧栏" })
+                      }
                     >
-                      <path d="M15 18l-6-6 6-6" />
-                    </svg>
-                  ) : (
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                      <line x1="9" y1="3" x2="9" y2="21" />
-                    </svg>
-                  )}
-                </button>
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                        <line x1="9" y1="3" x2="9" y2="21" />
+                      </svg>
+                    </button>
 
-                <div className="h-4 w-px bg-paper-deep/30 mx-1" />
+                    <div className="h-4 w-px bg-paper-deep/30 mx-1" />
+                  </>
+                )}
 
                 <button
                   onClick={() => void handlePinEntry()}
