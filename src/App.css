@@ -791,6 +791,9 @@ input::placeholder {
 .floral-mobile .floral-titlebar {
   padding-left: 14px;
   padding-right: 6px;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--color-paper) !important;
 }
 
 /* 手机屏幕窄，所有按钮文字一律不换行，避免「保/存」「分/栏」这类竖排。 */
@@ -841,21 +844,36 @@ input::placeholder {
   width: 100% !important;
 }
 
-/* 设置 / 关于面板：打开时全屏覆盖，而不是 360px 的侧边抽屉。
-   只在 -open 状态下改宽度，收起时仍由 w-0 + overflow-hidden 隐藏，避免挡住主界面。 */
-.floral-mobile .floral-side-panel.floral-side-panel-open {
+/* 设置 / 关于面板：移动端彻底禁止 width 过渡与 backdrop-blur 逐帧重绘，
+   改为纯 GPU 合成层 transform + opacity 滑入，消除展开动画掉帧卡顿。 */
+.floral-mobile .floral-side-panel {
   position: absolute !important;
   inset: 0 !important;
   width: 100% !important;
   border-left: 0 !important;
   z-index: 40;
+  transition: none !important;
+  pointer-events: none;
+  contain: layout style paint;
+}
+.floral-mobile .floral-side-panel.floral-side-panel-open {
+  pointer-events: auto;
 }
 .floral-mobile .floral-side-panel > div {
   width: 100% !important;
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease-out !important;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 .floral-mobile .floral-side-panel aside {
   width: 100% !important;
   border-left: 0 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--color-paper) !important;
 }
 
 /* 底部状态栏在手机上信息价值低，且会挤压正文高度。 */

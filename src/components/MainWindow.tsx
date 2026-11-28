@@ -58,6 +58,9 @@ import {
 } from "./CategoryTreeSidebar";
 import { TrashPanel } from "./TrashPanel";
 import {
+  collapseToFloatingBubble,
+  isFloatingBubbleEnabled,
+  isFloatingBubbleSupported,
   quickTextToPlainHtml,
   takePendingQuickNotes,
 } from "../features/platform/floatingBubble";
@@ -1553,21 +1556,65 @@ export function MainWindow({
     }
   };
 
+  const [floatingBubbleActive, setFloatingBubbleActive] = useState(
+    () => isFloatingBubbleSupported() && isFloatingBubbleEnabled(),
+  );
+
+  useEffect(() => {
+    if (!isMobile || !isFloatingBubbleSupported()) return;
+    const sync = () => setFloatingBubbleActive(isFloatingBubbleEnabled());
+    sync();
+    window.addEventListener("floral-floating-changed", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      window.removeEventListener("floral-floating-changed", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, [isMobile]);
+
+  const handleCollapseToBubble = useCallback(async () => {
+    await saveCurrentNote(true);
+    collapseToFloatingBubble();
+  }, [saveCurrentNote]);
+
   /**
-   * v1.4.0：Android 速记悬浮球桥接回调。
-   * 原生悬浮球在后台点击「存入花笺」或「完整编辑」后写入草稿队列并触发本回调，
-   * 统一经由 Tauri Rust `createNote()` 安全落盘并自动触发局域网同步。
+   * v1.4.1：Android 速记悬浮球点击回调。
+   * 单击悬浮球直接进入完整普通笔记编辑页（标题 + 富文本 + 图片 + 录音 + 撤销）：
+   * 若当前已选中的笔记本来就是空白无标题普通笔记则直接复用，避免产生空白垃圾笔记；
+   * 否则自动新建一篇普通笔记并展开编辑页。
    */
   const drainQuickCaptureQueue = useCallback(async () => {
     const items = takePendingQuickNotes();
     if (items.length === 0) return;
     for (const item of items) {
       const trimmed = item.text.trim();
-      if (!trimmed && !item.openEditor) continue;
+      setSettingsOpen(false);
+      setAboutOpen(false);
+      setTrashOpen(false);
+      setCategoryBrowserOpen(false);
+      setNoteMenu(null);
+      setCategoryMenu(null);
+      setNewNoteMenuOpen(false);
+      if (isMobile) setMobilePane("editor");
+
+      // 无预填草稿且当前正是一篇空白普通笔记：直接复用
+      if (
+        !trimmed &&
+        selectedIdRef.current &&
+        !isExternalRef.current &&
+        noteKindRef.current === "plain" &&
+        !titleValueRef.current.trim() &&
+        !contentValueRef.current.trim()
+      ) {
+        requestAnimationFrame(() => richEditorRef.current?.focus());
+        continue;
+      }
+
       const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
       const noteTitle = firstLine ? firstLine.slice(0, 24) : "";
       const html = trimmed ? quickTextToPlainHtml(trimmed) : "";
       try {
+        await saveCurrentNote();
         const note = await createNote({
           title: noteTitle,
           content: html,
@@ -1575,20 +1622,13 @@ export function MainWindow({
           kind: "plain",
         });
         replaceNoteMetadata(note);
-        if (item.openEditor) {
-          setSettingsOpen(false);
-          setAboutOpen(false);
-          setTrashOpen(false);
-          setCategoryBrowserOpen(false);
-          if (isMobile) setMobilePane("editor");
-          applyNote(note);
-          requestAnimationFrame(() => richEditorRef.current?.focus());
-        }
+        applyNote(note);
+        requestAnimationFrame(() => richEditorRef.current?.focus());
       } catch (error) {
         showToast(getErrorMessage(error));
       }
     }
-  }, [applyNote, isMobile, replaceNoteMetadata]);
+  }, [applyNote, isMobile, replaceNoteMetadata, saveCurrentNote]);
 
   useEffect(() => {
     if (!isMobile) return;
@@ -1603,34 +1643,39 @@ export function MainWindow({
   }, [isMobile, drainQuickCaptureQueue]);
 
   /**
-   * v1.3.0：Android 硬件返回键入口。原生层执行 `window.__floralBack()`，
-   * 返回 true 表示已消费（退回上一级），false 表示已在最顶层、允许退出 App。
-   * 依赖数组包含所有弹层状态，保证闭包里读到的是最新值。
+   * v1.4.1：Android 硬件返回键 / 侧滑返回手势统一入口。
+   * 通过 ref 持有最新回调并常驻挂在 window.__floralBack，避免状态切换重渲染瞬间
+   * 出现 window.__floralBack 被短暂 delete 导致误退回桌面的竞态。
    */
+  const backHandlerRef = useRef<() => boolean>(() => false);
+  backHandlerRef.current = () => {
+    if (imageEditSession) { setImageEditSession(null); return true; }
+    if (noteMenu) { setNoteMenu(null); return true; }
+    if (categoryMenu) { setCategoryMenu(null); return true; }
+    if (newNoteMenuOpen) { setNewNoteMenuOpen(false); return true; }
+    if (deleteConfirm) { setDeleteConfirm(false); return true; }
+    if (settingsOpen) { setSettingsOpen(false); return true; }
+    if (aboutOpen) { setAboutOpen(false); return true; }
+    if (trashOpen) { setTrashOpen(false); return true; }
+    if (categoryBrowserOpen) { setCategoryBrowserOpen(false); return true; }
+    if (searchQuery) { setSearchQuery(""); return true; }
+    if (activeCategory) { setActiveCategory(""); return true; }
+    if (mobilePane === "editor") {
+      void saveCurrentNote();
+      setMobilePane("list");
+      return true;
+    }
+    return false;
+  };
+
   useEffect(() => {
     if (!isMobile) return;
     const host = window as Window & { __floralBack?: () => boolean };
-    host.__floralBack = () => {
-      if (imageEditSession) { setImageEditSession(null); return true; }
-      if (noteMenu) { setNoteMenu(null); return true; }
-      if (categoryMenu) { setCategoryMenu(null); return true; }
-      if (newNoteMenuOpen) { setNewNoteMenuOpen(false); return true; }
-      if (deleteConfirm) { setDeleteConfirm(false); return true; }
-      if (settingsOpen) { setSettingsOpen(false); return true; }
-      if (aboutOpen) { setAboutOpen(false); return true; }
-      if (trashOpen) { setTrashOpen(false); return true; }
-      if (categoryBrowserOpen) { setCategoryBrowserOpen(false); return true; }
-      if (searchQuery) { setSearchQuery(""); return true; }
-      if (activeCategory) { setActiveCategory(""); return true; }
-      if (mobilePane === "editor") { setMobilePane("list"); return true; }
-      return false;
+    host.__floralBack = () => backHandlerRef.current();
+    return () => {
+      delete host.__floralBack;
     };
-    return () => { delete host.__floralBack; };
-  }, [
-    isMobile, imageEditSession, noteMenu, categoryMenu, newNoteMenuOpen,
-    deleteConfirm, settingsOpen, aboutOpen, trashOpen, categoryBrowserOpen,
-    searchQuery, activeCategory, mobilePane,
-  ]);
+  }, [isMobile]);
 
   const openCategoryBrowser = () => {
     setSettingsOpen(false);
@@ -3566,12 +3611,39 @@ export function MainWindow({
                 )}
               </div>
 
-              <SlidingButtonGroup
-                options={isMobile ? mobileViewModeOptions : viewModeOptions}
-                value={isMobile ? renderMode : viewMode}
-                onChange={setViewMode}
-                buttonClassName="px-2.5 py-1.5"
-              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isMobile && floatingBubbleActive && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCollapseToBubble()}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-full bg-bamboo text-cloud text-[11px] font-medium shadow-xs active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0"
+                    title="保存并收起为桌面悬浮球"
+                  >
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M9 12h6" />
+                    </svg>
+                    <span>收起悬浮球</span>
+                  </button>
+                )}
+                {!(isMobile && isPlainNote) && (
+                  <SlidingButtonGroup
+                    options={isMobile ? mobileViewModeOptions : viewModeOptions}
+                    value={isMobile ? renderMode : viewMode}
+                    onChange={setViewMode}
+                    buttonClassName="px-2.5 py-1.5"
+                  />
+                )}
+              </div>
             </div>
 
             <div

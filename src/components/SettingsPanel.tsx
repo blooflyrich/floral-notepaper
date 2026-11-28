@@ -218,9 +218,9 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
               />
               <p className="text-[10px] leading-relaxed text-ink-ghost">
                 {floatingEnabled
-                  ? "已开启：单击悬浮球在任意页面弹出速记卡、存完即走；长按直接打开花笺完整编辑。"
+                  ? "已开启：切出花笺即常驻屏幕，单击直接进入完整速记（含标题/图片/录音）；编辑完点「收起悬浮球」回到原页面；拖到底部可临时关闭，重开软件自动恢复。"
                   : floatingPermGranted
-                    ? "开启后可在微信、浏览器等任意应用上层一键速记，自动同步至电脑。"
+                    ? "开启后可在任意应用上层常驻悬浮球，随时单击进入完整速记编辑。"
                     : "首次开启将跳转系统授予「显示在其他应用上层」权限，授权返回后自动启用。"}
               </p>
             </div>

@@ -13,6 +13,7 @@ interface NativeFloatingBridge {
   isEnabled?: () => boolean;
   setEnabled?: (enabled: boolean) => boolean;
   requestPermission?: () => void;
+  collapseToBubble?: () => boolean;
   takePendingQuickNotes?: () => string;
 }
 
@@ -59,6 +60,15 @@ export function requestFloatingBubblePermission(): void {
     getBridge()?.requestPermission?.();
   } catch {
     // 忽略异常
+  }
+}
+
+/** 编辑完成后一键收起为桌面悬浮球（立即显现悬浮球并将花笺切入后台）。 */
+export function collapseToFloatingBubble(): boolean {
+  try {
+    return Boolean(getBridge()?.collapseToBubble?.());
+  } catch {
+    return false;
   }
 }
 

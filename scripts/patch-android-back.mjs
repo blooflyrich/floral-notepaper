@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Android 原生胶水补丁（v1.3.0 返回键 / v1.3.2 原生帧挡板 / v1.4.0 随记随开随走悬浮球）。
+ * Android 原生胶水补丁（v1.3.0 返回栈 / v1.3.2 原生帧挡板 / v1.4.1 常驻速记悬浮球 + 拖拽删除 + 全路径返回拦截）。
  *
  * 重要：src-tauri/gen/ 被 .gitignore 忽略，MainActivity.kt 与 FloatingBubbleService.kt
  * 不在版本库里。本脚本同时写入 gen/ 与实际打包目录，换机或重新 tauri android init 后
@@ -25,6 +25,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Choreographer
@@ -34,6 +35,7 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import java.lang.ref.WeakReference
 
@@ -59,8 +61,8 @@ class FrameGuardBridge(
 }
 
 /**
- * v1.4.0：JS -> Kotlin 速记悬浮球桥。
- * 复用与 FrameGuardBridge 相同的稳定通道，不增加额外 Rust 命令。
+ * v1.4.1：JS -> Kotlin 速记悬浮球桥。
+ * 支持开关、权限引导、编辑完成后一键「收起为悬浮球」、读取待打开速记请求。
  */
 class FloatingBubbleBridge(
   private val activity: MainActivity,
@@ -84,6 +86,12 @@ class FloatingBubbleBridge(
     activity.openOverlayPermissionSettings(autoEnableAfterGrant = true)
   }
 
+  /** 编辑完成后点击「收起悬浮球」：立刻显现悬浮球并将花笺无缝切回后台，零消失真空期。 */
+  @JavascriptInterface
+  fun collapseToBubble(): Boolean {
+    return activity.collapseToFloatingBubble()
+  }
+
   @JavascriptInterface
   fun takePendingQuickNotes(): String {
     return FloatingBubbleStore.takePendingJson(activity)
@@ -91,7 +99,7 @@ class FloatingBubbleBridge(
 }
 
 /**
- * v1.3.0 返回栈 + v1.3.1 moveTaskToBack + v1.3.2 FrameGuard + v1.4.0 速记悬浮球宿主。
+ * v1.3.0 返回栈 + v1.3.1 moveTaskToBack + v1.3.2 FrameGuard + v1.4.1 常驻速记悬浮球宿主。
  * 本文件由 scripts/patch-android-back.mjs 生成，请勿只在编辑器里手改。
  */
 class MainActivity : TauriActivity() {
@@ -106,21 +114,36 @@ class MainActivity : TauriActivity() {
   private var holdingForContent = false
   @Volatile
   private var pendingEnableOverlay = false
+  @Volatile
+  private var lastBackHandledMs = 0L
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     activeInstance = WeakReference(this)
     installFrameGuard()
-    // 若用户之前已开启悬浮球且权限仍在，重启 App 时自动恢复悬浮球
-    if (FloatingBubbleService.isEnabled(this) && FloatingBubbleService.canDrawOverlays(this)) {
-      FloatingBubbleService.start(this)
-    }
+    installBackDispatcherGuard()
+    // 打开软件时自动重新激活悬浮球（即便此前曾通过拖动删除临时关闭）
+    reactivateFloatingBubbleIfEnabled(showImmediately = false)
+  }
+
+  /**
+   * v1.4.1：同时在 OnBackPressedDispatcher 与 dispatchKeyEvent 两条路径拦截返回，
+   * 兼容 Android 13+/Flyme 全屏侧滑手势与物理返回键，防止在笔记页面直接退出 App。
+   */
+  private fun installBackDispatcherGuard() {
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        handleSystemBack("dispatcher")
+      }
+    })
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    // 通过悬浮球或桌面图标重新打开花笺：立即隐藏悬浮球避免遮挡编辑器，并派发速记请求
+    FloatingBubbleService.setBubbleVisible(false)
     dispatchPendingQuickNotesToJs()
   }
 
@@ -159,10 +182,18 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun reactivateFloatingBubbleIfEnabled(showImmediately: Boolean) {
+    FloatingBubbleStore.setTemporarilyDismissed(this, false)
+    if (FloatingBubbleService.isEnabled(this) && FloatingBubbleService.canDrawOverlays(this)) {
+      FloatingBubbleService.start(this, showBubble = showImmediately)
+    }
+  }
+
   fun handleFloatingToggle(enabled: Boolean): Boolean {
     if (!enabled) {
       pendingEnableOverlay = false
       FloatingBubbleService.setEnabledPref(this, false)
+      FloatingBubbleStore.setTemporarilyDismissed(this, false)
       FloatingBubbleService.stop(this)
       notifyFloatingStateChanged()
       return false
@@ -172,8 +203,30 @@ class MainActivity : TauriActivity() {
       return false
     }
     FloatingBubbleService.setEnabledPref(this, true)
-    FloatingBubbleService.start(this)
+    FloatingBubbleStore.setTemporarilyDismissed(this, false)
+    // 刚开启开关时立即显示悬浮球让用户直观看到效果
+    FloatingBubbleService.start(this, showBubble = true)
     notifyFloatingStateChanged()
+    return true
+  }
+
+  /**
+   * 编辑完笔记后一键恢复为悬浮球：
+   * 先同步拉起并显示悬浮球，再把花笺切到后台，彻底消除消失真空期。
+   */
+  fun collapseToFloatingBubble(): Boolean {
+    if (!FloatingBubbleService.canDrawOverlays(this)) {
+      openOverlayPermissionSettings(autoEnableAfterGrant = true)
+      return false
+    }
+    FloatingBubbleService.setEnabledPref(this, true)
+    FloatingBubbleStore.setTemporarilyDismissed(this, false)
+    ui.post {
+      if (isFinishing || isDestroyed) return@post
+      FloatingBubbleService.start(this, showBubble = true)
+      FloatingBubbleService.setBubbleVisible(true)
+      goHome()
+    }
     return true
   }
 
@@ -207,8 +260,7 @@ class MainActivity : TauriActivity() {
   }
 
   fun dispatchPendingQuickNotesToJs(): Boolean {
-    val view = appWebView ?: return false
-    if (isFinishing || isDestroyed) return false
+    if (appWebView == null || isFinishing || isDestroyed) return false
     ui.post {
       val current = appWebView ?: return@post
       if (isFinishing || isDestroyed) return@post
@@ -295,6 +347,15 @@ class MainActivity : TauriActivity() {
 
   override fun onPause() {
     showGuard()
+    // 离开花笺进入后台或其他应用时，立刻确保常驻悬浮球可见（零消失真空期）
+    if (
+      FloatingBubbleService.isEnabled(this) &&
+      !FloatingBubbleStore.isTemporarilyDismissed(this) &&
+      FloatingBubbleService.canDrawOverlays(this)
+    ) {
+      FloatingBubbleService.start(this, showBubble = true)
+      FloatingBubbleService.setBubbleVisible(true)
+    }
     super.onPause()
   }
 
@@ -307,37 +368,64 @@ class MainActivity : TauriActivity() {
     if (pendingEnableOverlay && FloatingBubbleService.canDrawOverlays(this)) {
       pendingEnableOverlay = false
       FloatingBubbleService.setEnabledPref(this, true)
-      FloatingBubbleService.start(this)
+      FloatingBubbleStore.setTemporarilyDismissed(this, false)
+      FloatingBubbleService.start(this, showBubble = true)
       notifyFloatingStateChanged()
     } else {
+      // 用户重新打开花笺：若此前拖到底部临时关闭了悬浮球，此时自动重新激活（服务就绪、切出即显示）
+      reactivateFloatingBubbleIfEnabled(showImmediately = false)
+      FloatingBubbleService.setBubbleVisible(false)
       notifyFloatingStateChanged()
     }
     dispatchPendingQuickNotesToJs()
   }
 
+  private fun handleSystemBack(source: String) {
+    val now = SystemClock.uptimeMillis()
+    if (now - lastBackHandledMs < 120L) return
+    lastBackHandledMs = now
+
+    val view = appWebView
+    if (view == null || isFinishing || isDestroyed) {
+      goHome()
+      return
+    }
+    view.evaluateJavascript(
+      "(function(){ try { return window.__floralBack ? (window.__floralBack() === true) : false; } catch (e) { return false; } })()"
+    ) { value ->
+      Log.i(TAG, "systemBack source=$source jsResult=$value")
+      if (value != "true" && !isFinishing && !isDestroyed) {
+        goHome()
+      }
+    }
+  }
+
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     if (event.keyCode == KeyEvent.KEYCODE_BACK) {
       if (event.action == KeyEvent.ACTION_UP) {
-        val view = appWebView
-        if (view == null || isFinishing || isDestroyed) {
-          goHome()
-        } else {
-          view.evaluateJavascript(
-            "(function(){ try { return window.__floralBack ? (window.__floralBack() === true) : false; } catch (e) { return false; } })()"
-          ) { value ->
-            if (value != "true" && !isFinishing && !isDestroyed) {
-              goHome()
-            }
-          }
-        }
+        handleSystemBack("keyEvent")
       }
       return true
     }
     return super.dispatchKeyEvent(event)
   }
 
+  @Deprecated("Fallback for Android devices bypassing OnBackPressedDispatcher")
+  @Suppress("DEPRECATION")
+  override fun onBackPressed() {
+    handleSystemBack("onBackPressed")
+  }
+
   private fun goHome() {
     showGuard()
+    if (
+      FloatingBubbleService.isEnabled(this) &&
+      !FloatingBubbleStore.isTemporarilyDismissed(this) &&
+      FloatingBubbleService.canDrawOverlays(this)
+    ) {
+      FloatingBubbleService.start(this, showBubble = true)
+      FloatingBubbleService.setBubbleVisible(true)
+    }
     moveTaskToBack(true)
   }
 
@@ -388,32 +476,31 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.KeyEvent
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
- * 悬浮球速记草稿持久化队列（进程被系统回收后重进也能完整落盘，不丢字）。
+ * 悬浮球偏好、位置记忆、临时关闭标记与速记打开请求队列。
  */
 object FloatingBubbleStore {
   private const val PREFS = "floral_floating_bubble"
   private const val KEY_ENABLED = "enabled"
+  private const val KEY_TEMP_DISMISSED = "temp_dismissed"
   private const val KEY_POS_X = "pos_x"
   private const val KEY_POS_Y = "pos_y"
   private const val KEY_PENDING = "pending_quick_notes"
@@ -427,6 +514,19 @@ object FloatingBubbleStore {
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit()
       .putBoolean(KEY_ENABLED, enabled)
+      .apply()
+  }
+
+  /** 通过拖动到底部删除区关闭时置 true（不改用户总开关），下次打开花笺自动清除并恢复悬浮球。 */
+  fun isTemporarilyDismissed(context: Context): Boolean {
+    return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .getBoolean(KEY_TEMP_DISMISSED, false)
+  }
+
+  fun setTemporarilyDismissed(context: Context, dismissed: Boolean) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_TEMP_DISMISSED, dismissed)
       .apply()
   }
 
@@ -444,19 +544,22 @@ object FloatingBubbleStore {
   }
 
   @Synchronized
-  fun enqueue(context: Context, text: String, openEditor: Boolean) {
+  fun enqueueOpenQuickEditor(context: Context) {
     val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     val arr = try {
       JSONArray(sp.getString(KEY_PENDING, "[]") ?: "[]")
     } catch (_: Throwable) {
       JSONArray()
     }
-    val item = JSONObject()
-    item.put("text", text)
-    item.put("openEditor", openEditor)
-    item.put("createdAt", System.currentTimeMillis())
-    arr.put(item)
-    sp.edit().putString(KEY_PENDING, arr.toString()).apply()
+    // 合并连续多次点击，避免重复建多条空白笔记
+    if (arr.length() == 0) {
+      val item = JSONObject()
+      item.put("text", "")
+      item.put("openEditor", true)
+      item.put("createdAt", System.currentTimeMillis())
+      arr.put(item)
+      sp.edit().putString(KEY_PENDING, arr.toString()).apply()
+    }
   }
 
   @Synchronized
@@ -501,7 +604,6 @@ private class BubbleButtonView(context: Context) : View(context) {
     val cx = width / 2f
     val cy = height / 2f
     val r = width * 0.23f
-    // 绘制一支简洁的羽毛/钢笔线条 + 底部横线
     penPath.reset()
     penPath.moveTo(cx - r * 0.75f, cy + r * 0.75f)
     penPath.lineTo(cx - r * 0.55f, cy + r * 0.15f)
@@ -515,18 +617,78 @@ private class BubbleButtonView(context: Context) : View(context) {
 }
 
 /**
- * v1.4.0：Android 随记随开随走系统悬浮球服务。
+ * 底部圆形拖拽删除区（Chat-Head 风格）：拖拽悬浮球时出现，拖入高亮放大并震动反馈，松手临时关闭悬浮球。
+ */
+private class TrashDropZoneView(context: Context) : LinearLayout(context) {
+  private val dp = context.resources.displayMetrics.density
+  private val circleBg = GradientDrawable().apply {
+    shape = GradientDrawable.OVAL
+    setColor(Color.parseColor("#CC3B2B28"))
+    setStroke((1.5f * dp).toInt().coerceAtLeast(1), Color.parseColor("#66FFFFFF"))
+  }
+  private val circleView: TextView
+  private val labelView: TextView
+  private var armed = false
+
+  init {
+    orientation = VERTICAL
+    gravity = Gravity.CENTER_HORIZONTAL
+    val circleSize = (56f * dp).toInt()
+    circleView = TextView(context).apply {
+      text = "×"
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+      gravity = Gravity.CENTER
+      background = circleBg
+      elevation = 8f * dp
+    }
+    labelView = TextView(context).apply {
+      text = "拖到此处关闭悬浮球"
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setPadding((10f * dp).toInt(), (3f * dp).toInt(), (10f * dp).toInt(), (3f * dp).toInt())
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#991A1A18"))
+        cornerRadius = 99f * dp
+      }
+    }
+    addView(circleView, LayoutParams(circleSize, circleSize))
+    addView(
+      labelView,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = (8f * dp).toInt()
+      }
+    )
+  }
+
+  fun setArmed(next: Boolean) {
+    if (armed == next) return
+    armed = next
+    if (next) {
+      circleBg.setColor(Color.parseColor("#E6D94436"))
+      circleView.animate().scaleX(1.22f).scaleY(1.22f).setDuration(140L).start()
+      labelView.text = "松手关闭悬浮球"
+    } else {
+      circleBg.setColor(Color.parseColor("#CC3B2B28"))
+      circleView.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+      labelView.text = "拖到此处关闭悬浮球"
+    }
+  }
+}
+
+/**
+ * v1.4.1：Android 常驻速记悬浮球服务。
  *
- * 交互设计：
- * - 全屏拖拽 + 松手磁吸贴靠左右边缘 + 静止 3 秒半透明防遮挡；
- * - 单击弹出轻量原生速记卡片（直接在当前 App 上方输入并「存入花笺」即收起，不切出当前应用）；
- * - 卡片内点「完整编辑」或长按悬浮球，直接唤起花笺并新建普通笔记（支持插图/录音）。
+ * - 常驻前台服务（START_STICKY），切到任意应用零真空期立显；
+ * - 单击悬浮球直接唤起花笺完整编辑界面（标题 + 富文本 + 图片 + 录音 + 撤销）；
+ * - 编辑界面点「收起悬浮球」一键保存并立刻恢复为悬浮球回到原应用；
+ * - 拖拽悬浮球到底部删除区即可随时临时关闭，下次打开花笺自动重新激活。
  */
 class FloatingBubbleService : Service() {
   private var windowManager: WindowManager? = null
   private var bubbleView: View? = null
   private var bubbleParams: WindowManager.LayoutParams? = null
-  private var quickCardView: View? = null
+  private var trashView: TrashDropZoneView? = null
   private val ui = Handler(Looper.getMainLooper())
   private var idleDimRunnable: Runnable? = null
   private var snapAnimator: ValueAnimator? = null
@@ -535,6 +697,7 @@ class FloatingBubbleService : Service() {
 
   override fun onCreate() {
     super.onCreate()
+    activeService = WeakReference(this)
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     startAsForeground()
   }
@@ -542,15 +705,20 @@ class FloatingBubbleService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_STOP) {
       FloatingBubbleStore.setEnabled(this, false)
+      FloatingBubbleStore.setTemporarilyDismissed(this, false)
       MainActivity.notifyFloatingStateIfAlive()
       stopSelf()
       return START_NOT_STICKY
     }
-    if (!canDrawOverlays(this)) {
+    if (!canDrawOverlays(this) || !FloatingBubbleStore.isEnabled(this)) {
       stopSelf()
       return START_NOT_STICKY
     }
-    ensureBubbleShown()
+    val showNow = intent?.getBooleanExtra(EXTRA_SHOW_BUBBLE, true) ?: true
+    ensureBubbleCreated(initialVisible = showNow)
+    if (showNow) {
+      applyBubbleVisibility(true)
+    }
     return START_STICKY
   }
 
@@ -562,7 +730,7 @@ class FloatingBubbleService : Service() {
         "花笺速记悬浮球",
         NotificationManager.IMPORTANCE_LOW,
       )
-      ch.description = "保持花笺速记悬浮球在后台可用，点击即可随记随走"
+      ch.description = "保持花笺速记悬浮球常驻，点击即可打开完整速记编辑"
       ch.setShowBadge(false)
       nm.createNotificationChannel(ch)
     }
@@ -588,19 +756,20 @@ class FloatingBubbleService : Service() {
       @Suppress("DEPRECATION")
       Notification.Builder(this)
     }
+    @Suppress("DEPRECATION")
+    val stopAction = Notification.Action.Builder(
+      android.R.drawable.ic_menu_close_clear_cancel,
+      "关闭悬浮球",
+      stopPi,
+    ).build()
+
     val notification = builder
       .setSmallIcon(android.R.drawable.ic_menu_edit)
-      .setContentTitle("花笺速记悬浮球已开启")
-      .setContentText("点击屏幕悬浮球随时速记，长按打开完整编辑")
+      .setContentTitle("花笺速记悬浮球常驻中")
+      .setContentText("点击悬浮球速记，拖到底部可临时关闭")
       .setContentIntent(openPi)
       .setOngoing(true)
-      .addAction(
-        Notification.Action.Builder(
-          android.R.drawable.ic_menu_close_clear_cancel,
-          "关闭悬浮球",
-          stopPi,
-        ).build()
-      )
+      .addAction(stopAction)
       .build()
 
     try {
@@ -630,7 +799,22 @@ class FloatingBubbleService : Service() {
     }
   }
 
-  private fun ensureBubbleShown() {
+  private fun applyBubbleVisibility(visible: Boolean) {
+    ui.post {
+      val v = bubbleView ?: return@post
+      if (visible) {
+        v.visibility = View.VISIBLE
+        v.alpha = 1f
+        scheduleIdleDim()
+      } else {
+        cancelIdleDim()
+        hideTrashZone()
+        v.visibility = View.GONE
+      }
+    }
+  }
+
+  private fun ensureBubbleCreated(initialVisible: Boolean) {
     if (bubbleView != null) return
     val wm = windowManager ?: return
     val dm = resources.displayMetrics
@@ -653,18 +837,14 @@ class FloatingBubbleService : Service() {
     }
 
     val bubble = BubbleButtonView(this)
+    bubble.visibility = if (initialVisible) View.VISIBLE else View.GONE
     val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
     var downRawX = 0f
     var downRawY = 0f
     var startX = 0
     var startY = 0
     var moved = false
-    var longPressed = false
-    val longPressRunnable = Runnable {
-      longPressed = true
-      bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-      openFullEditorWithText("")
-    }
+    var inTrashZone = false
 
     bubble.setOnTouchListener { v, event ->
       when (event.actionMasked) {
@@ -679,8 +859,7 @@ class FloatingBubbleService : Service() {
           startX = params.x
           startY = params.y
           moved = false
-          longPressed = false
-          ui.postDelayed(longPressRunnable, 550L)
+          inTrashZone = false
           true
         }
         MotionEvent.ACTION_MOVE -> {
@@ -688,29 +867,48 @@ class FloatingBubbleService : Service() {
           val dy = (event.rawY - downRawY).toInt()
           if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
             moved = true
-            ui.removeCallbacks(longPressRunnable)
+            showTrashZone()
           }
           if (moved) {
             val curDm = resources.displayMetrics
             params.x = (startX + dx).coerceIn(0, (curDm.widthPixels - sizePx).coerceAtLeast(0))
-            params.y = (startY + dy).coerceIn(dp(32f), (curDm.heightPixels - sizePx - dp(48f)).coerceAtLeast(dp(32f)))
+            params.y = (startY + dy).coerceIn(dp(28f), (curDm.heightPixels - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
             try {
               wm.updateViewLayout(v, params)
             } catch (_: Throwable) {
+            }
+            val nowInTrash = isPointInTrashZone(
+              params.x + sizePx / 2f,
+              params.y + sizePx / 2f,
+              curDm.widthPixels.toFloat(),
+              curDm.heightPixels.toFloat(),
+            )
+            if (nowInTrash != inTrashZone) {
+              inTrashZone = nowInTrash
+              trashView?.setArmed(nowInTrash)
+              if (nowInTrash) {
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                v.animate().scaleX(0.82f).scaleY(0.82f).setDuration(120L).start()
+              } else {
+                v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(120L).start()
+              }
             }
           }
           true
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-          ui.removeCallbacks(longPressRunnable)
-          v.scaleX = 1f
-          v.scaleY = 1f
+          v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+          hideTrashZone()
           if (moved) {
-            snapToNearestEdge(v, params, sizePx, marginPx)
-          } else if (!longPressed && event.actionMasked == MotionEvent.ACTION_UP) {
-            showQuickCard()
+            if (inTrashZone && event.actionMasked == MotionEvent.ACTION_UP) {
+              dismissTemporarilyByDrag()
+            } else {
+              snapToNearestEdge(v, params, sizePx, marginPx)
+              scheduleIdleDim()
+            }
+          } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+            openFullQuickEditor()
           }
-          scheduleIdleDim()
           true
         }
         else -> false
@@ -721,11 +919,64 @@ class FloatingBubbleService : Service() {
       wm.addView(bubble, params)
       bubbleView = bubble
       bubbleParams = params
-      scheduleIdleDim()
+      if (initialVisible) {
+        scheduleIdleDim()
+      }
     } catch (error: Throwable) {
       Log.e(TAG, "addView bubble failed", error)
       stopSelf()
     }
+  }
+
+  private fun isPointInTrashZone(cx: Float, cy: Float, screenW: Float, screenH: Float): Boolean {
+    val targetX = screenW / 2f
+    val targetY = screenH - dp(84f)
+    return hypot((cx - targetX).toDouble(), (cy - targetY).toDouble()) <= dp(92f).toDouble()
+  }
+
+  private fun showTrashZone() {
+    if (trashView != null) return
+    val wm = windowManager ?: return
+    val zone = TrashDropZoneView(this)
+    zone.alpha = 0f
+    zone.translationY = dp(24f).toFloat()
+    val params = WindowManager.LayoutParams(
+      WindowManager.LayoutParams.WRAP_CONTENT,
+      WindowManager.LayoutParams.WRAP_CONTENT,
+      overlayWindowType(),
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+      y = dp(44f)
+    }
+    try {
+      wm.addView(zone, params)
+      trashView = zone
+      zone.animate().alpha(1f).translationY(0f).setDuration(160L).start()
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun hideTrashZone() {
+    val zone = trashView ?: return
+    trashView = null
+    try {
+      windowManager?.removeView(zone)
+    } catch (_: Throwable) {
+    }
+  }
+
+  /**
+   * 拖拽到底部删除区关闭悬浮球：不改用户「速记悬浮球」总开关，仅做本次临时关闭；
+   * 下次用户再次打开花笺软件时会自动重新激活悬浮球。
+   */
+  private fun dismissTemporarilyByDrag() {
+    FloatingBubbleStore.setTemporarilyDismissed(this, true)
+    Toast.makeText(this, "已关闭悬浮球，下次打开花笺时自动恢复", Toast.LENGTH_SHORT).show()
+    stopSelf()
   }
 
   private fun snapToNearestEdge(
@@ -760,219 +1011,16 @@ class FloatingBubbleService : Service() {
   private fun scheduleIdleDim() {
     cancelIdleDim()
     val runnable = Runnable {
-      bubbleView?.animate()?.alpha(0.62f)?.setDuration(260L)?.start()
+      bubbleView?.animate()?.alpha(0.68f)?.setDuration(260L)?.start()
     }
     idleDimRunnable = runnable
     ui.postDelayed(runnable, 3000L)
   }
 
-  /**
-   * 随记随开随走：直接在当前应用上层弹出轻量原生速记卡，写完点「存入花笺」即刻落盘并自动关闭。
-   */
-  private fun showQuickCard() {
-    if (quickCardView != null) return
-    val wm = windowManager ?: return
-    bubbleView?.visibility = View.GONE
-
-    val backdrop = object : FrameLayout(this) {
-      override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-          dismissQuickCard()
-          return true
-        }
-        return super.dispatchKeyEvent(event)
-      }
-    }
-    backdrop.setBackgroundColor(Color.parseColor("#551A1A18"))
-    backdrop.isFocusableInTouchMode = true
-    backdrop.setOnClickListener { dismissQuickCard() }
-
-    val card = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
-      background = GradientDrawable().apply {
-        setColor(Color.parseColor("#F6F3EC"))
-        cornerRadius = dp(18f).toFloat()
-        setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#DDD4C2"))
-      }
-      elevation = dp(12f).toFloat()
-      isClickable = true
-    }
-
-    // 顶部栏：标题 + 完整编辑 + 关闭
-    val header = LinearLayout(this).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-    }
-    val titleView = TextView(this).apply {
-      text = "花笺速记"
-      setTextColor(Color.parseColor("#2D5A3D"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-      paint.isFakeBoldText = true
-    }
-    val openFullBtn = TextView(this).apply {
-      text = "完整编辑"
-      setTextColor(Color.parseColor("#2D5A3D"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
-      background = GradientDrawable().apply {
-        setColor(Color.parseColor("#E8F0EB"))
-        cornerRadius = dp(99f).toFloat()
-      }
-    }
-    val closeBtn = TextView(this).apply {
-      text = "×"
-      setTextColor(Color.parseColor("#787164"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-      setPadding(dp(10f), 0, dp(2f), 0)
-      setOnClickListener { dismissQuickCard() }
-    }
-    header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-    header.addView(openFullBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    header.addView(closeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-    // 速记输入框
-    val input = EditText(this).apply {
-      hint = "记下此刻灵感，存完即回到当前页面…"
-      setHintTextColor(Color.parseColor("#9C968B"))
-      setTextColor(Color.parseColor("#1A1A18"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-      minLines = 4
-      maxLines = 7
-      gravity = Gravity.TOP or Gravity.START
-      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-      setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-      background = GradientDrawable().apply {
-        setColor(Color.parseColor("#FFFDF9"))
-        cornerRadius = dp(12f).toFloat()
-        setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#E5DDD0"))
-      }
-    }
-
-    openFullBtn.setOnClickListener {
-      val draft = input.text?.toString().orEmpty().trim()
-      dismissQuickCard()
-      openFullEditorWithText(draft)
-    }
-
-    // 底部按钮栏
-    val footer = LinearLayout(this).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.END or Gravity.CENTER_VERTICAL
-    }
-    val cancelBtn = TextView(this).apply {
-      text = "取消"
-      setTextColor(Color.parseColor("#6B6559"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-      setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
-      setOnClickListener { dismissQuickCard() }
-    }
-    val saveBtn = TextView(this).apply {
-      text = "存入花笺"
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-      paint.isFakeBoldText = true
-      setPadding(dp(18f), dp(8f), dp(18f), dp(8f))
-      background = GradientDrawable().apply {
-        setColor(Color.parseColor("#2D5A3D"))
-        cornerRadius = dp(99f).toFloat()
-      }
-      setOnClickListener {
-        val text = input.text?.toString().orEmpty().trim()
-        if (text.isEmpty()) {
-          Toast.makeText(this@FloatingBubbleService, "请先输入内容", Toast.LENGTH_SHORT).show()
-          return@setOnClickListener
-        }
-        dismissQuickCard()
-        saveQuickNoteSilently(text)
-      }
-    }
-    footer.addView(cancelBtn)
-    footer.addView(
-      saveBtn,
-      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        marginStart = dp(8f)
-      }
-    )
-
-    card.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    card.addView(
-      input,
-      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(10f)
-        bottomMargin = dp(12f)
-      }
-    )
-    card.addView(footer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-    val cardLp = FrameLayout.LayoutParams(
-      FrameLayout.LayoutParams.MATCH_PARENT,
-      FrameLayout.LayoutParams.WRAP_CONTENT,
-      Gravity.CENTER,
-    ).apply {
-      marginStart = dp(20f)
-      marginEnd = dp(20f)
-    }
-    backdrop.addView(card, cardLp)
-
-    val params = WindowManager.LayoutParams(
-      WindowManager.LayoutParams.MATCH_PARENT,
-      WindowManager.LayoutParams.MATCH_PARENT,
-      overlayWindowType(),
-      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-      PixelFormat.TRANSLUCENT,
-    ).apply {
-      softInputMode =
-        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-    }
-
-    try {
-      wm.addView(backdrop, params)
-      quickCardView = backdrop
-      input.requestFocus()
-      ui.postDelayed({
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-      }, 120L)
-    } catch (error: Throwable) {
-      Log.e(TAG, "addView quickCard failed", error)
-      bubbleView?.visibility = View.VISIBLE
-    }
-  }
-
-  private fun dismissQuickCard() {
-    val card = quickCardView ?: return
-    quickCardView = null
-    try {
-      val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-      imm?.hideSoftInputFromWindow(card.windowToken, 0)
-    } catch (_: Throwable) {
-    }
-    try {
-      windowManager?.removeView(card)
-    } catch (_: Throwable) {
-    }
-    bubbleView?.visibility = View.VISIBLE
-    scheduleIdleDim()
-  }
-
-  private fun saveQuickNoteSilently(text: String) {
-    FloatingBubbleStore.enqueue(this, text, openEditor = false)
-    val dispatched = MainActivity.tryDispatchPendingQuickNotes()
-    Toast.makeText(this, "已存入花笺", Toast.LENGTH_SHORT).show()
-    if (!dispatched) {
-      // 若系统曾回收后台主进程，拉起一次主窗口完成安全落盘
-      launchMainActivity()
-    }
-  }
-
-  private fun openFullEditorWithText(draft: String) {
-    FloatingBubbleStore.enqueue(this, draft, openEditor = true)
-    launchMainActivity()
-    MainActivity.tryDispatchPendingQuickNotes()
-  }
-
-  private fun launchMainActivity() {
+  /** 单击悬浮球：直接唤起花笺完整笔记编辑界面（标题 + 富文本 + 图片 + 录音 + 一键收起回球）。 */
+  private fun openFullQuickEditor() {
+    applyBubbleVisibility(false)
+    FloatingBubbleStore.enqueueOpenQuickEditor(this)
     val intent = Intent(this, MainActivity::class.java).apply {
       addFlags(
         Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -981,12 +1029,16 @@ class FloatingBubbleService : Service() {
       )
     }
     startActivity(intent)
+    MainActivity.tryDispatchPendingQuickNotes()
   }
 
   override fun onDestroy() {
+    if (activeService?.get() === this) {
+      activeService = null
+    }
     cancelIdleDim()
     snapAnimator?.cancel()
-    dismissQuickCard()
+    hideTrashZone()
     bubbleView?.let {
       try {
         windowManager?.removeView(it)
@@ -1002,6 +1054,10 @@ class FloatingBubbleService : Service() {
     private const val CHANNEL_ID = "floral_quick_bubble"
     private const val NOTIFICATION_ID = 17322
     private const val ACTION_STOP = "com.floral_notepaper.app.ACTION_STOP_FLOATING"
+    private const val EXTRA_SHOW_BUBBLE = "show_bubble"
+
+    @Volatile
+    private var activeService: WeakReference<FloatingBubbleService>? = null
 
     fun canDrawOverlays(context: Context): Boolean {
       return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
@@ -1013,9 +1069,20 @@ class FloatingBubbleService : Service() {
       FloatingBubbleStore.setEnabled(context, enabled)
     }
 
-    fun start(context: Context) {
+    fun setBubbleVisible(visible: Boolean) {
+      activeService?.get()?.applyBubbleVisibility(visible)
+    }
+
+    fun start(context: Context, showBubble: Boolean = true) {
       if (!canDrawOverlays(context)) return
-      val intent = Intent(context, FloatingBubbleService::class.java)
+      val existing = activeService?.get()
+      if (existing != null) {
+        existing.applyBubbleVisibility(showBubble)
+        return
+      }
+      val intent = Intent(context, FloatingBubbleService::class.java).apply {
+        putExtra(EXTRA_SHOW_BUBBLE, showBubble)
+      }
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           context.startForegroundService(intent)
