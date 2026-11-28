@@ -272,6 +272,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     const divRef = useRef<HTMLDivElement>(null);
     const lastEmitted = useRef<{ stored: string; base?: string } | null>(null);
     const historyRef = useRef<RichHistoryState>(createRichHistory(content));
+    const mediaCountRef = useRef<number>(0);
     const contentReadyRef = useRef(onContentReady);
     contentReadyRef.current = onContentReady;
 
@@ -381,7 +382,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           parent.remove();
         }
         clearSelectedMedia();
+        mediaCountRef.current = divRef.current?.querySelectorAll("img, audio").length ?? 0;
         readBack({ coalesce: false, recordHistory: true });
+        // 删完媒体后立刻把焦点还给编辑区，保证用户随手按 Ctrl+Z 即可立刻撤销恢复图片/录音
+        divRef.current?.focus();
       },
       [clearSelectedMedia, readBack],
     );
@@ -402,9 +406,11 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         el.innerHTML = toDisplayHtml(storedHtml, imageBaseDir, convertFileSrc);
         hydrateAudios(el);
         ensureTrailingEditableLine(el);
+        mediaCountRef.current = el.querySelectorAll("img, audio").length;
         for (const img of Array.from(el.querySelectorAll("img"))) {
           img.decoding = "sync";
           img.loading = "eager";
+          img.style.opacity = "1";
         }
         lastEmitted.current = { stored: storedHtml, base: imageBaseDir };
         onChange(storedHtml);
@@ -442,6 +448,31 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       return true;
     }, [applySnapshotToDom, disabled]);
 
+    // 全局兜底监听 Ctrl+Z / Ctrl+Y：点击图片悬浮栏「删除」后焦点可能落在编辑区外，
+    // 只要当前焦点不在标题栏/搜索框等原生输入框内，就能直接按撤销键恢复图片或录音。
+    useEffect(() => {
+      if (disabled) return;
+      const onGlobalKeyDown = (event: KeyboardEvent) => {
+        const mod = event.ctrlKey || event.metaKey;
+        if (!mod || event.altKey) return;
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active !== divRef.current) {
+          const tag = active.tagName;
+          if (tag === "INPUT" || tag === "TEXTAREA" || active.isContentEditable) {
+            return;
+          }
+        }
+        const lower = event.key.toLowerCase();
+        if (lower === "z" && !event.shiftKey) {
+          if (performUndo()) event.preventDefault();
+        } else if (lower === "y" || (lower === "z" && event.shiftKey)) {
+          if (performRedo()) event.preventDefault();
+        }
+      };
+      document.addEventListener("keydown", onGlobalKeyDown);
+      return () => document.removeEventListener("keydown", onGlobalKeyDown);
+    }, [disabled, performUndo, performRedo]);
+
     useEffect(() => {
       if (!selectedMediaOverlay) return;
       const syncPosition = () => {
@@ -476,14 +507,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         return;
       }
       clearSelectedMedia();
-      // 外部切换笔记或同步刷新正文时重置本篇历史栈基线
-      historyRef.current = createRichHistory(content);
+      // 仅当正文确实与当前历史栈顶不同（例如切笔记或对端同步拉回新版本）才重置历史栈；
+      // 若只是 imageBaseDir 延迟就绪或保存后事件回流同一内容，严禁清空撤销历史！
+      const currentTop = historyRef.current.stack[historyRef.current.index];
+      if (currentTop !== content) {
+        historyRef.current = createRichHistory(content);
+      }
       // v1.3.1：用 layout effect 保证浏览器首帧绘制前正文已经写进 DOM，
       // 否则 Android WebView 会先合成一个空白/旧帧，表现为切换笔记时闪现上一篇。
       el.innerHTML = toDisplayHtml(content, imageBaseDir, convertFileSrc);
-      lastEmitted.current = null;
+      lastEmitted.current = { stored: content, base: imageBaseDir };
       hydrateAudios(el);
       ensureTrailingEditableLine(el);
+      mediaCountRef.current = el.querySelectorAll("img, audio").length;
 
       // v1.3.4：正文（文字）写入后首帧就通知撤挡板，不再让整屏为一张大图陪等。
       // 图片改为「骨架占位 → 位图就绪淡入」的独立异步任务，不阻塞 onContentReady。
@@ -530,6 +566,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             el.innerHTML = (el.innerHTML || "") + display;
           }
           hydrateAudios(el);
+          mediaCountRef.current = el.querySelectorAll("img, audio").length;
           const trailingLine = ensureTrailingEditableLine(el);
           if (trailingLine) {
             placeCaretInside(trailingLine, true);
@@ -563,7 +600,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             if (selectedMediaRef.current && !selectedMediaRef.current.isConnected) {
               clearSelectedMedia();
             }
-            readBack({ coalesce: true, recordHistory: true });
+            const nextMediaCount = divRef.current?.querySelectorAll("img, audio").length ?? 0;
+            const mediaChanged = nextMediaCount !== mediaCountRef.current;
+            mediaCountRef.current = nextMediaCount;
+            // 一旦图片或录音数量变化（如浏览器原生 Backspace/剪切删图），禁止与先前打字合并，
+            // 强制独占一步撤销记录，确保按撤销键可 100% 恢复被删图片。
+            readBack({ coalesce: !mediaChanged, recordHistory: true });
           }}
           onBlur={() => readBack({ coalesce: false, recordHistory: false })}
           onKeyDown={(event) => {

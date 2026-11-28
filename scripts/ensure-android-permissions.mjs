@@ -1,7 +1,5 @@
-// 保证 Android 生成工程的 AndroidManifest.xml 声明录音、悬浮窗、截图速记与分享图片所需权限和组件。
-//
-// 背景：src-tauri/gen/ 被 .gitignore 忽略，Tauri CLI 重新生成 Android 工程时
-// 会丢掉手工加的权限与组件声明；本脚本幂等注入，出包前跑一次即可。
+// 保证 Android 生成工程的 AndroidManifest.xml、strings.xml 与 res/xml/floral_accessibility_service.xml
+// 具备录音、悬浮窗、无弹窗无障碍截屏、截屏兜底服务、悬浮窗媒体选择与系统分享图片所需声明。
 //
 // 用法：
 //   node scripts/ensure-android-permissions.mjs
@@ -36,11 +34,30 @@ const CAPTURE_SERVICE_SNIPPET = `        <service
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />`;
 
+const ACCESSIBILITY_SERVICE_SNIPPET = `        <service
+            android:name=".FloralAccessibilityService"
+            android:exported="false"
+            android:label="花笺快捷截屏"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/floral_accessibility_service" />
+        </service>`;
+
 const CAPTURE_ACTIVITY_SNIPPET = `        <activity
             android:name=".ScreenCaptureActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />`;
+
+const MEDIA_PICKER_ACTIVITY_SNIPPET = `        <activity
+            android:name=".FloatingMediaPickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />`;
 
 const SHARE_IMAGE_INTENT_FILTER = `            <intent-filter>
@@ -49,21 +66,53 @@ const SHARE_IMAGE_INTENT_FILTER = `            <intent-filter>
                 <data android:mimeType="image/*" />
             </intent-filter>`;
 
-const targets = [
-  path.join(repoRoot, "src-tauri/gen/android/app/src/main/AndroidManifest.xml"),
-];
+const ACCESSIBILITY_XML = `<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canTakeScreenshot="true"
+    android:description="@string/floral_accessibility_desc"
+    android:notificationTimeout="100" />
+`;
+
+const ACCESSIBILITY_STRING_ENTRY =
+  '    <string name="floral_accessibility_desc">用于花笺悬浮窗一键无弹窗快捷截屏，仅在主动点击截屏按钮时触发，不读取任何其他页面内容。</string>';
+
+const roots = [path.join(repoRoot, "src-tauri/gen/android")];
 if (process.env.FLORAL_ANDROID_BUILD_DIR) {
-  targets.push(
-    path.join(process.env.FLORAL_ANDROID_BUILD_DIR, "app/src/main/AndroidManifest.xml"),
-  );
-}
-for (const arg of process.argv.slice(2)) {
-  if (!arg.startsWith("--")) targets.push(path.resolve(arg));
+  roots.push(path.resolve(process.env.FLORAL_ANDROID_BUILD_DIR));
 }
 
+const manifestTargets = roots.map((r) => path.join(r, "app/src/main/AndroidManifest.xml"));
+for (const arg of process.argv.slice(2)) {
+  if (!arg.startsWith("--")) manifestTargets.push(path.resolve(arg));
+}
+
+// 1. 写入 res/xml/floral_accessibility_service.xml 与 strings.xml 描述项
+for (const baseRoot of roots) {
+  const mainDir = path.join(baseRoot, "app/src/main");
+  if (!fs.existsSync(mainDir)) continue;
+
+  const xmlDir = path.join(mainDir, "res/xml");
+  fs.mkdirSync(xmlDir, { recursive: true });
+  const xmlPath = path.join(xmlDir, "floral_accessibility_service.xml");
+  fs.writeFileSync(xmlPath, ACCESSIBILITY_XML, "utf8");
+
+  const stringsPath = path.join(mainDir, "res/values/strings.xml");
+  if (fs.existsSync(stringsPath)) {
+    const raw = fs.readFileSync(stringsPath, "utf8");
+    if (!raw.includes("floral_accessibility_desc")) {
+      const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+      const updated = raw.replace("</resources>", `${ACCESSIBILITY_STRING_ENTRY}${eol}</resources>`);
+      fs.writeFileSync(stringsPath, updated, "utf8");
+      console.log(`[android-permissions] 已补齐 floral_accessibility_desc: ${stringsPath}`);
+    }
+  }
+}
+
+// 2. 更新 AndroidManifest.xml
 let changed = 0;
 let skipped = 0;
-for (const file of targets) {
+for (const file of manifestTargets) {
   if (!fs.existsSync(file)) {
     console.warn(`[android-permissions] 跳过（文件不存在）: ${file}`);
     skipped += 1;
@@ -74,17 +123,21 @@ for (const file of targets) {
   const missing = REQUIRED.filter((perm) => !original.includes(perm));
   const needsFloatingService = !original.includes(".FloatingBubbleService");
   const needsCaptureService = !original.includes(".ScreenCaptureService");
+  const needsAccessibilityService = !original.includes(".FloralAccessibilityService");
   const needsCaptureActivity = !original.includes(".ScreenCaptureActivity");
+  const needsPickerActivity = !original.includes(".FloatingMediaPickerActivity");
   const needsShareIntent = !original.includes('android:mimeType="image/*"');
 
   if (
     missing.length === 0 &&
     !needsFloatingService &&
     !needsCaptureService &&
+    !needsAccessibilityService &&
     !needsCaptureActivity &&
+    !needsPickerActivity &&
     !needsShareIntent
   ) {
-    console.log(`[android-permissions] 已具备所需权限、悬浮窗/截图服务与分享入口: ${file}`);
+    console.log(`[android-permissions] 已具备全部权限与组件: ${file}`);
     continue;
   }
 
@@ -129,9 +182,17 @@ for (const file of targets) {
     snippetsToAppend.push(CAPTURE_SERVICE_SNIPPET);
     added.push("ScreenCaptureService");
   }
+  if (needsAccessibilityService) {
+    snippetsToAppend.push(ACCESSIBILITY_SERVICE_SNIPPET);
+    added.push("FloralAccessibilityService");
+  }
   if (needsCaptureActivity) {
     snippetsToAppend.push(CAPTURE_ACTIVITY_SNIPPET);
     added.push("ScreenCaptureActivity");
+  }
+  if (needsPickerActivity) {
+    snippetsToAppend.push(MEDIA_PICKER_ACTIVITY_SNIPPET);
+    added.push("FloatingMediaPickerActivity");
   }
   if (snippetsToAppend.length > 0) {
     const appCloseIdx = lines.findLastIndex((line) => line.includes("</application>"));
@@ -147,5 +208,5 @@ for (const file of targets) {
 }
 
 console.log(
-  `[android-permissions] 完成：${changed} 个文件已更新，${skipped} 个跳过，${targets.length - changed - skipped} 个已是最新。`,
+  `[android-permissions] 完成：${changed} 个文件已更新，${skipped} 个跳过，${manifestTargets.length - changed - skipped} 个已是最新。`,
 );

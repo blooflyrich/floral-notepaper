@@ -87,7 +87,14 @@ import { useImageBaseDir } from "../features/images/useImageBaseDir";
 import type { NoteKind } from "../features/notes/types";
 import { RichTextEditor, type RichTextEditorHandle } from "../features/plainNote/RichTextEditor";
 import { mediaSnippet } from "../features/plainNote/html";
-import { audioExtensionFromFile, saveAudio } from "../features/media/audio";
+import {
+  createRichHistory,
+  pushRichHistory,
+  redoRichHistory,
+  undoRichHistory,
+  type RichHistoryState,
+} from "../features/plainNote/history";
+import { audioExtensionFromFile, saveAudio, saveAudioFromPath } from "../features/media/audio";
 import { useAudioRecorder } from "../features/media/useAudioRecorder";
 import { ImageEditor } from "../features/imageEditor/ImageEditor";
 import {
@@ -529,6 +536,7 @@ export function MainWindow({
     useViewportPopupPosition(categoryMenu, categoryMenuConfirmDelete);
   const newNoteMenuRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLTextAreaElement>(null);
+  const markdownHistoryRef = useRef<RichHistoryState>(createRichHistory(""));
   const windowLabelRef = useRef("main");
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const scrollMaps = useRef<{
@@ -823,6 +831,7 @@ export function MainWindow({
       setSelectedId(note.id);
       setTitle(note.title);
       setContent(note.content);
+      markdownHistoryRef.current = createRichHistory(note.content);
       const kind: NoteKind = note.kind === "plain" ? "plain" : "markdown";
       noteKindRef.current = kind;
       setNoteKind(kind);
@@ -944,10 +953,11 @@ export function MainWindow({
     async function bootstrap() {
       setIsLoading(true);
       try {
-        const [loadedConfig, loadedNotes, loadedCategories] = await Promise.all([
+        const [loadedConfig, loadedNotes, loadedCategories, caps] = await Promise.all([
           getConfig(),
           listNotes(),
           listCategories(),
+          getRuntimeCapabilities(),
         ]);
         if (cancelled) return;
         setSettingsConfig(loadedConfig);
@@ -956,11 +966,12 @@ export function MainWindow({
         const uniqueLoadedNotes = dedupNotesById(loadedNotes);
         setNotes(uniqueLoadedNotes);
         setCategories(loadedCategories);
-        // 默认展开含子目录的分支节点、折叠叶子文件夹：首屏即可直观看到完整嵌套层级且保持侧栏紧凑。
+        // 移动端（App）进入时默认收起全部各级分类，保持首屏列表清爽紧凑；
+        // 桌面端保留展开含子目录的分支节点、折叠叶子文件夹。
         const initialTree = buildCategoryTree(uniqueLoadedNotes, loadedCategories);
         const initialCollapsed = new Set<string>();
         for (const node of flattenCategoryTree(initialTree)) {
-          if (node.children.length === 0) {
+          if (caps.mobile || node.children.length === 0) {
             initialCollapsed.add(node.path);
           }
         }
@@ -975,7 +986,6 @@ export function MainWindow({
         // 桌面专属的「通过文件启动」检查是可选步骤，必须与核心加载隔离：
         // 它的失败不能顶掉笔记/配置/分类的首屏加载，也不能伪装成整体启动失败。
         try {
-          const caps = await getRuntimeCapabilities();
           if (!cancelled && caps.desktopFeatures) {
             const startupFile = await takeStartupFile();
             if (!cancelled && startupFile) {
@@ -1605,6 +1615,7 @@ export function MainWindow({
       const trimmed = item.text.trim();
       const customTitle = item.title?.trim() ?? "";
       const imagePaths = item.imagePaths ?? [];
+      const audioPaths = item.audioPaths ?? [];
 
       if (item.openEditor) {
         setSettingsOpen(false);
@@ -1623,6 +1634,7 @@ export function MainWindow({
         !customTitle &&
         !trimmed &&
         imagePaths.length === 0 &&
+        audioPaths.length === 0 &&
         selectedIdRef.current &&
         !isExternalRef.current &&
         noteKindRef.current === "plain" &&
@@ -1647,23 +1659,29 @@ export function MainWindow({
           kind: "plain",
         });
 
-        if (imagePaths.length > 0) {
-          const savedRelativePaths: string[] = [];
+        if (imagePaths.length > 0 || audioPaths.length > 0) {
+          const mediaFragments: string[] = [];
           for (const rawPath of imagePaths) {
             try {
               const rel = await saveImageFromPath(note.id, rawPath);
-              if (rel) savedRelativePaths.push(rel);
+              if (rel) mediaFragments.push(mediaSnippet("image", rel));
             } catch (err) {
-              void logError(`悬浮窗截图入库失败(${rawPath}): ${getErrorMessage(err)}`);
+              void logError(`悬浮窗图片入库失败(${rawPath}): ${getErrorMessage(err)}`);
             }
           }
-          if (savedRelativePaths.length > 0) {
-            const imgHtml = savedRelativePaths
-              .map((rel) => mediaSnippet("image", rel))
-              .join("");
+          for (const rawPath of audioPaths) {
+            try {
+              const rel = await saveAudioFromPath(note.id, rawPath);
+              if (rel) mediaFragments.push(mediaSnippet("audio", rel));
+            } catch (err) {
+              void logError(`悬浮窗音频入库失败(${rawPath}): ${getErrorMessage(err)}`);
+            }
+          }
+          if (mediaFragments.length > 0) {
+            const mediaHtml = mediaFragments.join("");
             const combined = initialHtml
-              ? `${imgHtml}<div><br></div>${initialHtml}`
-              : `${imgHtml}<div><br></div>`;
+              ? `${mediaHtml}<div><br></div>${initialHtml}`
+              : `${mediaHtml}<div><br></div>`;
             note = await updateNote(note.id, {
               title: note.title,
               content: combined,
@@ -2476,6 +2494,14 @@ export function MainWindow({
       richEditorRef.current?.undo();
       return;
     }
+    const prev = undoRichHistory(markdownHistoryRef.current);
+    if (prev.html !== null) {
+      markdownHistoryRef.current = prev.state;
+      contentValueRef.current = prev.html;
+      setContent(prev.html);
+      markDirty();
+      return;
+    }
     const textarea = contentRef.current;
     if (runEditorCommand(textarea, "undo")) {
       setContent(textarea?.value ?? content);
@@ -2487,6 +2513,14 @@ export function MainWindow({
     if (!selectedId) return;
     if (isPlainNote) {
       richEditorRef.current?.redo();
+      return;
+    }
+    const next = redoRichHistory(markdownHistoryRef.current);
+    if (next.html !== null) {
+      markdownHistoryRef.current = next.state;
+      contentValueRef.current = next.html;
+      setContent(next.html);
+      markDirty();
       return;
     }
     const textarea = contentRef.current;
@@ -4000,8 +4034,40 @@ export function MainWindow({
                             data-tab-indent="true"
                             value={content}
                             onChange={(event) => {
-                              setContent(event.target.value);
+                              const nextVal = event.target.value;
+                              const prevImgs = (content.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length;
+                              const nextImgs = (nextVal.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length;
+                              markdownHistoryRef.current = pushRichHistory(
+                                markdownHistoryRef.current,
+                                nextVal,
+                                { coalesce: prevImgs === nextImgs },
+                              );
+                              setContent(nextVal);
                               markDirty();
+                            }}
+                            onKeyDown={(event) => {
+                              const mod = event.ctrlKey || event.metaKey;
+                              if (!mod || event.altKey) return;
+                              const lower = event.key.toLowerCase();
+                              if (lower === "z" && !event.shiftKey) {
+                                const prev = undoRichHistory(markdownHistoryRef.current);
+                                if (prev.html !== null) {
+                                  event.preventDefault();
+                                  markdownHistoryRef.current = prev.state;
+                                  contentValueRef.current = prev.html;
+                                  setContent(prev.html);
+                                  markDirty();
+                                }
+                              } else if (lower === "y" || (lower === "z" && event.shiftKey)) {
+                                const next = redoRichHistory(markdownHistoryRef.current);
+                                if (next.html !== null) {
+                                  event.preventDefault();
+                                  markdownHistoryRef.current = next.state;
+                                  contentValueRef.current = next.html;
+                                  setContent(next.html);
+                                  markDirty();
+                                }
+                              }
                             }}
                             onPaste={imagePasteHandler}
                             onDrop={imageDropHandler}

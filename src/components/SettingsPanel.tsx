@@ -10,6 +10,8 @@ import {
   hasFloatingBubblePermission,
   isFloatingBubbleEnabled,
   isFloatingBubbleSupported,
+  isQuickScreenshotReady,
+  openQuickScreenshotSettings,
   setFloatingBubbleEnabled,
 } from "../features/platform/floatingBubble";
 import type {
@@ -45,6 +47,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   const capabilities = useRuntimeCapabilities();
   const [floatingEnabled, setFloatingEnabled] = useState(() => isFloatingBubbleEnabled());
   const [floatingPermGranted, setFloatingPermGranted] = useState(() => hasFloatingBubblePermission());
+  const [quickShotReady, setQuickShotReady] = useState(() => isQuickScreenshotReady());
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
@@ -81,6 +84,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
     const syncFloating = () => {
       setFloatingEnabled(isFloatingBubbleEnabled());
       setFloatingPermGranted(hasFloatingBubblePermission());
+      setQuickShotReady(isQuickScreenshotReady());
     };
     syncFloating();
     window.addEventListener("floral-floating-changed", syncFloating);
@@ -249,11 +253,34 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
               />
               <p className="text-[10px] leading-relaxed text-ink-ghost">
                 {floatingEnabled
-                  ? "已开启：切出花笺即常驻屏幕，单击弹出快捷胶囊——可选「悬浮速记」（在当前页面上方弹出可拖动悬浮窗）、「截图速记」（一键截屏插图）或「全屏花笺」；拖到底部可临时关闭。"
+                  ? "已开启：悬浮窗支持右下角拖拽调大小、自由拖动、选图/贴图/录音与无弹窗截屏速记。"
                   : floatingPermGranted
-                    ? "开启后可在任意应用上层常驻悬浮球，随时呼出悬浮笔记窗或截屏速记。"
+                    ? "开启后可在任意应用上层常驻悬浮球，随时呼出可调大小的悬浮笔记窗。"
                     : "首次开启将跳转系统授予「显示在其他应用上层」权限，授权返回后自动启用。"}
               </p>
+              <div className="pt-1.5 mt-1 border-t border-paper-deep/25 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-ink-soft">
+                    无弹窗快捷截屏（三星 / Android 11+ 推荐）
+                  </div>
+                  <p className="text-[9.5px] leading-snug text-ink-ghost mt-0.5">
+                    {quickShotReady
+                      ? "已授权无障碍截屏服务：点「截屏插图」直接出图、零弹窗、不黑屏。"
+                      : "开启「花笺快捷截屏」一次授权永久免弹窗不黑屏（三星若提示受限设置：应用信息右上角 ⋮ → 允许受限设置）。"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openQuickScreenshotSettings()}
+                  className={`h-7 px-2.5 rounded-lg text-[10.5px] font-medium shrink-0 whitespace-nowrap cursor-pointer transition-all ${
+                    quickShotReady
+                      ? "bg-bamboo-mist text-bamboo"
+                      : "bg-bamboo text-cloud"
+                  }`}
+                >
+                  {quickShotReady ? "已就绪 ✓" : "去开启"}
+                </button>
+              </div>
             </div>
           )}
           {/* 以下均为桌面多窗口 / 磁贴 / 托盘逻辑，Android 上后端无对应能力。 */}

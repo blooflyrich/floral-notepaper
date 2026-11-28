@@ -372,6 +372,18 @@ fn images_save_from_path(note_id: String, file_path: String) -> Result<String, A
 }
 
 #[tauri::command]
+fn audio_save_from_path(note_id: String, file_path: String) -> Result<String, AppError> {
+    let path = PathBuf::from(&file_path);
+    let data = std::fs::read(&path)?;
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("m4a")
+        .to_string();
+    default_store()?.save_audio(&note_id, &data, &extension)
+}
+
+#[tauri::command]
 fn images_get_base_dir() -> Result<String, AppError> {
     let store = default_store()?;
     store
@@ -890,6 +902,7 @@ pub fn run() {
             images_save,
             images_save_base64,
             audio_save_base64,
+            audio_save_from_path,
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,
@@ -1100,6 +1113,7 @@ pub fn run() {
             images_save,
             images_save_base64,
             audio_save_base64,
+            audio_save_from_path,
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,

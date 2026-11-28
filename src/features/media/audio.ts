@@ -53,6 +53,14 @@ export async function saveAudio(
   });
 }
 
+/** 从本地临时文件路径读取音频并保存到 `audio/<note_id>/`（供 Android 悬浮窗录音/音频文件入库）。 */
+export async function saveAudioFromPath(noteId: string, filePath: string): Promise<string> {
+  return invoke<string>("audio_save_from_path", {
+    noteId,
+    filePath,
+  });
+}
+
 /** 选择 MediaRecorder 可用的容器格式，返回扩展名与 MIME。 */
 export function pickRecordingFormat(): { mimeType: string; extension: string } | null {
   const candidates: Array<[string, string]> = [

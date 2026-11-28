@@ -6,6 +6,7 @@ export interface PendingQuickNote {
   title?: string;
   text: string;
   imagePaths?: string[];
+  audioPaths?: string[];
   openEditor: boolean;
   createdAt?: number;
 }
@@ -20,6 +21,8 @@ interface NativeFloatingBridge {
   takePendingQuickNotes?: () => string;
   readClipboardImage?: () => string | null;
   shareBackupFile?: (filePath: string) => boolean;
+  isQuickScreenshotReady?: () => boolean;
+  openQuickScreenshotSettings?: () => void;
 }
 
 function getBridge(): NativeFloatingBridge | null {
@@ -68,6 +71,22 @@ export function requestFloatingBubblePermission(): void {
   }
 }
 
+export function isQuickScreenshotReady(): boolean {
+  try {
+    return Boolean(getBridge()?.isQuickScreenshotReady?.());
+  } catch {
+    return false;
+  }
+}
+
+export function openQuickScreenshotSettings(): void {
+  try {
+    getBridge()?.openQuickScreenshotSettings?.();
+  } catch {
+    // 忽略异常
+  }
+}
+
 /** 编辑完成后一键收起为桌面悬浮球（立即显现悬浮球并将花笺切入后台）。 */
 export function collapseToFloatingBubble(): boolean {
   try {
@@ -91,6 +110,9 @@ export function takePendingQuickNotes(): PendingQuickNote[] {
         text: typeof item.text === "string" ? item.text : "",
         imagePaths: Array.isArray(item.imagePaths)
           ? item.imagePaths.filter((p): p is string => typeof p === "string" && p.length > 0)
+          : undefined,
+        audioPaths: Array.isArray(item.audioPaths)
+          ? item.audioPaths.filter((p): p is string => typeof p === "string" && p.length > 0)
           : undefined,
         openEditor: Boolean(item.openEditor),
         createdAt: typeof item.createdAt === "number" ? item.createdAt : undefined,
