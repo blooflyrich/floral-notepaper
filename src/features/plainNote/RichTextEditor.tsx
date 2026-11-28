@@ -12,6 +12,13 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { toDisplayHtml, toStoredHtml } from "./html";
 import { waitForImageReady } from "./imageDecodeCache";
 import { attachAudioDurationFix } from "../media/audioDurationFix";
+import {
+  createRichHistory,
+  pushRichHistory,
+  redoRichHistory,
+  undoRichHistory,
+  type RichHistoryState,
+} from "./history";
 import "./RichTextEditor.css";
 
 export interface RichTextEditorHandle {
@@ -237,6 +244,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
   ) {
     const divRef = useRef<HTMLDivElement>(null);
     const lastEmitted = useRef<{ stored: string; base?: string } | null>(null);
+    const historyRef = useRef<RichHistoryState>(createRichHistory(content));
     const contentReadyRef = useRef(onContentReady);
     contentReadyRef.current = onContentReady;
 
@@ -290,20 +298,30 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       [positionToolbarForMedia],
     );
 
-    const readBack = useCallback(() => {
-      const el = divRef.current;
-      if (!el) return;
-      let stored = toStoredHtml(el.innerHTML);
-      if (/^(?:<p><br><\/p>|<div><br><\/div>|<br>)$/i.test(stored.trim())) {
-        stored = "";
-      }
-      lastEmitted.current = { stored, base: imageBaseDir };
-      onChange(stored);
-    }, [imageBaseDir, onChange]);
+    const readBack = useCallback(
+      (options?: { coalesce?: boolean; recordHistory?: boolean }) => {
+        const el = divRef.current;
+        if (!el) return;
+        let stored = toStoredHtml(el.innerHTML);
+        if (/^(?:<p><br><\/p>|<div><br><\/div>|<br>)$/i.test(stored.trim())) {
+          stored = "";
+        }
+        if (options?.recordHistory !== false) {
+          historyRef.current = pushRichHistory(historyRef.current, stored, {
+            coalesce: options?.coalesce ?? false,
+          });
+        }
+        lastEmitted.current = { stored, base: imageBaseDir };
+        onChange(stored);
+      },
+      [imageBaseDir, onChange],
+    );
 
     const removeMediaElement = useCallback(
       (media: RichMediaElement) => {
         if (!media.isConnected) return;
+        // 确保删前状态已在历史栈顶，避免刚打完字删录音时撤销把文字一起吃掉
+        readBack({ coalesce: false, recordHistory: true });
         if (media.tagName === "AUDIO") {
           try {
             (media as HTMLAudioElement).pause();
@@ -323,7 +341,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           parent.remove();
         }
         clearSelectedMedia();
-        readBack();
+        readBack({ coalesce: false, recordHistory: true });
       },
       [clearSelectedMedia, readBack],
     );
@@ -335,6 +353,53 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         attachAudioDurationFix(audio);
       }
     }, []);
+
+    const applySnapshotToDom = useCallback(
+      (storedHtml: string) => {
+        const el = divRef.current;
+        if (!el) return;
+        clearSelectedMedia();
+        el.innerHTML = toDisplayHtml(storedHtml, imageBaseDir, convertFileSrc);
+        hydrateAudios(el);
+        for (const img of Array.from(el.querySelectorAll("img"))) {
+          img.decoding = "sync";
+          img.loading = "eager";
+        }
+        lastEmitted.current = { stored: storedHtml, base: imageBaseDir };
+        onChange(storedHtml);
+        // 把光标放到末尾，避免撤回后焦点丢失
+        el.focus();
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          range.collapse(false);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        } catch {
+          // 忽略个别 WebView 选区异常
+        }
+      },
+      [clearSelectedMedia, hydrateAudios, imageBaseDir, onChange],
+    );
+
+    const performUndo = useCallback((): boolean => {
+      if (disabled) return false;
+      const result = undoRichHistory(historyRef.current);
+      if (result.html === null) return false;
+      historyRef.current = result.state;
+      applySnapshotToDom(result.html);
+      return true;
+    }, [applySnapshotToDom, disabled]);
+
+    const performRedo = useCallback((): boolean => {
+      if (disabled) return false;
+      const result = redoRichHistory(historyRef.current);
+      if (result.html === null) return false;
+      historyRef.current = result.state;
+      applySnapshotToDom(result.html);
+      return true;
+    }, [applySnapshotToDom, disabled]);
 
     useEffect(() => {
       if (!selectedMediaOverlay) return;
@@ -370,6 +435,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         return;
       }
       clearSelectedMedia();
+      // 外部切换笔记或同步刷新正文时重置本篇历史栈基线
+      historyRef.current = createRichHistory(content);
       // v1.3.1：用 layout effect 保证浏览器首帧绘制前正文已经写进 DOM，
       // 否则 Android WebView 会先合成一个空白/旧帧，表现为切换笔记时闪现上一篇。
       el.innerHTML = toDisplayHtml(content, imageBaseDir, convertFileSrc);
@@ -421,47 +488,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             el.innerHTML = (el.innerHTML || "") + display;
           }
           hydrateAudios(el);
-          readBack();
+          readBack({ coalesce: false, recordHistory: true });
         },
         focus() {
           divRef.current?.focus();
         },
         undo() {
-          const el = divRef.current;
-          if (!el || disabled) return false;
-          clearSelectedMedia();
-          el.focus();
-          let ok = false;
-          try {
-            ok = document.execCommand("undo");
-          } catch {
-            ok = false;
-          }
-          if (ok) {
-            hydrateAudios(el);
-            readBack();
-          }
-          return ok;
+          return performUndo();
         },
         redo() {
-          const el = divRef.current;
-          if (!el || disabled) return false;
-          clearSelectedMedia();
-          el.focus();
-          let ok = false;
-          try {
-            ok = document.execCommand("redo");
-          } catch {
-            ok = false;
-          }
-          if (ok) {
-            hydrateAudios(el);
-            readBack();
-          }
-          return ok;
+          return performRedo();
         },
       }),
-      [imageBaseDir, disabled, clearSelectedMedia, hydrateAudios, readBack],
+      [imageBaseDir, disabled, clearSelectedMedia, hydrateAudios, readBack, performUndo, performRedo],
     );
 
     return (
@@ -478,11 +517,25 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             if (selectedMediaRef.current && !selectedMediaRef.current.isConnected) {
               clearSelectedMedia();
             }
-            readBack();
+            readBack({ coalesce: true, recordHistory: true });
           }}
-          onBlur={readBack}
+          onBlur={() => readBack({ coalesce: false, recordHistory: false })}
           onKeyDown={(event) => {
             if (disabled) return;
+            const mod = event.ctrlKey || event.metaKey;
+            if (mod && !event.altKey) {
+              const lower = event.key.toLowerCase();
+              if (lower === "z" && !event.shiftKey) {
+                event.preventDefault();
+                performUndo();
+                return;
+              }
+              if (lower === "y" || (lower === "z" && event.shiftKey)) {
+                event.preventDefault();
+                performRedo();
+                return;
+              }
+            }
             if (event.key === "Escape" && selectedMediaRef.current) {
               event.preventDefault();
               clearSelectedMedia();

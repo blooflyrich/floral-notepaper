@@ -20,11 +20,14 @@ use crate::sync::{
     model::{SyncPhase, SyncSettings},
 };
 use crate::transport::{
-    discovery::{select_unique_peer, Discovery},
+    discovery::{Connector, Discovery},
     lan::LanTransport,
-    pairing::{generate_pair_code, is_valid_pair_code, PairingStore},
+    pairing::{
+        derive_pair_psk, generate_pair_code, is_valid_pair_code, InboundKeyKind,
+        MultiKeySecureChannel, PairingStore, SecureChannel,
+    },
     peer::Peer,
-    tcp::TcpAcceptor,
+    tcp::{TcpAcceptor, TcpConnector},
 };
 
 type Engine = SyncEngine<FsSyncStore, LanTransport>;
@@ -53,8 +56,10 @@ pub struct SyncRuntime {
     last_change: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     /// 去抖待触发任务句柄（新变更会 abort 上一个，重新计时）。
     debounce_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
-    /// 后台「自动信任 + 周期同步」任务句柄，关闭总开关时一并中止。
+    /// 后台「周期同步」任务句柄，关闭总开关时一并中止。
     background_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+    /// 首次配对临时 6 位配对码窗口（3 分钟有效，配对成功即消耗）。
+    pending_pair: Arc<std::sync::Mutex<Option<(String, std::time::Instant)>>>,
     app: AppHandle,
 }
 
@@ -128,6 +133,7 @@ impl SyncRuntime {
             last_change: Arc::new(std::sync::Mutex::new(None)),
             debounce_task: Arc::new(std::sync::Mutex::new(None)),
             background_task: Arc::new(std::sync::Mutex::new(None)),
+            pending_pair: Arc::new(std::sync::Mutex::new(None)),
             app,
         })
     }
@@ -163,28 +169,30 @@ impl SyncRuntime {
         let pairings = self.pairings.clone();
         let diag = self.diag.clone();
         let accept_task = self.accept_task.clone();
+        let pending_pair = self.pending_pair.clone();
+        let accept_app = self.app.clone();
         let app = self.app.clone();
         let bg_engine = self.engine.clone();
-        let bg_transport = self.transport.clone();
-        let bg_pairings = self.pairings.clone();
         let bg_settings = self.settings.clone();
-        let bg_diag = self.diag.clone();
         let bg_app = self.app.clone();
         let bg_task = self.background_task.clone();
         tauri::async_runtime::spawn(async move {
             let _ = ready_rx.await;
-            spawn_accept_loop(engine, accept_transport, pairings, diag, accept_task);
+            spawn_accept_loop(
+                engine,
+                accept_transport,
+                pairings,
+                pending_pair,
+                diag,
+                accept_app,
+                accept_task,
+            );
             spawn_background_sync(
                 bg_engine.clone(),
-                bg_transport,
-                bg_pairings,
                 bg_settings,
-                bg_diag,
                 bg_app.clone(),
                 bg_task,
             );
-            // 首轮稍等：两端需要几秒互相发现并写入自动信任凭据，避免第一帧
-            // 出现「一端已加密、另一端仍明文」的窗口期。周期轮次会持续重跑。
             tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
             spawn_round(bg_engine, app);
         });
@@ -280,58 +288,113 @@ impl SyncRuntime {
         save_settings(&self.settings_path, &self.settings)
     }
 
-    /// 生成一次性配对码（6 位），前端展示给用户在另一台设备输入。
+    /// 生成一次性 6 位配对码（3 分钟内有效），供另一台新设备输入完成首次配对。
     pub fn generate_code(&self) -> String {
-        generate_pair_code()
+        let code = generate_pair_code();
+        if let Ok(mut slot) = self.pending_pair.lock() {
+            *slot = Some((
+                code.clone(),
+                std::time::Instant::now() + std::time::Duration::from_secs(180),
+            ));
+        }
+        self.diag.log(
+            SyncPhase::Connect,
+            "info",
+            "已生成 6 位配对码（3 分钟内有效），等待另一台设备输入配对",
+        );
+        code
     }
 
-    /// 兼容旧版「配对」命令：忽略配对码，立即发现唯一对端并自动建立信任。
-    ///
-    /// 正常流程下后台任务每轮都会自动完成这一步；此命令只在用户手动点
-    /// 「立即连接」时用，返回实际连上的对端真实 ID。
-    pub async fn pair(&self, _code: &str, peer_id: Option<&str>) -> Result<String, String> {
+    /// 使用另一台设备生成的 6 位配对码完成首次认证配对：
+    /// 逐一尝试当前局域网内发现的设备，只有持有相同 6 位配对码的设备才能通过
+    /// ChaCha20-Poly1305 认证并将彼此永久写入信任列表；之后自动无缝同步，无需再输码。
+    pub async fn pair(&self, code: &str, _peer_id: Option<&str>) -> Result<String, String> {
+        let trimmed = code.trim();
+        if !is_valid_pair_code(trimmed) {
+            return Err("请输入另一台设备生成的 6 位数字配对码".into());
+        }
         let local_id = self
             .engine
             .settings_local_id_blocking()
             .map_err(|e| e.to_string())?;
 
-        let manual = peer_id
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && *v != local_id && !is_valid_pair_code(v));
-        let peer = match manual {
-            Some(id) => Peer::new(id, "0.0.0.0", 0),
-            None => self.discover_pair_peer(&local_id).await?,
-        };
+        // 发现局域网内所有非本机候选设备（支持办公室同时存在多台陌生设备，靠 6 位码精准匹配）
+        let mut last_err = String::from(
+            "未发现对端设备：请确认两台设备都在同一 WiFi、已开启同步，且另一台设备已点击「生成配对码」",
+        );
+        for attempt in 0..3 {
+            let peers = self.transport.discover().await.map_err(|e| e.to_string())?;
+            let candidates: Vec<Peer> = peers
+                .into_iter()
+                .filter(|p| p.device_id != local_id && !p.device_id.is_empty())
+                .collect();
 
+            if !candidates.is_empty() {
+                for peer in candidates {
+                    let tcp = TcpConnector {
+                        local_device_id: local_id.clone(),
+                    };
+                    let raw = match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        Connector::connect(&tcp, &peer),
+                    )
+                    .await
+                    {
+                        Ok(Ok(ch)) => ch,
+                        _ => continue,
+                    };
+                    let pair_psk = derive_pair_psk(trimmed, &local_id, &peer.device_id);
+                    let mut secure = SecureChannel::wrap(raw, pair_psk, peer.device_id.clone());
+                    let res = self.engine.run_round_on_channel(&mut secure, &peer).await;
+                    match res {
+                        crate::sync::model::SyncResult::Completed { .. }
+                        | crate::sync::model::SyncResult::UpToDate => {
+                            self.pairings
+                                .auto_pair(&local_id, &peer.device_id)
+                                .map_err(|e| e.to_string())?;
+                            self.diag.log(
+                                SyncPhase::Connect,
+                                "info",
+                                format!("配对成功：已永久信任设备 {}，并完成首轮同步", peer.device_id),
+                            );
+                            let _ = self.app.emit("sync-peers-changed", ());
+                            let _ = self.app.emit(
+                                "sync-progress",
+                                serde_json::to_string(&res).unwrap_or_default(),
+                            );
+                            return Ok(peer.device_id);
+                        }
+                        _ => {
+                            last_err =
+                                "配对码不匹配或对方未开启配对：请核对另一台设备上的 6 位配对码（3 分钟有效）"
+                                    .into();
+                        }
+                    }
+                }
+            }
+            if attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            }
+        }
+        Err(last_err)
+    }
+
+    /// 移出指定已配对设备（之后不再自动与其同步）。
+    pub fn untrust_device(&self, peer_id: &str) -> Result<(), String> {
         self.pairings
-            .auto_pair(&local_id, &peer.device_id)
+            .untrust_device(peer_id)
             .map_err(|e| e.to_string())?;
         self.diag.log(
             SyncPhase::Connect,
             "info",
-            format!("已自动连接设备 {}（无需配对码）", peer.device_id),
+            format!("已移出信任设备 {peer_id}"),
         );
         let _ = self.app.emit("sync-peers-changed", ());
-        Ok(peer.device_id)
-    }
-
-    /// 局域网发现取唯一对端。UDP 广播间隔 2s，给几次短重试，避免刚打开 App 就点配对。
-    async fn discover_pair_peer(&self, local_id: &str) -> Result<Peer, String> {
-        for attempt in 0..3 {
-            let peers = self.transport.discover().await.map_err(|e| e.to_string())?;
-            match select_unique_peer(peers, local_id) {
-                Ok(peer) => return Ok(peer),
-                Err(reason) if attempt == 2 || reason.contains("台设备") => return Err(reason),
-                Err(_) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-                }
-            }
-        }
-        Err("未发现对端".into())
+        Ok(())
     }
 
     pub fn is_paired(&self) -> bool {
-        self.pairings.psk().is_some()
+        !self.pairings.trusted_devices().is_empty()
     }
 
     /// 已信任设备 ID（诊断报告用）。
@@ -356,17 +419,11 @@ fn spawn_round(engine: Arc<Engine>, app: AppHandle) {
     });
 }
 
-/// 后台「自动信任 + 周期同步」循环：两端打开 App 即互相发现、自动写入凭据，
-/// 之后每 12s 主动同步一轮。总开关关闭时循环自行退出。
-///
-/// 这就是「无感同步」的全部用户可见流程——没有任何账号、配对码或手动步骤。
-/// 两台设备各自执行 `auto_pair(本机ID, 对端ID)`，ID 排序后派生出同一个 PSK。
+/// 后台周期同步循环：每 12s 与「已配对信任列表」中的在线设备自动同步。
+/// 不再自动信任陌生设备，首次添加新设备需通过 6 位配对码认证一次。
 fn spawn_background_sync(
     engine: Arc<Engine>,
-    transport: Arc<LanTransport>,
-    pairings: PairingStore,
     settings: Arc<RwLock<SyncSettings>>,
-    diag: DiagLog,
     app: AppHandle,
     task_slot: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
 ) {
@@ -376,44 +433,12 @@ fn spawn_background_sync(
         }
     }
     let handle = tauri::async_runtime::spawn(async move {
-        let local_id = engine.settings_local_id_blocking().unwrap_or_default();
         loop {
             let enabled = settings.read().map(|s| s.enabled).unwrap_or(false);
             if !enabled {
                 break;
             }
-            // UDP 广播间隔 2s，给两端互相发现与写盘留出时间，避免首帧
-            // 「一端已加密、另一端仍明文」的窗口期。
             tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-            match transport.discover().await {
-                Ok(peers) => {
-                    if let Ok(peer) = select_unique_peer(peers, &local_id) {
-                        if !pairings.is_auto_paired() || !pairings.is_trusted(&peer.device_id) {
-                            match pairings.auto_pair(&local_id, &peer.device_id) {
-                                Ok(_) => {
-                                    diag.log(
-                                        SyncPhase::Connect,
-                                        "info",
-                                        format!("已自动连接设备 {}（无需配对码）", peer.device_id),
-                                    );
-                                    let _ = app.emit("sync-peers-changed", ());
-                                }
-                                Err(e) => diag.log(
-                                    SyncPhase::Connect,
-                                    "warn",
-                                    format!("自动建立连接失败: {e}"),
-                                ),
-                            }
-                        }
-                    }
-                    // 0 台或多台设备时静默等待下一轮，不打扰用户。
-                }
-                Err(e) => diag.log(
-                    SyncPhase::Connect,
-                    "warn",
-                    format!("发现对端失败: {e}"),
-                ),
-            }
             spawn_round(engine.clone(), app.clone());
             tokio::time::sleep(std::time::Duration::from_secs(12)).await;
         }
@@ -428,7 +453,9 @@ fn spawn_accept_loop(
     engine: Arc<Engine>,
     transport: Arc<LanTransport>,
     pairings: PairingStore,
+    pending_pair: Arc<std::sync::Mutex<Option<(String, std::time::Instant)>>>,
     diag: DiagLog,
+    app: AppHandle,
     accept_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
 ) {
     // 若已有 accept 任务，先中止（重开总开关时避免重复监听）。
@@ -447,23 +474,76 @@ fn spawn_accept_loop(
             }
         };
         loop {
-            let (mut channel, addr) = match acceptor.accept().await {
+            let (channel, addr) = match acceptor.accept().await {
                 Ok(v) => v,
                 Err(_) => break,
             };
-            // 按来源 IP 命中的对端 ID + 全部已信任设备推导候选 PSK：
-            // 既支持新装办公室 PC 首次直连，也支持手机从办公室回到家后立刻响应家里 PC 入站，
-            // 无需等待本机下一轮 UDP 刷新即可首帧通过 AEAD 认证。
-            let expected_peer = String::new(); // 被动端从 Hello 帧读取对端真实 ID
+            let expected_peer = String::new();
             let hinted_peer = transport.peer_id_by_ip(addr.ip());
-            let candidates = pairings.candidate_psks(&local_id, hinted_peer.as_deref());
-            let result = if !candidates.is_empty() {
-                let mut secure =
-                    crate::transport::pairing::MultiKeySecureChannel::wrap(channel, candidates);
-                engine.serve_incoming(&mut secure, &expected_peer).await
-            } else {
-                engine.serve_incoming(&mut channel, &expected_peer).await
-            };
+
+            // 1) 仅从「已信任设备」收集常规同步密钥
+            let mut tagged_keys: Vec<(InboundKeyKind, [u8; 32])> = pairings
+                .trusted_candidate_psks(&local_id, hinted_peer.as_deref())
+                .into_iter()
+                .map(|k| (InboundKeyKind::Trusted, k))
+                .collect();
+
+            // 2) 若当前处于「等待新设备输入 6 位配对码」有效窗口，附带一次性配对密钥
+            let active_code: Option<String> = pending_pair.lock().ok().and_then(|mut guard| {
+                if let Some((code, exp)) = guard.as_ref() {
+                    if std::time::Instant::now() <= *exp {
+                        return Some(code.clone());
+                    }
+                    *guard = None;
+                }
+                None
+            });
+            if let Some(code) = active_code {
+                let mut pair_peer_ids = Vec::new();
+                if let Some(id) = hinted_peer.as_ref() {
+                    if id != &local_id {
+                        pair_peer_ids.push(id.clone());
+                    }
+                }
+                if let Ok(peers) = transport.discover().await {
+                    for p in peers {
+                        if p.device_id != local_id
+                            && !p.device_id.is_empty()
+                            && !pair_peer_ids.contains(&p.device_id)
+                        {
+                            pair_peer_ids.push(p.device_id);
+                        }
+                    }
+                }
+                for cand_id in pair_peer_ids {
+                    let pair_psk = derive_pair_psk(&code, &local_id, &cand_id);
+                    tagged_keys.push((InboundKeyKind::PairCode(cand_id), pair_psk));
+                }
+            }
+
+            if tagged_keys.is_empty() {
+                diag.log(
+                    SyncPhase::Connect,
+                    "warn",
+                    format!("拒绝来自 {addr} 的未配对入站连接（本机无已配对设备且未开启配对码）"),
+                );
+                continue;
+            }
+
+            let paired_slot = Arc::new(std::sync::Mutex::new(None));
+            let mut secure =
+                MultiKeySecureChannel::wrap_tagged(channel, tagged_keys, Some(paired_slot.clone()));
+            let result = engine
+                .serve_incoming_checked(&mut secure, &expected_peer, Some(paired_slot.clone()))
+                .await;
+
+            // 若本轮通过 6 位配对码成功信任了新设备，立即消费该配对码并通知前端刷新
+            if paired_slot.lock().ok().and_then(|g| g.clone()).is_some() {
+                if let Ok(mut guard) = pending_pair.lock() {
+                    *guard = None;
+                }
+                let _ = app.emit("sync-peers-changed", ());
+            }
             diag.log(
                 SyncPhase::Cleanup,
                 "info",

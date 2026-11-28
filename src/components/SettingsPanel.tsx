@@ -5,6 +5,12 @@ import { checkGlobalShortcut, chooseBackgroundImage } from "../features/settings
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { SyncSettingsSection } from "../features/sync/SyncSettingsSection";
 import { useRuntimeCapabilities } from "../features/platform/capabilities";
+import {
+  hasFloatingBubblePermission,
+  isFloatingBubbleEnabled,
+  isFloatingBubbleSupported,
+  setFloatingBubbleEnabled,
+} from "../features/platform/floatingBubble";
 import type {
   AppConfig,
   BackgroundFit,
@@ -36,6 +42,23 @@ interface SettingsPanelProps {
 export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: SettingsPanelProps) {
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
+  const [floatingEnabled, setFloatingEnabled] = useState(() => isFloatingBubbleEnabled());
+  const [floatingPermGranted, setFloatingPermGranted] = useState(() => hasFloatingBubblePermission());
+
+  useEffect(() => {
+    if (!capabilities.mobile) return;
+    const syncFloating = () => {
+      setFloatingEnabled(isFloatingBubbleEnabled());
+      setFloatingPermGranted(hasFloatingBubblePermission());
+    };
+    syncFloating();
+    window.addEventListener("floral-floating-changed", syncFloating);
+    window.addEventListener("focus", syncFloating);
+    return () => {
+      window.removeEventListener("floral-floating-changed", syncFloating);
+      window.removeEventListener("focus", syncFloating);
+    };
+  }, [capabilities.mobile]);
   const setConfigValue = <Key extends keyof AppConfig>(key: Key, value: AppConfig[Key]) => {
     onChange({ ...config, [key]: value });
   };
@@ -182,6 +205,26 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             checked={config.renderHtmlMarkdown}
             onChange={(checked) => setConfigValue("renderHtmlMarkdown", checked)}
           />
+          {capabilities.mobile && isFloatingBubbleSupported() && (
+            <div className="rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2.5 py-2 space-y-1">
+              <ToggleRow
+                label="速记悬浮球（随记随开随走）"
+                checked={floatingEnabled}
+                onChange={(checked) => {
+                  const next = setFloatingBubbleEnabled(checked);
+                  setFloatingEnabled(next);
+                  setFloatingPermGranted(hasFloatingBubblePermission());
+                }}
+              />
+              <p className="text-[10px] leading-relaxed text-ink-ghost">
+                {floatingEnabled
+                  ? "已开启：单击悬浮球在任意页面弹出速记卡、存完即走；长按直接打开花笺完整编辑。"
+                  : floatingPermGranted
+                    ? "开启后可在微信、浏览器等任意应用上层一键速记，自动同步至电脑。"
+                    : "首次开启将跳转系统授予「显示在其他应用上层」权限，授权返回后自动启用。"}
+              </p>
+            </div>
+          )}
           {/* 以下均为桌面多窗口 / 磁贴 / 托盘逻辑，Android 上后端无对应能力。 */}
           {capabilities.desktopFeatures && (
             <>

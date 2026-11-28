@@ -81,9 +81,14 @@ export function triggerSync(): Promise<SyncResult> {
   return invoke<SyncResult>("sync_trigger");
 }
 
-/** 已自动连接的局域网设备 ID（无感同步的状态展示）。 */
+/** 已配对信任的局域网设备 ID 列表。 */
 export function getTrustedDevices(): Promise<string[]> {
   return invoke<string[]>("sync_trusted_devices");
+}
+
+/** 移出指定已配对设备（移出后不再与其自动同步）。 */
+export function untrustDevice(peerId: string): Promise<void> {
+  return invoke("sync_untrust_device", { peerId });
 }
 
 export function generatePairCode(): Promise<string> {

@@ -1,22 +1,21 @@
-// 局域网同步设置面板：总开关 / 自动连接状态 / 最近同步结果 / 立即同步。
-//
-// v1.2.6 起不再有「配对码」：两端在同一 WiFi 打开应用即自动发现、自动互信、
-// 后台持续同步，用户无需任何输入（等价于参考 APK 登录后的无感体验，但不经云）。
-// 桌面端额外保留去抖、诊断日志与诊断报告；移动端隐藏这些桌面逻辑项。
+// 局域网同步设置面板：首次 6 位配对码过滤陌生设备，配对后永久无缝自动同步。
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import {
   describeSyncResult,
+  generatePairCode,
   getDeviceId,
   getDiagnosticsReport,
   getRecentLogs,
   getSyncSettings,
   getTrustedDevices,
   isPaired,
+  pairDevice,
   setSyncDebounce,
   setSyncEnabled,
   triggerSync,
+  untrustDevice,
   type DiagEntry,
   type SyncResult,
   type SyncSettings,
@@ -67,6 +66,10 @@ export function SyncSettingsSection() {
   const [showReport, setShowReport] = useState(false);
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");
+  const [generatedCode, setGeneratedCode] = useState("");
+  const [codeCountdown, setCodeCountdown] = useState(0);
+  const [inputCode, setInputCode] = useState("");
+  const [showPairBox, setShowPairBox] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -197,10 +200,80 @@ export function SyncSettingsSection() {
     if (el instanceof HTMLTextAreaElement) el.select();
   };
 
+  useEffect(() => {
+    if (codeCountdown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCodeCountdown((prev) => {
+        if (prev <= 1) {
+          setGeneratedCode("");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [codeCountdown]);
+
+  const doGenerateCode = async () => {
+    setBusy("gen");
+    setNotice("");
+    try {
+      const code = await generatePairCode();
+      setGeneratedCode(code);
+      setCodeCountdown(180);
+      setShowPairBox(true);
+      setNotice("已生成 6 位配对码，请在 3 分钟内到另一台设备输入配对");
+    } catch (e) {
+      setNotice(`生成配对码失败：${String(e)}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const doPairWithCode = async () => {
+    const cleaned = inputCode.replace(/\D/g, "");
+    if (cleaned.length !== 6) {
+      setNotice("请输入另一台设备生成的 6 位数字配对码");
+      return;
+    }
+    setBusy("pair");
+    setNotice("正在局域网验证配对码并同步…");
+    try {
+      const peerId = await pairDevice(cleaned);
+      setInputCode("");
+      setGeneratedCode("");
+      setCodeCountdown(0);
+      setShowPairBox(false);
+      setNotice(`配对成功（设备 ${peerId.slice(0, 8)}），后续将自动无缝同步`);
+      await refresh();
+      await loadLogs();
+    } catch (e) {
+      setNotice(String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const doUntrust = async (peerId: string) => {
+    setBusy("untrust");
+    try {
+      await untrustDevice(peerId);
+      setNotice(`已移出设备 ${peerId.slice(0, 8)}`);
+      await refresh();
+    } catch (e) {
+      setNotice(`移出设备失败：${String(e)}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
   // connected 只表示「本地存有信任记录」；后台每轮的真实结果才能说明此刻是否在线。
   // 否则会出现「已自动连接」与「暂未发现另一台设备」并存的矛盾展示。
   const online =
-    connected && lastResult?.status !== "no_peer" && lastResult?.status !== "disabled";
+    connected &&
+    lastResult?.status !== "no_peer" &&
+    lastResult?.status !== "disabled" &&
+    lastResult?.status !== "not_trusted";
 
   return (
     <section className="pt-2 border-t border-paper-deep/25 space-y-2">
@@ -208,12 +281,9 @@ export function SyncSettingsSection() {
         {tr("sync.title", "局域网同步")}
       </label>
 
-      <div className="rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2.5 py-2 space-y-1">
+      <div className="rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2.5 py-2 space-y-1.5">
         <p className="text-[10px] leading-relaxed text-ink-soft">
-          {tr(
-            "sync.autoHint",
-            "同一 WiFi 下打开两台设备即自动连接并同步，无需账号、无需配对码；笔记改动后自动同步（不经过任何云服务）",
-          )}
+          首次添加新设备用 6 位配对码校验一次，陌生设备不会误连；配对后同 WiFi 下永久无缝自动同步（纯本地，不经过云）。
         </p>
         <div className="flex items-center justify-between gap-2">
           <span className="text-[10px] text-ink-faint shrink-0">
@@ -221,12 +291,12 @@ export function SyncSettingsSection() {
           </span>
           <span className={`text-[10px] ${online ? "text-bamboo" : "text-ink-ghost"}`}>
             {online
-              ? tr("sync.connected", "已自动连接")
-              : tr("sync.searching", "正在寻找同一 WiFi 下的设备…")}
+              ? "已连接并自动同步"
+              : peers.length > 0
+                ? "等待已配对设备上线…"
+                : "尚未配对设备"}
           </span>
         </div>
-        {/* 桌面端最常见的联调失败原因是防火墙拦截入站：手机能发现 PC，
-            PC 却收不到手机广播，且手机连 PC 一直超时。给出可执行的自救提示。 */}
         {!capabilities.mobile && !online && (
           <p className="text-[10px] leading-relaxed text-ink-ghost">
             {tr(
@@ -236,13 +306,29 @@ export function SyncSettingsSection() {
           </p>
         )}
         {peers.length > 0 && (
-          <div className="text-[10px] text-ink-ghost">
-            {tr("sync.connectedDevices", "已连接设备")}：
-            {peers.map((id) => (
-              <code key={id} title={id} className="ml-1 text-ink-soft">
-                {id.slice(0, 8)}
-              </code>
-            ))}
+          <div className="space-y-1 pt-0.5">
+            <div className="text-[10px] text-ink-faint">已配对设备（{peers.length} 台）：</div>
+            <div className="flex flex-wrap gap-1">
+              {peers.map((id) => (
+                <span
+                  key={id}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-paper border border-paper-deep/35 text-[10px]"
+                >
+                  <code title={id} className="text-ink-soft">
+                    {id.slice(0, 8)}
+                  </code>
+                  <button
+                    type="button"
+                    disabled={busy !== ""}
+                    onClick={() => void doUntrust(id)}
+                    className="text-ink-ghost hover:text-red-500 cursor-pointer"
+                    title="移出此设备"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
           </div>
         )}
         {!capabilities.mobile && (
@@ -253,6 +339,68 @@ export function SyncSettingsSection() {
             <code className="text-[10px] text-ink-soft truncate select-all" title={deviceId}>
               {deviceId || "—"}
             </code>
+          </div>
+        )}
+      </div>
+
+      {/* 首次配对 / 添加新电脑（家里 PC + 办公室 PC + 手机） */}
+      <div className="rounded-lg border border-paper-deep/35 bg-paper-warm/30 px-2.5 py-2 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-ink-soft">添加新设备（首次配对）</span>
+          <button
+            type="button"
+            onClick={() => setShowPairBox((v) => !v)}
+            className="text-[10px] text-bamboo hover:underline cursor-pointer"
+          >
+            {showPairBox || peers.length === 0 ? "收起" : "展开配对"}
+          </button>
+        </div>
+
+        {(showPairBox || peers.length === 0) && (
+          <div className="space-y-2 pt-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={busy !== ""}
+                onClick={() => void doGenerateCode()}
+                className="px-2.5 h-7 rounded-lg border border-bamboo/45 text-[11px] text-bamboo hover:bg-bamboo-mist/60 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {busy === "gen" ? "生成中…" : "生成 6 位配对码"}
+              </button>
+              {generatedCode ? (
+                <div className="flex items-center gap-1.5">
+                  <code className="px-2 py-0.5 rounded bg-paper border border-bamboo/35 text-[14px] font-mono font-bold tracking-[0.2em] text-bamboo select-all">
+                    {generatedCode.slice(0, 3)} {generatedCode.slice(3)}
+                  </code>
+                  <span className="text-[10px] text-ink-ghost tabular-nums">{codeCountdown}s</span>
+                </div>
+              ) : (
+                <span className="text-[10px] text-ink-ghost">在一台设备点生成，另一台输入</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={inputCode}
+                onChange={(e) => setInputCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void doPairWithCode();
+                }}
+                placeholder="输入另一台设备的 6 位码"
+                className="flex-1 min-w-0 h-7 px-2 rounded-lg border border-paper-deep/45 bg-paper/70 text-[11px] font-mono tracking-widest text-ink-soft outline-none focus:border-bamboo"
+              />
+              <button
+                type="button"
+                disabled={busy !== "" || inputCode.length !== 6}
+                onClick={() => void doPairWithCode()}
+                className="px-3 h-7 rounded-lg bg-bamboo text-cloud text-[11px] hover:opacity-90 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                {busy === "pair" ? "配对中…" : "配对"}
+              </button>
+            </div>
           </div>
         )}
       </div>

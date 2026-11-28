@@ -431,6 +431,14 @@ fn sync_trusted_devices(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> Vec
 }
 
 #[tauri::command]
+fn sync_untrust_device(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    peer_id: String,
+) -> Result<(), String> {
+    runtime.untrust_device(&peer_id)
+}
+
+#[tauri::command]
 fn sync_generate_pair_code(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> String {
     runtime.generate_code()
 }
@@ -869,6 +877,7 @@ pub fn run() {
             sync_is_paired,
             sync_device_id,
             sync_trusted_devices,
+            sync_untrust_device,
             sync_recent_logs,
             config_get,
             copy_background_image,
@@ -1075,6 +1084,7 @@ pub fn run() {
             sync_is_paired,
             sync_device_id,
             sync_trusted_devices,
+            sync_untrust_device,
             sync_recent_logs,
             config_get,
             config_save,

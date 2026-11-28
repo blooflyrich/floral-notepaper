@@ -23,16 +23,36 @@ use crate::transport::{channel::Channel, error::TransportError, peer::Peer};
 /// nonce 长度（ChaCha20-Poly1305 标准 96 位）。
 const NONCE_LEN: usize = 12;
 
-/// 仅由两端设备 ID（排序后）确定性派生 32 字节密钥。
+/// 仅由两端设备 ID（排序后）确定性派生 32 字节永久会话密钥（已配对设备专用）。
 ///
-/// 局域网自动配对的核心：UDP 广播让两端都握有 {本机 ID, 对端 ID} 这同一集合，
-/// 排序后输入完全一致 → 两端算出同一个 PSK，无需用户输入配对码、无需传输密钥。
-/// 前缀用 v2 与旧版「配对码派生」区隔，升级时旧凭据会被自动清除重建。
+/// 一旦两台设备通过首次 6 位配对码相互加入信任列表，后续同步全部使用该确定性密钥，
+/// 无需再次输入配对码，且多台电脑（家里 PC / 办公室 PC）与手机各自拥有独立密钥。
 pub fn derive_psk(device_a: &str, device_b: &str) -> [u8; 32] {
     let mut ids = [device_a, device_b];
     ids.sort_unstable();
     let mut hasher = Sha256::new();
     hasher.update(b"floral-lan-sync-v2|");
+    hasher.update(ids[0].as_bytes());
+    hasher.update(b"|");
+    hasher.update(ids[1].as_bytes());
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest[..32]);
+    key
+}
+
+/// 首次配对专用一次性会话密钥：由「6 位配对码 + 排序后的两端设备 ID」共同派生。
+///
+/// 同一局域网内即使有陌生人安装同款软件，因不知道当前 3 分钟内有效的 6 位配对码，
+/// 无法解密或伪造配对首帧；只有生成该配对码的设备能通过 ChaCha20-Poly1305 认证
+/// 并将对方永久写入 `trusted_devices`，之后即切换为 `derive_psk` 无缝自动同步。
+pub fn derive_pair_psk(code: &str, device_a: &str, device_b: &str) -> [u8; 32] {
+    let mut ids = [device_a, device_b];
+    ids.sort_unstable();
+    let mut hasher = Sha256::new();
+    hasher.update(b"floral-lan-pair-v3|");
+    hasher.update(code.trim().as_bytes());
+    hasher.update(b"|");
     hasher.update(ids[0].as_bytes());
     hasher.update(b"|");
     hasher.update(ids[1].as_bytes());
@@ -174,7 +194,19 @@ impl PairingStore {
         Ok(psk)
     }
 
-    /// 兼容旧命令签名：忽略配对码，直接走自动配对。
+    /// 移出指定已信任设备（例如不再使用的办公室电脑）。
+    pub fn untrust_device(&self, peer_id: &str) -> Result<(), TransportError> {
+        let Some(mut record) = self.load() else {
+            return Ok(());
+        };
+        record.trusted_devices.remove(peer_id);
+        if record.trusted_devices.is_empty() {
+            return self.reset();
+        }
+        self.save(&record)
+    }
+
+    /// 兼容旧命令签名：忽略配对码，直接写入信任列表。
     pub fn pair(&self, _pair_code: &str, local_id: &str, peer: &Peer) -> Result<[u8; 32], TransportError> {
         self.auto_pair(local_id, &peer.device_id)
     }
@@ -213,35 +245,40 @@ impl PairingStore {
         }
     }
 
-    /// 收集入站连接可能使用的候选 PSK（按命中概率排序并去重）：
-    /// 1) 当前局域网发现表中与来源 IP 匹配的对端 ID（覆盖新装办公室 PC 首次直连）；
-    /// 2) 信任列表中已记录的所有设备 ID（覆盖手机回到家里时响应家里 PC 入站）；
-    /// 3) 兼容旧版单一 `psk_hex`。
-    pub fn candidate_psks(&self, local_id: &str, hinted_peer_id: Option<&str>) -> Vec<[u8; 32]> {
+    /// 仅收集「已信任设备」对应的候选 PSK（不自动放行陌生设备）。
+    pub fn trusted_candidate_psks(&self, local_id: &str, hinted_peer_id: Option<&str>) -> Vec<[u8; 32]> {
+        let Some(record) = self.load() else {
+            return Vec::new();
+        };
         let mut keys = Vec::new();
         let mut push_unique = |k: [u8; 32]| {
             if !keys.contains(&k) {
                 keys.push(k);
             }
         };
-        if let Some(peer_id) = hinted_peer_id {
-            if !peer_id.is_empty() && peer_id != local_id {
-                push_unique(derive_psk(local_id, peer_id));
-            }
-        }
-        if let Some(record) = self.load() {
-            if record.auto_paired {
-                for peer_id in &record.trusted_devices {
-                    if !peer_id.is_empty() && peer_id != local_id {
-                        push_unique(derive_psk(local_id, peer_id));
-                    }
+        if record.auto_paired {
+            if let Some(peer_id) = hinted_peer_id {
+                if record.trusted_devices.contains(peer_id) && peer_id != local_id {
+                    push_unique(derive_psk(local_id, peer_id));
                 }
             }
+            for peer_id in &record.trusted_devices {
+                if !peer_id.is_empty() && peer_id != local_id {
+                    push_unique(derive_psk(local_id, peer_id));
+                }
+            }
+        }
+        if !record.trusted_devices.is_empty() {
             if let Some(legacy) = hex_decode(&record.psk_hex) {
                 push_unique(legacy);
             }
         }
         keys
+    }
+
+    /// 兼容保留：同时包含提示对端（供测试与旧调用方）。
+    pub fn candidate_psks(&self, local_id: &str, hinted_peer_id: Option<&str>) -> Vec<[u8; 32]> {
+        self.trusted_candidate_psks(local_id, hinted_peer_id)
     }
 
     /// 已信任设备 ID 列表（诊断报告用，便于一眼看出配对是否配错对象）。
@@ -339,26 +376,52 @@ impl<C: Channel> Channel for SecureChannel<C> {
     }
 }
 
+/// 入站候选密钥来源标记：用于区分「已信任设备常规同步」与「6 位配对码首次认证」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundKeyKind {
+    Trusted,
+    PairCode(String),
+}
+
 /// 多设备自适应加密通道（被动入站端使用）：
 /// 收到首帧密文时依次用候选 PSK 尝试 ChaCha20-Poly1305 解密，认证通过后
-/// 锁定本会话密钥，支持手机在家里 PC 与办公室 PC 之间无缝漫游同步。
+/// 锁定本会话密钥，并记录是否由「一次性 6 位配对码」认证通过。
 pub struct MultiKeySecureChannel<C: Channel> {
     inner: C,
-    candidates: Vec<[u8; 32]>,
+    candidates: Vec<(InboundKeyKind, [u8; 32])>,
     locked_psk: Option<[u8; 32]>,
+    matched_kind: Option<InboundKeyKind>,
+    paired_peer_out: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
 }
 
 impl<C: Channel> MultiKeySecureChannel<C> {
     pub fn wrap(inner: C, candidates: Vec<[u8; 32]>) -> Self {
-        let locked_psk = if candidates.len() == 1 {
-            Some(candidates[0])
-        } else {
-            None
-        };
+        let tagged: Vec<(InboundKeyKind, [u8; 32])> = candidates
+            .into_iter()
+            .map(|k| (InboundKeyKind::Trusted, k))
+            .collect();
+        Self::wrap_tagged(inner, tagged, None)
+    }
+
+    pub fn wrap_tagged(
+        inner: C,
+        candidates: Vec<(InboundKeyKind, [u8; 32])>,
+        paired_peer_out: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
+    ) -> Self {
         Self {
             inner,
             candidates,
-            locked_psk,
+            locked_psk: None,
+            matched_kind: None,
+            paired_peer_out,
+        }
+    }
+
+    /// 若首帧由某个待配对 6 位码派生密钥解密通过，返回对应的对端设备 ID。
+    pub fn paired_peer_id(&self) -> Option<&str> {
+        match &self.matched_kind {
+            Some(InboundKeyKind::PairCode(id)) => Some(id.as_str()),
+            _ => None,
         }
     }
 }
@@ -368,7 +431,7 @@ impl<C: Channel> Channel for MultiKeySecureChannel<C> {
     async fn send(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
         let psk = self
             .locked_psk
-            .or_else(|| self.candidates.first().copied())
+            .or_else(|| self.candidates.first().map(|(_, k)| *k))
             .ok_or_else(|| TransportError::new("auth", "缺少可用的会话加密密钥"))?;
         let framed = encrypt(&psk, bytes)?;
         self.inner.send(&framed).await
@@ -380,17 +443,23 @@ impl<C: Channel> Channel for MultiKeySecureChannel<C> {
             return decrypt(&psk, &framed);
         }
         let mut last_err = None;
-        for &psk in &self.candidates {
-            match decrypt(&psk, &framed) {
+        for (kind, psk) in &self.candidates {
+            match decrypt(psk, &framed) {
                 Ok(plain) => {
-                    self.locked_psk = Some(psk);
+                    self.locked_psk = Some(*psk);
+                    self.matched_kind = Some(kind.clone());
+                    if let (InboundKeyKind::PairCode(id), Some(slot)) = (kind, &self.paired_peer_out) {
+                        if let Ok(mut guard) = slot.lock() {
+                            *guard = Some(id.clone());
+                        }
+                    }
                     return Ok(plain);
                 }
                 Err(e) => last_err = Some(e),
             }
         }
         Err(last_err.unwrap_or_else(|| {
-            TransportError::new("auth", "设备校验失败：密钥不匹配或数据被篡改")
+            TransportError::new("auth", "设备校验失败：未配对设备或配对码不匹配")
         }))
     }
 
@@ -524,7 +593,25 @@ mod tests {
         let candidates = store.candidate_psks("phone", Some("home-pc"));
         assert_eq!(candidates[0], home);
         assert!(candidates.contains(&office));
+        // 陌生设备不在信任列表，不进入候选密钥
+        let stranger = derive_psk("phone", "stranger-pc");
+        assert!(!store.candidate_psks("phone", Some("stranger-pc")).contains(&stranger));
+        // 移出办公室 PC 后保留家里 PC
+        store.untrust_device("office-pc").unwrap();
+        assert!(store.is_trusted("home-pc"));
+        assert!(!store.is_trusted("office-pc"));
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn pair_psk_binds_code_and_device_ids_symmetrically() {
+        let a = derive_pair_psk("482916", "phone", "office-pc");
+        let b = derive_pair_psk("482916", "office-pc", "phone");
+        let wrong_code = derive_pair_psk("000000", "phone", "office-pc");
+        let permanent = derive_psk("phone", "office-pc");
+        assert_eq!(a, b);
+        assert_ne!(a, wrong_code);
+        assert_ne!(a, permanent);
     }
 
     #[test]

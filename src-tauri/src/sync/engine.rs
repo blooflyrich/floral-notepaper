@@ -154,42 +154,42 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             }
         };
         let local_id = local.device_id.clone();
-        let peer = match select_peer(peers, &local_id) {
+        // v1.4.0：安全白名单过滤 —— 只有已完成首次 6 位配对码认证、位于 trusted_devices
+        // 的设备才允许主动同步，避免公共/办公室 WiFi 下误连陌生人的同款软件。
+        let non_self_peers: Vec<Peer> = peers
+            .into_iter()
+            .filter(|p| p.device_id != local_id && !p.device_id.is_empty())
+            .collect();
+        if non_self_peers.is_empty() {
+            self.diag.log(SyncPhase::Connect, "info", "未发现对端，本轮结束（离线可用）");
+            return SyncResult::NoPeer;
+        }
+        let candidate_peers: Vec<Peer> = if let Some(pairings) = &self.pairings {
+            non_self_peers
+                .into_iter()
+                .filter(|p| pairings.is_trusted(&p.device_id))
+                .collect()
+        } else {
+            non_self_peers
+        };
+        let peer = match select_peer(candidate_peers, &local_id) {
             Some(p) => p,
             None => {
-                self.diag.log(SyncPhase::Connect, "info", "未发现对端，本轮结束（离线可用）");
-                return SyncResult::NoPeer;
+                self.diag.log(
+                    SyncPhase::Connect,
+                    "info",
+                    "发现局域网设备但均未配对，已拦截（请在设置中用 6 位配对码完成首次配对）",
+                );
+                return SyncResult::NotTrusted {
+                    reason: "发现局域网设备但尚未配对，请在设置中使用 6 位配对码完成首次配对".into(),
+                };
             }
         };
         self.diag.log(
             SyncPhase::Connect,
             "info",
-            format!("发现对端 {} ({})", peer.device_id, peer.addr()),
+            format!("发现已配对设备 {} ({})", peer.device_id, peer.addr()),
         );
-
-        // 自动信任：局域网发现到唯一对端就直接写入凭据，用户无需配对码。
-        // 两端各自用 {本机ID, 对端ID} 派生同一个 PSK，不会不一致。
-        if let Some(pairings) = &self.pairings {
-            if !pairings.is_trusted(&peer.device_id) {
-                match pairings.auto_pair(&local_id, &peer.device_id) {
-                    Ok(_) => self.diag.log(
-                        SyncPhase::Connect,
-                        "info",
-                        format!("已自动连接设备 {}（无需配对码）", peer.device_id),
-                    ),
-                    Err(e) => {
-                        self.diag.log(
-                            SyncPhase::Connect,
-                            "warn",
-                            format!("自动建立连接失败: {e}"),
-                        );
-                        return SyncResult::NotTrusted {
-                            reason: format!("自动建立连接失败: {e}"),
-                        };
-                    }
-                }
-            }
-        }
 
         let mut channel = match tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -202,10 +202,52 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Err(_) => return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "连接对端超时")),
         };
 
+        self.run_protocol_initiator(&mut *channel, &peer, local).await
+    }
+
+    /// 在外部已建立的加密通道上执行完整主动端同步协议（用于首次 6 位配对码握手后立即完成首轮同步）。
+    pub async fn run_round_on_channel(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        peer: &Peer,
+    ) -> SyncResult {
+        let _lock = match self.round_lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => {
+                return SyncResult::Skipped {
+                    reason: "上一轮同步仍在进行".into(),
+                };
+            }
+        };
+        let mut local = match self.data.load_state().await {
+            Ok(s) => s,
+            Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
+        };
+        let disk_ids = match self.data.disk_doc_ids().await {
+            Ok(ids) => ids,
+            Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
+        };
+        let fixes = self_heal(&mut local, &disk_ids, self.data.now_ms());
+        if !fixes.is_empty() {
+            if let Err(e) = self.data.save_state(&local).await {
+                return self.fail(SyncPhase::SelfHeal, &e);
+            }
+        }
+        self.run_protocol_initiator(channel, peer, local).await
+    }
+
+    async fn run_protocol_initiator(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        peer: &Peer,
+        local: SyncState,
+    ) -> SyncResult {
+        let local_id = local.device_id.clone();
+
         // 应用层的握手信封（加密本身由传输层 SecureChannel 处理）。
         if let Err(e) = self
             .send_env(
-                &mut *channel,
+                channel,
                 &Envelope::Hello {
                     device_id: local_id.clone(),
                     attachments: true,
@@ -216,7 +258,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         {
             return e;
         }
-        let hello_reply = match self.recv_frame(&mut *channel, SyncPhase::Connect).await {
+        let hello_reply = match self.recv_frame(channel, SyncPhase::Connect).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -238,10 +280,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(e) => return self.fail(SyncPhase::Exchange, &e),
         };
-        if let Err(e) = self.send_env(&mut *channel, &state_env, SyncPhase::Exchange).await {
+        if let Err(e) = self.send_env(channel, &state_env, SyncPhase::Exchange).await {
             return e;
         }
-        let remote_env = match self.recv_frame(&mut *channel, SyncPhase::Exchange).await {
+        let remote_env = match self.recv_frame(channel, SyncPhase::Exchange).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -268,17 +310,17 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         let notes_env = Envelope::Notes {
             notes: my_payloads.clone(),
         };
-        if let Err(e) = self.send_env(&mut *channel, &notes_env, SyncPhase::Merge).await {
+        if let Err(e) = self.send_env(channel, &notes_env, SyncPhase::Merge).await {
             return e;
         }
         // 总是发送 Want（哪怕为空），使双向收发顺序完全确定，避免被动端收包歧义。
         let want_env = Envelope::Want {
             doc_ids: want_ids.clone(),
         };
-        if let Err(e) = self.send_env(&mut *channel, &want_env, SyncPhase::Merge).await {
+        if let Err(e) = self.send_env(channel, &want_env, SyncPhase::Merge).await {
             return e;
         }
-        let remote_notes_env = match self.recv_frame(&mut *channel, SyncPhase::Merge).await {
+        let remote_notes_env = match self.recv_frame(channel, SyncPhase::Merge).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -311,7 +353,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         // 笔记状态，因此不会触发写保护指纹变化；即便本轮后续 Abort，
         // 已补齐的字节也是内容寻址的幂等文件，不会污染笔记数据。
         let (attachments_pulled, attachments_pushed) = if peer_attachments {
-            match self.exchange_attachments(&mut *channel, true).await {
+            match self.exchange_attachments(channel, true).await {
                 Ok(v) => v,
                 Err(r) => return r,
             }
@@ -330,10 +372,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             round_id: round_id.clone(),
             expected_remote_fingerprint: baseline.remote_fingerprint,
         };
-        if let Err(e) = self.send_env(&mut *channel, &verify_env, SyncPhase::WriteGuard).await {
+        if let Err(e) = self.send_env(channel, &verify_env, SyncPhase::WriteGuard).await {
             return e;
         }
-        let verify_reply = match self.recv_frame(&mut *channel, SyncPhase::WriteGuard).await {
+        let verify_reply = match self.recv_frame(channel, SyncPhase::WriteGuard).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -379,7 +421,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             self.diag.log(SyncPhase::WriteGuard, "warn", &reason);
             let _ = self
                 .send_env(
-                    &mut *channel,
+                    channel,
                     &Envelope::Abort { reason: reason.clone() },
                     SyncPhase::WriteGuard,
                 )
@@ -404,7 +446,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Err(r) => return r,
         };
         let _ = self
-            .send_env(&mut *channel, &Envelope::CommitDone, SyncPhase::Commit)
+            .send_env(channel, &Envelope::CommitDone, SyncPhase::Commit)
             .await;
         let _ = channel.close().await;
 
@@ -752,6 +794,19 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         channel: &mut dyn crate::transport::channel::Channel,
         expected_peer: &str,
     ) -> SyncResult {
+        self.serve_incoming_checked(channel, expected_peer, None).await
+    }
+
+    /// 被动端（带首次 6 位配对码认证槽位）：
+    /// - 若首帧是通过有效 6 位配对码派生的密钥解密成功（`paired_peer_slot` 写入对端 ID），
+    ///   验证通过后将该设备永久写入 `trusted_devices`，之后自动无缝同步；
+    /// - 否则严格校验 `pairings.is_trusted(&peer_id)`，拒绝任何未配对陌生设备。
+    pub async fn serve_incoming_checked(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        expected_peer: &str,
+        paired_peer_slot: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    ) -> SyncResult {
         if !self.settings().enabled {
             return SyncResult::Disabled;
         }
@@ -764,7 +819,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         };
 
         // 1) 握手：从 Hello 帧读取对端身份。加密通道本身已提供密钥认证
-        //（密钥不符则无法解密），这里再做设备级校验（信任列表）。
+        //（密钥不符则无法解密），这里再做设备级白名单/配对码校验。
         let hello_env = match self.recv_frame(channel, SyncPhase::Connect).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -777,26 +832,34 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         if !expected_peer.is_empty() && peer_id != expected_peer {
             return self.fail(SyncPhase::Connect, &SyncError::new("handshake", "对端设备 ID 与预期不符"));
         }
-        // 自动信任入站设备（与主动端对称），无需用户预先配对。
         if let Some(pairings) = &self.pairings {
-            if !pairings.is_trusted(&peer_id) {
+            let authenticated_by_code = paired_peer_slot
+                .as_ref()
+                .and_then(|s| s.lock().ok().and_then(|g| g.clone()))
+                .map(|id| id == peer_id)
+                .unwrap_or(false);
+            if authenticated_by_code {
                 match pairings.auto_pair(&local_id, &peer_id) {
                     Ok(_) => self.diag.log(
                         SyncPhase::Connect,
                         "info",
-                        format!("已自动接受设备 {peer_id}（无需配对码）"),
+                        format!("通过 6 位配对码校验，已永久信任设备 {peer_id}"),
                     ),
                     Err(e) => {
-                        self.diag.log(
-                            SyncPhase::Connect,
-                            "warn",
-                            format!("自动建立入站连接失败: {e}"),
-                        );
                         return SyncResult::NotTrusted {
-                            reason: format!("自动建立入站连接失败: {e}"),
+                            reason: format!("写入信任设备失败: {e}"),
                         };
                     }
                 }
+            } else if !pairings.is_trusted(&peer_id) {
+                self.diag.log(
+                    SyncPhase::Connect,
+                    "warn",
+                    format!("已拒绝未配对设备 {peer_id} 的同步请求"),
+                );
+                return SyncResult::NotTrusted {
+                    reason: format!("设备 {peer_id} 未配对，已拒绝同步"),
+                };
             }
         }
         if let Err(r) = self.send_env(channel, &Envelope::Hello { device_id: local_id.clone(), attachments: true }, SyncPhase::Connect).await {

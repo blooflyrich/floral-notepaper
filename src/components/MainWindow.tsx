@@ -58,6 +58,10 @@ import {
 } from "./CategoryTreeSidebar";
 import { TrashPanel } from "./TrashPanel";
 import {
+  quickTextToPlainHtml,
+  takePendingQuickNotes,
+} from "../features/platform/floatingBubble";
+import {
   createNote,
   createCategory,
   deleteCategory,
@@ -1548,6 +1552,55 @@ export function MainWindow({
       showToast(getErrorMessage(error));
     }
   };
+
+  /**
+   * v1.4.0：Android 速记悬浮球桥接回调。
+   * 原生悬浮球在后台点击「存入花笺」或「完整编辑」后写入草稿队列并触发本回调，
+   * 统一经由 Tauri Rust `createNote()` 安全落盘并自动触发局域网同步。
+   */
+  const drainQuickCaptureQueue = useCallback(async () => {
+    const items = takePendingQuickNotes();
+    if (items.length === 0) return;
+    for (const item of items) {
+      const trimmed = item.text.trim();
+      if (!trimmed && !item.openEditor) continue;
+      const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+      const noteTitle = firstLine ? firstLine.slice(0, 24) : "";
+      const html = trimmed ? quickTextToPlainHtml(trimmed) : "";
+      try {
+        const note = await createNote({
+          title: noteTitle,
+          content: html,
+          category: "",
+          kind: "plain",
+        });
+        replaceNoteMetadata(note);
+        if (item.openEditor) {
+          setSettingsOpen(false);
+          setAboutOpen(false);
+          setTrashOpen(false);
+          setCategoryBrowserOpen(false);
+          if (isMobile) setMobilePane("editor");
+          applyNote(note);
+          requestAnimationFrame(() => richEditorRef.current?.focus());
+        }
+      } catch (error) {
+        showToast(getErrorMessage(error));
+      }
+    }
+  }, [applyNote, isMobile, replaceNoteMetadata]);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const host = window as Window & { __floralQuickCapture?: () => void };
+    host.__floralQuickCapture = () => {
+      void drainQuickCaptureQueue();
+    };
+    void drainQuickCaptureQueue();
+    return () => {
+      delete host.__floralQuickCapture;
+    };
+  }, [isMobile, drainQuickCaptureQueue]);
 
   /**
    * v1.3.0：Android 硬件返回键入口。原生层执行 `window.__floralBack()`，
