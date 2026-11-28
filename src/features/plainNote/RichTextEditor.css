@@ -3,6 +3,7 @@
   position: relative;
   width: 100%;
   min-height: 100%;
+  padding-bottom: 120px;
   outline: none;
   line-height: 1.9;
   color: var(--ink-soft, #3d3a33);

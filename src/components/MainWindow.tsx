@@ -62,6 +62,7 @@ import {
   isFloatingBubbleEnabled,
   isFloatingBubbleSupported,
   quickTextToPlainHtml,
+  readClipboardImageFiles,
   takePendingQuickNotes,
 } from "../features/platform/floatingBubble";
 import {
@@ -526,6 +527,7 @@ export function MainWindow({
   );
   const { popupRef: categoryMenuRef, popupPosition: categoryMenuPosition } =
     useViewportPopupPosition(categoryMenu, categoryMenuConfirmDelete);
+  const newNoteMenuRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLTextAreaElement>(null);
   const windowLabelRef = useRef("main");
   const previewScrollRef = useRef<HTMLDivElement>(null);
@@ -1340,9 +1342,16 @@ export function MainWindow({
   }, [selectedExternalFile]);
 
   useEffect(() => {
-    function closeMenus() {
+    function closeMenus(event?: globalThis.MouseEvent) {
       setNoteMenuClosing(true);
       setCategoryMenuClosing(true);
+      if (
+        !event ||
+        !newNoteMenuRef.current ||
+        !newNoteMenuRef.current.contains(event.target as Node)
+      ) {
+        setNewNoteMenuOpen(false);
+      }
     }
 
     function handleKeyDown(event: KeyboardEvent) {
@@ -1577,29 +1586,43 @@ export function MainWindow({
     collapseToFloatingBubble();
   }, [saveCurrentNote]);
 
+  const processedQuickIdsRef = useRef<Set<string>>(new Set());
+
   /**
-   * v1.4.1：Android 速记悬浮球点击回调。
-   * 单击悬浮球直接进入完整普通笔记编辑页（标题 + 富文本 + 图片 + 录音 + 撤销）：
-   * 若当前已选中的笔记本来就是空白无标题普通笔记则直接复用，避免产生空白垃圾笔记；
-   * 否则自动新建一篇普通笔记并展开编辑页。
+   * v1.5.0：Android FV 风格悬浮窗 / 截图速记 / 系统「分享图片到花笺」统一入库入口。
+   * - 支持纯文字、纯截图、图文混排；
+   * - `openEditor: false`（用户在悬浮窗直接点「保存」留在原应用）：静默入库并触发同步，不打断界面；
+   * - `openEditor: true`（点「全屏编辑」或系统分享图片）：入库并立即打开编辑器。
    */
   const drainQuickCaptureQueue = useCallback(async () => {
     const items = takePendingQuickNotes();
     if (items.length === 0) return;
     for (const item of items) {
+      if (item.id) {
+        if (processedQuickIdsRef.current.has(item.id)) continue;
+        processedQuickIdsRef.current.add(item.id);
+      }
       const trimmed = item.text.trim();
-      setSettingsOpen(false);
-      setAboutOpen(false);
-      setTrashOpen(false);
-      setCategoryBrowserOpen(false);
-      setNoteMenu(null);
-      setCategoryMenu(null);
-      setNewNoteMenuOpen(false);
-      if (isMobile) setMobilePane("editor");
+      const customTitle = item.title?.trim() ?? "";
+      const imagePaths = item.imagePaths ?? [];
 
-      // 无预填草稿且当前正是一篇空白普通笔记：直接复用
+      if (item.openEditor) {
+        setSettingsOpen(false);
+        setAboutOpen(false);
+        setTrashOpen(false);
+        setCategoryBrowserOpen(false);
+        setNoteMenu(null);
+        setCategoryMenu(null);
+        setNewNoteMenuOpen(false);
+        if (isMobile) setMobilePane("editor");
+      }
+
+      // 纯打开空白编辑器且当前正是一篇空白普通笔记：直接复用，避免垃圾空白笔记
       if (
+        item.openEditor &&
+        !customTitle &&
         !trimmed &&
+        imagePaths.length === 0 &&
         selectedIdRef.current &&
         !isExternalRef.current &&
         noteKindRef.current === "plain" &&
@@ -1611,19 +1634,50 @@ export function MainWindow({
       }
 
       const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
-      const noteTitle = firstLine ? firstLine.slice(0, 24) : "";
-      const html = trimmed ? quickTextToPlainHtml(trimmed) : "";
+      const noteTitle = customTitle || (firstLine ? firstLine.slice(0, 24) : "");
       try {
-        await saveCurrentNote();
-        const note = await createNote({
+        if (item.openEditor) {
+          await saveCurrentNote();
+        }
+        const initialHtml = trimmed ? quickTextToPlainHtml(trimmed) : "";
+        let note = await createNote({
           title: noteTitle,
-          content: html,
+          content: initialHtml,
           category: "",
           kind: "plain",
         });
+
+        if (imagePaths.length > 0) {
+          const savedRelativePaths: string[] = [];
+          for (const rawPath of imagePaths) {
+            try {
+              const rel = await saveImageFromPath(note.id, rawPath);
+              if (rel) savedRelativePaths.push(rel);
+            } catch (err) {
+              void logError(`悬浮窗截图入库失败(${rawPath}): ${getErrorMessage(err)}`);
+            }
+          }
+          if (savedRelativePaths.length > 0) {
+            const imgHtml = savedRelativePaths
+              .map((rel) => mediaSnippet("image", rel))
+              .join("");
+            const combined = initialHtml
+              ? `${imgHtml}<div><br></div>${initialHtml}`
+              : `${imgHtml}<div><br></div>`;
+            note = await updateNote(note.id, {
+              title: note.title,
+              content: combined,
+              category: note.category,
+              kind: "plain",
+            });
+          }
+        }
+
         replaceNoteMetadata(note);
-        applyNote(note);
-        requestAnimationFrame(() => richEditorRef.current?.focus());
+        if (item.openEditor) {
+          applyNote(note);
+          requestAnimationFrame(() => richEditorRef.current?.focus());
+        }
       } catch (error) {
         showToast(getErrorMessage(error));
       }
@@ -1823,20 +1877,25 @@ export function MainWindow({
   };
 
   const handleSelectNote = async (id: string) => {
-    // v1.3.2：切笔记前先让原生挡板盖住 WebView 旧合成帧（DOM 遮罩盖不住旧帧）。
-    showFrameGuard();
-    if (isMobile) setMobilePane("editor");
+    setNewNoteMenuOpen(false);
+    // 仅在 Android 移动端启用全屏切帧挡板与遮罩；桌面端 WebView2 无需遮罩，避免整窗闪烁。
+    if (isMobile) {
+      showFrameGuard();
+      setMobilePane("editor");
+    }
     if (id === selectedId) {
       // 重复点当前笔记没有内容切换，onContentReady 不会触发。等编辑器 pane
-      // 提交首帧后立即 release，否则挡板只能等 2500ms 兜底，用户会看到卡住。
-      requestAnimationFrame(() => requestAnimationFrame(releaseFrameGuard));
+      // 提交首帧后立即 release，否则挡板只能等 900ms 兜底，用户会看到卡住。
+      if (isMobile) {
+        requestAnimationFrame(() => requestAnimationFrame(releaseFrameGuard));
+      }
       return;
     }
     setDeleteConfirm(false);
-    // v1.3.1：切走旧笔记前先盖遮罩，避免 WebView 把上一篇（尤其带大图）
-    // 的合成帧在新内容首帧前露出来。撤罩由内容渲染完成回调 + 超时双保险收口。
     const switchEpoch = ++noteSwitchEpochRef.current;
-    setNoteSwitching(true);
+    if (isMobile) {
+      setNoteSwitching(true);
+    }
     // 排队保存：等待可能在途的自动保存，并把尚未落盘的修改一并存掉
     await saveCurrentNote();
 
@@ -1847,23 +1906,24 @@ export function MainWindow({
       showToast(getErrorMessage(error));
     } finally {
       setIsLoading(false);
-      // 兜底：即使 RichTextEditor 的 onContentReady 因图片解码异常未触发，
-      // 也不能让遮罩永久盖住编辑器；epoch 防止连续快速切换时旧超时提前撤掉新遮罩。
-      // v1.3.4：正文首帧由 onContentReady 立即撤罩（不再等大图解码），
-      // 这里只兜住异常路径，600ms 足够，避免整屏纸色停留被感知成卡顿。
-      window.setTimeout(() => {
-        if (noteSwitchEpochRef.current === switchEpoch) setNoteSwitching(false);
-      }, 600);
+      if (isMobile) {
+        window.setTimeout(() => {
+          if (noteSwitchEpochRef.current === switchEpoch) setNoteSwitching(false);
+        }, 600);
+      }
     }
   };
 
   const handleSelectExternalFile = async (id: string) => {
-    showFrameGuard();
-    if (isMobile) setMobilePane("editor");
+    setNewNoteMenuOpen(false);
+    if (isMobile) {
+      showFrameGuard();
+      setMobilePane("editor");
+    }
     if (id === selectedId) {
-      // 重复点当前笔记没有内容切换，onContentReady 不会触发。等编辑器 pane
-      // 提交首帧后立即 release，否则挡板只能等 2500ms 兜底，用户会看到卡住。
-      requestAnimationFrame(() => requestAnimationFrame(releaseFrameGuard));
+      if (isMobile) {
+        requestAnimationFrame(() => requestAnimationFrame(releaseFrameGuard));
+      }
       return;
     }
     setDeleteConfirm(false);
@@ -1892,12 +1952,12 @@ export function MainWindow({
       externalFileMtimeRef.current = mtime;
     } catch (error) {
       showToast(getErrorMessage(error));
-      releaseFrameGuard();
+      if (isMobile) releaseFrameGuard();
     } finally {
       setIsLoading(false);
-      // 外部文件走 MarkdownPreview，正常路径由 onContentReady 撤挡板；
-      // 这里再兜一层，避免读文件失败 / 提前 return 时挡板等到 2500ms。
-      window.setTimeout(releaseFrameGuard, 350);
+      if (isMobile) {
+        window.setTimeout(releaseFrameGuard, 350);
+      }
     }
   };
 
@@ -2372,6 +2432,23 @@ export function MainWindow({
     },
     [processImageFiles],
   );
+
+  const handlePasteClipboardImage = useCallback(async () => {
+    if (isExternal) return;
+    try {
+      const files = await readClipboardImageFiles();
+      if (files.length === 0) {
+        showToast(
+          t("main.toolbar.noClipboardImage", { defaultValue: "剪贴板中未检测到图片" }),
+          "info",
+        );
+        return;
+      }
+      await processImageFiles(files);
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, [isExternal, processImageFiles, t]);
 
   const handleCleanUnusedImages = async () => {
     if (!selectedId || isExternal) return;
@@ -3030,7 +3107,7 @@ export function MainWindow({
               <div className="px-3 pb-2 shrink-0 space-y-1">
                 {/* v1.2.8：主按钮保持「一键新建 Markdown 笔记」，旁边箭头展开类型选择。
                     普通笔记用富文本编辑器，图片直接内联显示而不是 ![](images/...) 源码。 */}
-                <div className="relative">
+                <div ref={newNoteMenuRef} className="relative">
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => void handleNewNote("markdown")}
@@ -3796,6 +3873,30 @@ export function MainWindow({
                         </button>
                         <button
                           type="button"
+                          title={t("main.toolbar.pasteImage", { defaultValue: "粘贴剪贴板图片" })}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void handlePasteClipboardImage()}
+                          disabled={isExternal}
+                          className="w-6 h-6 flex items-center justify-center rounded text-[11px] text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer disabled:opacity-40 shrink-0"
+                        >
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <rect x="8" y="2" width="8" height="4" rx="1" />
+                            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                            <path d="m8 16 2.5-2.5 2 2 3.5-3.5 2 2" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
                           title={t("main.toolbar.insertAudio", { defaultValue: "插入录音文件" })}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={handlePickAudio}
@@ -3922,7 +4023,7 @@ export function MainWindow({
                         {/* v1.3.4：遮罩 portal 到 body 才能覆盖「列表页 → 编辑器」
                             的整个视口。v1.3.2/1.3.3 挂在编辑器 pane 内，列表页时
                             根本不在渲染树，切换瞬间会露出上一篇笔记的内容 0.几秒。 */}
-                        {noteSwitching
+                        {isMobile && noteSwitching
                           ? createPortal(
                               <div
                                 data-testid="note-switch-mask"

@@ -1,17 +1,112 @@
 import { useCallback, useRef } from "react";
 import type { TFunction } from "i18next";
 import { saveImage } from "./api";
+import { readNativeClipboardImage } from "../platform/floatingBubble";
 
 const MAX_IMAGE_SIZE = 20 * 1024 * 1024; // 20 MB
 
 const MIME_TO_EXT: Record<string, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
+  "image/jpg": "jpg",
   "image/gif": "gif",
   "image/webp": "webp",
   "image/bmp": "bmp",
   "image/svg+xml": "svg",
 };
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+};
+
+function inferImageExtension(file: File): string | null {
+  if (file.type && file.type.toLowerCase() in MIME_TO_EXT) {
+    return MIME_TO_EXT[file.type.toLowerCase()];
+  }
+  if (file.type && file.type.toLowerCase().startsWith("image/")) {
+    const sub = file.type.toLowerCase().split("/")[1]?.split("+")[0];
+    if (sub === "jpeg") return "jpg";
+    if (sub) return sub;
+  }
+  const extMatch = file.name.toLowerCase().match(/\.([a-z0-9]+)$/);
+  if (extMatch && extMatch[1] in EXT_TO_MIME) {
+    return extMatch[1] === "jpeg" ? "jpg" : extMatch[1];
+  }
+  return null;
+}
+
+function dataUrlToImageFile(dataUrl: string, idx: number): File | null {
+  const match = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  const ext = MIME_TO_EXT[mime];
+  if (!ext) return null;
+  try {
+    const bin = atob(match[2].replace(/\s+/g, ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new File([bytes], `pasted-${Date.now()}-${idx}.${ext}`, { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 统一从剪贴板 / 拖拽 DataTransfer 中提取图片文件：
+ * 1. 优先读取 `items`（兼容标准桌面与浏览器）；
+ * 2. 补充读取 `files`（部分 Android 输入法与 WebView 只填 `files` 或省略 MIME type）；
+ * 3. 回退解析 `text/html` 中的 `<img src="data:image/...">`，避免复制图文时把图片丢掉。
+ */
+export function extractClipboardImageFiles(dataTransfer: DataTransfer | null): File[] {
+  if (!dataTransfer) return [];
+  const files: File[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (file: File | null) => {
+    if (!file) return;
+    const ext = inferImageExtension(file);
+    if (!ext) return;
+    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    files.push(file);
+  };
+
+  if (dataTransfer.items) {
+    for (let i = 0; i < dataTransfer.items.length; i += 1) {
+      const item = dataTransfer.items[i];
+      if (item.kind === "file") {
+        pushUnique(item.getAsFile());
+      }
+    }
+  }
+  if (dataTransfer.files) {
+    for (let i = 0; i < dataTransfer.files.length; i += 1) {
+      pushUnique(dataTransfer.files[i] ?? null);
+    }
+  }
+  if (files.length === 0) {
+    const html = dataTransfer.getData("text/html");
+    if (html && /data:image\//i.test(html)) {
+      const regex = /<img\b[^>]*\bsrc=["'](data:image\/[^"']+)["']/gi;
+      let match: RegExpExecArray | null;
+      let idx = 0;
+      while ((match = regex.exec(html)) !== null) {
+        const file = dataUrlToImageFile(match[1], idx++);
+        if (file) files.push(file);
+      }
+    }
+  }
+  return files;
+}
 
 interface UseImagePasteOptions {
   noteId: string | null;
@@ -34,7 +129,7 @@ async function processImageFile(file: File, noteId: string, t?: TFunction): Prom
     );
   }
 
-  const ext = MIME_TO_EXT[file.type];
+  const ext = inferImageExtension(file);
   if (!ext) return null;
 
   const buffer = await file.arrayBuffer();
@@ -71,18 +166,6 @@ export function insertTextAtCursor(
   const caret = before.length + insertion.length;
   textarea.setSelectionRange(caret, caret);
   setContent(next);
-}
-
-function getImageFiles(dataTransfer: DataTransfer): File[] {
-  const files: File[] = [];
-  for (let i = 0; i < dataTransfer.items.length; i++) {
-    const item = dataTransfer.items[i];
-    if (item.kind === "file" && item.type in MIME_TO_EXT) {
-      const file = item.getAsFile();
-      if (file) files.push(file);
-    }
-  }
-  return files;
 }
 
 export function useImagePaste({
@@ -152,10 +235,21 @@ export function useImagePaste({
   const handlePaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
       if (disabled) return;
-      const files = getImageFiles(event.clipboardData);
-      if (files.length === 0) return;
-      event.preventDefault();
-      void processFiles(files);
+      const files = extractClipboardImageFiles(event.clipboardData);
+      if (files.length > 0) {
+        event.preventDefault();
+        void processFiles(files);
+        return;
+      }
+      // Android 键盘「系统粘贴图片」在 WebView 中常不填 JS clipboardData，回退到原生剪贴板读图
+      const plain = event.clipboardData.getData("text/plain");
+      if (!plain) {
+        const nativeFile = readNativeClipboardImage();
+        if (nativeFile) {
+          event.preventDefault();
+          void processFiles([nativeFile]);
+        }
+      }
     },
     [disabled, processFiles],
   );
@@ -163,7 +257,7 @@ export function useImagePaste({
   const handleDrop = useCallback(
     (event: React.DragEvent<HTMLTextAreaElement>) => {
       if (disabled) return;
-      const files = getImageFiles(event.dataTransfer);
+      const files = extractClipboardImageFiles(event.dataTransfer);
       if (files.length === 0) return;
       event.preventDefault();
       void processFiles(files);
@@ -175,7 +269,7 @@ export function useImagePaste({
     (event: React.DragEvent<HTMLTextAreaElement>) => {
       if (disabled) return;
       const hasImage = Array.from(event.dataTransfer.items).some(
-        (item) => item.kind === "file" && item.type in MIME_TO_EXT,
+        (item) => item.kind === "file" && (item.type.startsWith("image/") || item.type === ""),
       );
       if (hasImage) {
         event.preventDefault();
@@ -185,6 +279,6 @@ export function useImagePaste({
     [disabled],
   );
 
-  // processFiles 同时供剪贴板粘贴、拖放与工具栏「插入图片」按钮复用。
+  // processFiles 同时供剪贴板粘贴、拖放与工具栏「插入图片 / 粘贴图片」按钮复用。
   return { handlePaste, handleDrop, handleDragOver, processFiles };
 }

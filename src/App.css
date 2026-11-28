@@ -786,21 +786,88 @@ input::placeholder {
   padding-top: var(--floral-safe-top);
   padding-bottom: var(--floral-safe-bottom);
   background: var(--color-paper);
+  /* Apple 风格触控质感：彻底去掉 Android 灰色点击闪烁，开启顺滑惯性滚动与边界阻尼 */
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+
+.floral-mobile * {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.floral-mobile .overflow-y-auto,
+.floral-mobile .overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
 }
 
 .floral-mobile .floral-titlebar {
+  height: 48px !important;
   padding-left: 14px;
-  padding-right: 6px;
+  padding-right: 8px;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   background: var(--color-paper) !important;
+  border-bottom-color: color-mix(in srgb, var(--color-paper-deep) 55%, transparent) !important;
 }
 
-/* 手机屏幕窄，所有按钮文字一律不换行，避免「保/存」「分/栏」这类竖排。 */
+/* 手机屏幕窄，所有按钮文字一律不换行，且具备柔和的 iOS 弹簧按压反馈。 */
 .floral-mobile button {
   white-space: nowrap;
   flex-shrink: 0;
+  touch-action: manipulation;
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    color 180ms ease,
+    opacity 150ms ease;
 }
+.floral-mobile button:active:not(:disabled) {
+  transform: scale(0.965);
+  opacity: 0.88;
+}
+
+/* 移动端笔记列表卡片：柔和圆角、轻盈留白与跟手按压缩放 */
+.floral-mobile .floral-sidebar [role="button"],
+.floral-mobile .floral-sidebar button {
+  border-radius: 12px;
+}
+
+/* 移动端编辑器与工具栏：放大触控热区，单手点按更舒展不误触 */
+.floral-mobile .floral-editor-toolbar {
+  height: 44px !important;
+  padding-left: 12px !important;
+  padding-right: 12px !important;
+}
+.floral-mobile .floral-editor-toolbar button {
+  min-height: 32px;
+}
+
+/* 移动端设置面板分组：参考 Apple 设置页卡片质感，留白更柔和 */
+.floral-mobile .floral-side-panel aside section {
+  border-radius: 14px;
+}
+.floral-mobile .floral-side-panel aside label {
+  min-height: 42px;
+  border-radius: 12px;
+}
+
+@keyframes mobile-pane-enter {
+  from {
+    opacity: 0.82;
+    transform: translate3d(14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.floral-mobile[data-mobile-pane="editor"] .floral-editor-pane {
+  animation: mobile-pane-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
 .floral-mobile .floral-note-meta span {
   white-space: nowrap;
 }

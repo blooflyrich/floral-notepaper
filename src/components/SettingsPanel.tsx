@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { checkGlobalShortcut, chooseBackgroundImage } from "../features/settings/api";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { SyncSettingsSection } from "../features/sync/SyncSettingsSection";
+import { exportFullBackup, formatByteSize } from "../features/backup/api";
 import { useRuntimeCapabilities } from "../features/platform/capabilities";
 import {
   hasFloatingBubblePermission,
@@ -44,6 +45,36 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   const capabilities = useRuntimeCapabilities();
   const [floatingEnabled, setFloatingEnabled] = useState(() => isFloatingBubbleEnabled());
   const [floatingPermGranted, setFloatingPermGranted] = useState(() => hasFloatingBubblePermission());
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+
+  const handleExportBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupError(null);
+    setBackupMessage(null);
+    try {
+      const result = await exportFullBackup(capabilities.mobile);
+      if (!result) return;
+      const sizeText = formatByteSize(result.archiveBytes);
+      setBackupMessage(
+        capabilities.mobile
+          ? `已打包 ${result.fileCount} 个文件（${sizeText}），请在系统分享面板中保存或发送`
+          : `已备份 ${result.fileCount} 个文件（${sizeText}）→ ${result.path}`,
+      );
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : typeof error === "object" && error !== null && "message" in error
+            ? String((error as { message?: unknown }).message ?? "导出备份失败")
+            : String(error);
+      setBackupError(`备份导出失败：${msg}`);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!capabilities.mobile) return;
@@ -218,9 +249,9 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
               />
               <p className="text-[10px] leading-relaxed text-ink-ghost">
                 {floatingEnabled
-                  ? "已开启：切出花笺即常驻屏幕，单击直接进入完整速记（含标题/图片/录音）；编辑完点「收起悬浮球」回到原页面；拖到底部可临时关闭，重开软件自动恢复。"
+                  ? "已开启：切出花笺即常驻屏幕，单击弹出快捷胶囊——可选「悬浮速记」（在当前页面上方弹出可拖动悬浮窗）、「截图速记」（一键截屏插图）或「全屏花笺」；拖到底部可临时关闭。"
                   : floatingPermGranted
-                    ? "开启后可在任意应用上层常驻悬浮球，随时单击进入完整速记编辑。"
+                    ? "开启后可在任意应用上层常驻悬浮球，随时呼出悬浮笔记窗或截屏速记。"
                     : "首次开启将跳转系统授予「显示在其他应用上层」权限，授权返回后自动启用。"}
               </p>
             </div>
@@ -539,6 +570,35 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
         {capabilities.inAppUpdates && <UpdateSettingsSection mode="settingsOnly" />}
 
         <SyncSettingsSection />
+
+        <section className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper-warm/35 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-[12px] font-medium text-ink-soft">
+                {t("settings.backup.title", { defaultValue: "数据备份与导出" })}
+              </h3>
+              <p className="text-[10px] leading-relaxed text-ink-ghost mt-0.5">
+                {capabilities.mobile
+                  ? "一键将全部笔记、图片、录音与分类打包为标准 ZIP 压缩包，并调起系统保存/分享。"
+                  : "一键将全部笔记、图片、录音与分类打包导出为标准 ZIP 压缩包，随时留档或迁移。"}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={() => void handleExportBackup()}
+              className="h-8 px-3 rounded-lg bg-bamboo text-cloud text-[11px] font-medium hover:bg-bamboo-light active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
+            >
+              {backupBusy ? "打包中…" : "导出备份"}
+            </button>
+          </div>
+          {backupMessage && (
+            <p className="text-[10.5px] leading-relaxed text-bamboo break-all">{backupMessage}</p>
+          )}
+          {backupError && (
+            <p className="text-[10.5px] leading-relaxed text-red-500 break-all">{backupError}</p>
+          )}
+        </section>
 
         <section className="pt-2 border-t border-paper-deep/25">
           <p className="text-[10px] leading-relaxed text-ink-ghost/75">

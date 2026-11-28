@@ -12,6 +12,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { toDisplayHtml, toStoredHtml } from "./html";
 import { waitForImageReady } from "./imageDecodeCache";
 import { attachAudioDurationFix } from "../media/audioDurationFix";
+import { extractClipboardImageFiles } from "../images/useImagePaste";
+import { readNativeClipboardImage } from "../platform/floatingBubble";
 import {
   createRichHistory,
   pushRichHistory,
@@ -29,26 +31,51 @@ export interface RichTextEditorHandle {
   redo: () => boolean;
 }
 
-const IMAGE_MIME_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/bmp",
-  "image/svg+xml",
-]);
+const TRAILING_LINE_ATTR = "data-floral-trailing";
 
-function extractImageFiles(dataTransfer: DataTransfer | null): File[] {
-  if (!dataTransfer) return [];
-  const files: File[] = [];
-  for (let i = 0; i < dataTransfer.items.length; i += 1) {
-    const item = dataTransfer.items[i];
-    if (item.kind === "file" && IMAGE_MIME_TYPES.has(item.type)) {
-      const file = item.getAsFile();
-      if (file) files.push(file);
-    }
+function isSyntheticTrailingEmpty(node: Element | null): boolean {
+  if (!node || !node.hasAttribute(TRAILING_LINE_ATTR)) return false;
+  if (node.querySelector("img, audio")) return false;
+  const text = (node.textContent ?? "").replace(/\u200B/g, "").trim();
+  return text.length === 0;
+}
+
+/**
+ * 解决「图片或录音在笔记最末尾时，点不到下方光标、无法新起一行打字」的痛点：
+ * 若编辑区最后一个有意义的节点是 <img> 或 <audio>，自动补一个带哨兵属性的空行
+ * `<div data-floral-trailing="1"><br></div>`；只要用户还没在里面输入文字，
+ * readBack 读回存储态时会把它剥掉，绝不污染原笔记或触发无意义同步。
+ */
+function ensureTrailingEditableLine(root: HTMLElement): HTMLElement | null {
+  const existing = root.lastElementChild;
+  if (existing && existing.hasAttribute(TRAILING_LINE_ATTR)) {
+    return existing as HTMLElement;
   }
-  return files;
+  const lastLeaf = lastMeaningfulDescendant(root);
+  if (!isMediaElement(lastLeaf)) return null;
+  const line = document.createElement("div");
+  line.setAttribute(TRAILING_LINE_ATTR, "1");
+  line.appendChild(document.createElement("br"));
+  root.appendChild(line);
+  return line;
+}
+
+function placeCaretInside(node: Node, atEnd = true) {
+  try {
+    const range = document.createRange();
+    if (node.nodeType === Node.ELEMENT_NODE && (node as Element).childNodes.length === 1 && (node as Element).firstChild?.nodeName === "BR") {
+      range.setStart(node, 0);
+      range.collapse(true);
+    } else {
+      range.selectNodeContents(node);
+      range.collapse(!atEnd);
+    }
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  } catch {
+    // 忽略个别 WebView 选区异常
+  }
 }
 
 type RichMediaElement = HTMLImageElement | HTMLAudioElement;
@@ -302,7 +329,20 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       (options?: { coalesce?: boolean; recordHistory?: boolean }) => {
         const el = divRef.current;
         if (!el) return;
-        let stored = toStoredHtml(el.innerHTML);
+        const lastEl = el.lastElementChild;
+        let rawHtml = el.innerHTML;
+        if (lastEl && lastEl.hasAttribute(TRAILING_LINE_ATTR)) {
+          if (isSyntheticTrailingEmpty(lastEl)) {
+            // 仅把未输入文字的哨兵末行剥离，不污染原存储正文也不触发无意义同步
+            const clone = el.cloneNode(true) as HTMLElement;
+            clone.lastElementChild?.remove();
+            rawHtml = clone.innerHTML;
+          } else {
+            // 用户已在末行开始打字，转正为真实内容行
+            lastEl.removeAttribute(TRAILING_LINE_ATTR);
+          }
+        }
+        let stored = toStoredHtml(rawHtml);
         if (/^(?:<p><br><\/p>|<div><br><\/div>|<br>)$/i.test(stored.trim())) {
           stored = "";
         }
@@ -361,6 +401,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         clearSelectedMedia();
         el.innerHTML = toDisplayHtml(storedHtml, imageBaseDir, convertFileSrc);
         hydrateAudios(el);
+        ensureTrailingEditableLine(el);
         for (const img of Array.from(el.querySelectorAll("img"))) {
           img.decoding = "sync";
           img.loading = "eager";
@@ -442,6 +483,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       el.innerHTML = toDisplayHtml(content, imageBaseDir, convertFileSrc);
       lastEmitted.current = null;
       hydrateAudios(el);
+      ensureTrailingEditableLine(el);
 
       // v1.3.4：正文（文字）写入后首帧就通知撤挡板，不再让整屏为一张大图陪等。
       // 图片改为「骨架占位 → 位图就绪淡入」的独立异步任务，不阻塞 onContentReady。
@@ -488,6 +530,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             el.innerHTML = (el.innerHTML || "") + display;
           }
           hydrateAudios(el);
+          const trailingLine = ensureTrailingEditableLine(el);
+          if (trailingLine) {
+            placeCaretInside(trailingLine, true);
+          }
           readBack({ coalesce: false, recordHistory: true });
         },
         focus() {
@@ -541,6 +587,29 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               clearSelectedMedia();
               return;
             }
+            if (
+              (event.key === "Enter" || event.key === "ArrowDown") &&
+              selectedMediaRef.current &&
+              selectedMediaRef.current.isConnected
+            ) {
+              event.preventDefault();
+              const media = selectedMediaRef.current;
+              clearSelectedMedia();
+              const el = divRef.current;
+              if (el) {
+                const line = document.createElement("div");
+                line.appendChild(document.createElement("br"));
+                const anchor =
+                  media.parentElement && media.parentElement !== el
+                    ? media.parentElement
+                    : media;
+                anchor.insertAdjacentElement("afterend", line);
+                el.focus();
+                placeCaretInside(line, true);
+                readBack({ coalesce: false, recordHistory: true });
+              }
+              return;
+            }
             if (event.key === "Backspace" || event.key === "Delete") {
               if (selectedMediaRef.current && selectedMediaRef.current.isConnected) {
                 event.preventDefault();
@@ -586,6 +655,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             if (selectedMediaRef.current) {
               clearSelectedMedia();
             }
+            // 点击最末尾图片/录音下方的留白区域时，自动把光标落到可编辑新行
+            const el = divRef.current;
+            if (el && !disabled && target === el) {
+              const trailing = ensureTrailingEditableLine(el);
+              const lastVisible = trailing?.previousElementSibling ?? el.lastElementChild;
+              if (trailing && lastVisible) {
+                const rect = lastVisible.getBoundingClientRect();
+                if (event.clientY >= rect.bottom - 4) {
+                  el.focus();
+                  placeCaretInside(trailing, true);
+                }
+              }
+            }
           }}
           onDoubleClick={(event) => {
             const target = event.target as HTMLElement | null;
@@ -597,28 +679,37 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           }}
           onPaste={(event) => {
             if (disabled) return;
-            const imageFiles = extractImageFiles(event.clipboardData);
+            const imageFiles = extractClipboardImageFiles(event.clipboardData);
             if (imageFiles.length > 0 && onPasteFiles) {
               event.preventDefault();
               onPasteFiles(imageFiles);
               return;
             }
             const html = event.clipboardData.getData("text/html");
+            const plain = event.clipboardData.getData("text/plain");
+            // Android 键盘「系统粘贴图片」不会填入 JS clipboardData，回退读取原生剪贴板图片
+            if (!html && !plain && onPasteFiles) {
+              const nativeImg = readNativeClipboardImage();
+              if (nativeImg) {
+                event.preventDefault();
+                onPasteFiles([nativeImg]);
+                return;
+              }
+            }
             if (!html) return;
             event.preventDefault();
-            const text = event.clipboardData.getData("text/plain");
             try {
-              document.execCommand("insertText", false, text);
+              document.execCommand("insertText", false, plain);
             } catch {
               const el = divRef.current;
-              if (el) el.textContent = (el.textContent ?? "") + text;
+              if (el) el.textContent = (el.textContent ?? "") + plain;
             }
             readBack();
           }}
           onDragOver={(event) => {
             if (disabled || !onPasteFiles) return;
             const hasImage = Array.from(event.dataTransfer.items).some(
-              (item) => item.kind === "file" && IMAGE_MIME_TYPES.has(item.type),
+              (item) => item.kind === "file" && (item.type.startsWith("image/") || item.type === ""),
             );
             if (hasImage) {
               event.preventDefault();
@@ -628,7 +719,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           onDrop={(event) => {
             event.preventDefault();
             if (disabled || !onPasteFiles) return;
-            const imageFiles = extractImageFiles(event.dataTransfer);
+            const imageFiles = extractClipboardImageFiles(event.dataTransfer);
             if (imageFiles.length > 0) {
               onPasteFiles(imageFiles);
             }

@@ -185,6 +185,35 @@ fn notes_export_markdown(id: String, path: String) -> Result<(), AppError> {
     default_store()?.export_markdown_file(&id, &PathBuf::from(path))
 }
 
+/// 一键导出全量备份压缩包（标准 ZIP）：
+/// - 桌面端由前端文件保存对话框指定 `target_path`；
+/// - Android 端传入 `None`，自动写到应用缓存目录 `backups/花笺备份-YYYYMMDD-HHmmss.zip`，
+///   再由原生 FileProvider 调起系统分享/保存面板，无需申请存储权限。
+#[tauri::command]
+fn backup_export(
+    app: AppHandle,
+    target_path: Option<String>,
+) -> Result<services::backup::BackupExportResult, AppError> {
+    let store = default_store()?;
+    let dest = match target_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(custom) => PathBuf::from(custom),
+        None => {
+            let base = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| store.data_dir().to_path_buf());
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            base.join("backups").join(format!("花笺备份-{stamp}.zip"))
+        }
+    };
+    let result = services::backup::export_backup_zip(store.data_dir(), &dest)?;
+    app_log::info(format!(
+        "全量备份导出完成: path={}, files={}, bytes={}",
+        result.path, result.file_count, result.archive_bytes
+    ));
+    Ok(result)
+}
+
 #[tauri::command]
 fn read_external_file(path: String) -> Result<String, AppError> {
     std::fs::read_to_string(&path).map_err(|e| AppError {
@@ -804,8 +833,10 @@ pub fn run() {
             let _ = desktop::show_main_window(app);
         }))
         .setup(|app| {
+            app_log::install_panic_hook();
             if let Ok(store) = default_store() {
                 let data = store.data_dir();
+                app_log::init_file_logging(data.to_path_buf());
                 let scope = app.asset_protocol_scope();
                 let _ = scope.allow_directory(data.join("images"), true);
                 let _ = scope.allow_directory(data.join("backgrounds"), true);
@@ -847,6 +878,7 @@ pub fn run() {
             notes_purge,
             notes_import_markdown,
             notes_export_markdown,
+            backup_export,
             notes_move_category,
             read_external_file,
             save_external_file,
@@ -1003,6 +1035,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            app_log::install_panic_hook();
             // Android 上 dirs::document_dir()/current_dir() 返回的可能是只读路径，
             // 必须在任何 store/sync 初始化之前，把数据目录指向应用私有可写目录，
             // 否则 create_dir_all/write 会报 "Read-only file system (os error 30)"。
@@ -1010,6 +1043,7 @@ pub fn run() {
                 let _ = std::fs::create_dir_all(&data_dir);
                 std::env::set_var("FLORAL_NOTEPAPER_DATA_DIR", &data_dir);
                 std::env::set_var("FLORAL_NOTEPAPER_CONFIG_DIR", data_dir.join("config"));
+                app_log::init_file_logging(data_dir.clone());
                 app_log::info(format!("Android 数据目录设置为: {data_dir:?}"));
             } else {
                 app_log::error("Android app_data_dir() 获取失败，数据目录可能只读");
@@ -1054,6 +1088,7 @@ pub fn run() {
             notes_purge,
             notes_import_markdown,
             notes_export_markdown,
+            backup_export,
             notes_move_category,
             read_external_file,
             save_external_file,

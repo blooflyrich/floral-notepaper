@@ -1,8 +1,11 @@
-//! Android 原生「随记随开随走」系统悬浮球前端桥接层。
-//! 桌面端自动降级为空操作，不引入额外 Rust 命令。
+//! Android 原生「FV 风格悬浮窗 / 截图速记 / 剪贴板读图 / 备份分享」前端桥接层。
+//! 桌面端自动降级为空操作或浏览器标准 Clipboard API，不引入额外 Rust 依赖。
 
 export interface PendingQuickNote {
+  id?: string;
+  title?: string;
   text: string;
+  imagePaths?: string[];
   openEditor: boolean;
   createdAt?: number;
 }
@@ -15,6 +18,8 @@ interface NativeFloatingBridge {
   requestPermission?: () => void;
   collapseToBubble?: () => boolean;
   takePendingQuickNotes?: () => string;
+  readClipboardImage?: () => string | null;
+  shareBackupFile?: (filePath: string) => boolean;
 }
 
 function getBridge(): NativeFloatingBridge | null {
@@ -81,12 +86,80 @@ export function takePendingQuickNotes(): PendingQuickNote[] {
     return parsed
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
       .map((item) => ({
+        id: typeof item.id === "string" ? item.id : undefined,
+        title: typeof item.title === "string" ? item.title : undefined,
         text: typeof item.text === "string" ? item.text : "",
+        imagePaths: Array.isArray(item.imagePaths)
+          ? item.imagePaths.filter((p): p is string => typeof p === "string" && p.length > 0)
+          : undefined,
         openEditor: Boolean(item.openEditor),
         createdAt: typeof item.createdAt === "number" ? item.createdAt : undefined,
       }));
   } catch {
     return [];
+  }
+}
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+};
+
+/** 从 Android 原生剪贴板读取图片（支持系统相册/输入法剪贴板中的 content:// 图片）。 */
+export function readNativeClipboardImage(): File | null {
+  try {
+    const raw = getBridge()?.readClipboardImage?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ext?: string; dataB64?: string };
+    if (!parsed?.dataB64) return null;
+    const ext = (parsed.ext || "png").toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
+    const mime = EXT_TO_MIME[ext] ?? "image/png";
+    const bin = atob(parsed.dataB64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new File([bytes], `clipboard-${Date.now()}.${ext}`, { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+/** 跨端读取剪贴板图片：Android 优先走原生 ClipboardManager，桌面端走 Web Clipboard API。 */
+export async function readClipboardImageFiles(): Promise<File[]> {
+  const nativeFile = readNativeClipboardImage();
+  if (nativeFile) return [nativeFile];
+
+  if (typeof navigator !== "undefined" && navigator.clipboard && "read" in navigator.clipboard) {
+    try {
+      const items = await navigator.clipboard.read();
+      const files: File[] = [];
+      for (const item of items) {
+        const imageType = item.types.find((type) => type.startsWith("image/"));
+        if (!imageType) continue;
+        const blob = await item.getType(imageType);
+        const rawExt = imageType.split("/")[1]?.split("+")[0]?.toLowerCase() ?? "png";
+        const ext = rawExt === "jpeg" ? "jpg" : rawExt;
+        files.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imageType }));
+      }
+      if (files.length > 0) return files;
+    } catch {
+      // 权限受限或剪贴板无图片时静默回退
+    }
+  }
+  return [];
+}
+
+/** 调起 Android 原生系统分享 / 保存面板导出备份压缩包。 */
+export function shareNativeBackupFile(filePath: string): boolean {
+  try {
+    return Boolean(getBridge()?.shareBackupFile?.(filePath));
+  } catch {
+    return false;
   }
 }
 
