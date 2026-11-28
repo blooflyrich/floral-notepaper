@@ -75,11 +75,10 @@ impl SyncRuntime {
 
         // TCP 监听端口固定（同一 WiFi 内直连），UDP 广播用它声明地址。
         const TCP_PORT: u16 = 17321;
-        let transport = Arc::new(LanTransport::new(
-            device_id.clone(),
-            TCP_PORT,
-            Some(pairings.clone()),
-        ));
+        let transport = Arc::new(
+            LanTransport::new(device_id.clone(), TCP_PORT, Some(pairings.clone()))
+                .with_peer_hints(sync_dir.join("peer_hints.json")),
+        );
 
         let diag = DiagLog::new(Some(sync_dir.join("diagnostics.log")));
 

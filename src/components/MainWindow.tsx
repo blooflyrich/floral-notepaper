@@ -749,14 +749,24 @@ export function MainWindow({
     [loadEpoch],
   );
 
+  const dedupNotesById = useCallback((items: NoteMetadata[]) => {
+    const seen = new Set<string>();
+    const unique: NoteMetadata[] = [];
+    for (const item of items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      unique.push(item);
+    }
+    return unique;
+  }, []);
+
   const replaceNoteMetadata = useCallback((note: Note) => {
     const metadata = metadataFromNote(note);
     setNotes((current) => {
-      const exists = current.some((item) => item.id === metadata.id);
-      const next = exists
-        ? current.map((item) => (item.id === metadata.id ? metadata : item))
-        : [metadata, ...current];
-      return [...next].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      const rest = current.filter((item) => item.id !== metadata.id);
+      return [metadata, ...rest].sort((left, right) =>
+        right.updatedAt.localeCompare(left.updatedAt),
+      );
     });
   }, []);
 
@@ -774,10 +784,11 @@ export function MainWindow({
 
   const refreshNotes = useCallback(async () => {
     const [loadedNotes, loadedCategories] = await Promise.all([listNotes(), listCategories()]);
-    setNotes(loadedNotes);
+    const uniqueNotes = dedupNotesById(loadedNotes);
+    setNotes(uniqueNotes);
     setCategories(loadedCategories);
-    return loadedNotes;
-  }, []);
+    return uniqueNotes;
+  }, [dedupNotesById]);
 
   const clearCurrentNote = useCallback(() => {
     loadEpoch.bump();
@@ -859,11 +870,12 @@ export function MainWindow({
         setSettingsConfig(loadedConfig);
         setSavedDataDir(loadedConfig.dataDir);
         setViewMode(normalizeViewMode(loadedConfig.defaultViewMode));
-        setNotes(loadedNotes);
+        const uniqueLoadedNotes = dedupNotesById(loadedNotes);
+        setNotes(uniqueLoadedNotes);
         setCategories(loadedCategories);
         setCollapsedCategories(new Set(loadedCategories));
-        if (loadedNotes[0]) {
-          const note = await getNote(loadedNotes[0].id);
+        if (uniqueLoadedNotes[0]) {
+          const note = await getNote(uniqueLoadedNotes[0].id);
           if (!cancelled) applyNote(note);
         } else {
           clearCurrentNote();
@@ -896,7 +908,7 @@ export function MainWindow({
     return () => {
       cancelled = true;
     };
-  }, [applyNote, clearCurrentNote]);
+  }, [applyNote, clearCurrentNote, dedupNotesById]);
 
   useEffect(() => {
     let active = true;

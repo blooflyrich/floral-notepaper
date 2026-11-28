@@ -29,6 +29,12 @@ impl LanTransport {
         }
     }
 
+    /// 绑定已知局域网对端 IP 缓存路径（v1.3.7 抗 VPN/广播受限单播探测）。
+    pub fn with_peer_hints(mut self, path: std::path::PathBuf) -> Self {
+        self.discovery = self.discovery.with_peer_hints(path);
+        self
+    }
+
     /// 启动发现循环。同步总开关关闭时不要调用。
     pub fn start(&self) -> Result<(), TransportError> {
         self.discovery.start_loops()

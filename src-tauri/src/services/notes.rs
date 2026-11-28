@@ -2144,6 +2144,46 @@ impl NoteStore {
         }
     }
 
+    /// v1.3.7：按 `id` 去重元数据条目，不删除任何磁盘 `.md` 文件。
+    /// 历史上改标题残留多个 `<uuid>_*.md` 后触发重建，会在 `metadata.json` 中产生
+    /// 同 ID 的多条记录，既导致前端点击其中一条时 `getNote(id)` 读回另一条并触发
+    /// 列表重复渲染，也会导致 `sync_get_meta` 与 `sync_meta_clocks` 取到不同条目而
+    /// 反复触发 `push/pull` 振荡。去重保留「文件存在 > 更新时间更新 > 非空分类 > 标题更长」
+    /// 的唯一权威条目。
+    fn dedup_metadata_notes(&self, notes: Vec<NoteMetadata>) -> (Vec<NoteMetadata>, bool) {
+        let mut by_id: BTreeMap<String, usize> = BTreeMap::new();
+        let mut out: Vec<NoteMetadata> = Vec::with_capacity(notes.len());
+        let mut changed = false;
+
+        for candidate in notes {
+            if let Some(&idx) = by_id.get(&candidate.id) {
+                changed = true;
+                let current = &out[idx];
+                let current_key = (
+                    self.note_path_in_category(&current.file_name, &current.category)
+                        .exists(),
+                    current.updated_at,
+                    !current.category.is_empty(),
+                    current.title.len(),
+                );
+                let candidate_key = (
+                    self.note_path_in_category(&candidate.file_name, &candidate.category)
+                        .exists(),
+                    candidate.updated_at,
+                    !candidate.category.is_empty(),
+                    candidate.title.len(),
+                );
+                if candidate_key > current_key {
+                    out[idx] = candidate;
+                }
+            } else {
+                by_id.insert(candidate.id.clone(), out.len());
+                out.push(candidate);
+            }
+        }
+        (out, changed)
+    }
+
     fn load_metadata(&self) -> Result<MetadataFile, AppError> {
         self.ensure_data_dir()?;
         let path = self.metadata_path();
@@ -2153,8 +2193,16 @@ impl NoteStore {
             return Ok(rebuilt);
         }
 
-        match serde_json::from_str(&fs::read_to_string(&path)?) {
-            Ok(metadata) => Ok(metadata),
+        match serde_json::from_str::<MetadataFile>(&fs::read_to_string(&path)?) {
+            Ok(mut metadata) => {
+                let (deduped, changed) = self.dedup_metadata_notes(metadata.notes);
+                metadata.notes = deduped;
+                if changed {
+                    // 自愈一次落盘：后续读取 changed=false，不产生额外写盘。
+                    let _ = self.save_metadata(&metadata);
+                }
+                Ok(metadata)
+            }
             Err(_) => {
                 // 备份损坏文件再重建：rebuild 从文件系统推断 created_at / 分类，
                 // 与原始数据可能不一致，保留原件供事后取证分析
@@ -2214,7 +2262,8 @@ impl NoteStore {
             self.scan_dir_for_notes(&notes_dir.join(&category), &category, &mut notes)?;
         }
 
-        Ok(MetadataFile { notes })
+        let (deduped, _) = self.dedup_metadata_notes(notes);
+        Ok(MetadataFile { notes: deduped })
     }
 
     fn scan_dir_for_notes(
@@ -3882,5 +3931,73 @@ mod tests {
     fn html_attr_ignores_data_floral_src_when_reading_src() {
         let tag = r#"<img data-floral-src="http://asset.localhost/foo" src="images/_shared/real.png">"#;
         assert_eq!(html_attr(tag, "src").as_deref(), Some("images/_shared/real.png"));
+    }
+
+    #[test]
+    fn load_metadata_deduplicates_duplicate_ids_keeping_newest() {
+        let store = test_store("dedup-metadata-ids");
+        let notes_dir = store.notes_dir();
+        fs::create_dir_all(&notes_dir).expect("create notes dir");
+        let id = "d090d2bc-15f5-4f31-8a17-f80d5b836968";
+        let old_file = format!("{id}_同步笔记.md");
+        let new_file = format!("{id}_空白笔记.md");
+        fs::write(notes_dir.join(&old_file), "内容").expect("write old");
+        fs::write(notes_dir.join(&new_file), "内容").expect("write new");
+
+        let older = Utc.timestamp_millis_opt(1_795_273_088_000).single().unwrap();
+        let newer = Utc.timestamp_millis_opt(1_795_352_301_000).single().unwrap();
+        let meta = MetadataFile {
+            notes: vec![
+                NoteMetadata {
+                    id: id.into(),
+                    title: "同步笔记".into(),
+                    file_name: old_file,
+                    category: String::new(),
+                    created_at: older,
+                    updated_at: older,
+                    word_count: 2,
+                    preview: "内容".into(),
+                    kind: "markdown".into(),
+                    deleted_at: None,
+                },
+                NoteMetadata {
+                    id: id.into(),
+                    title: "空白笔记".into(),
+                    file_name: new_file.clone(),
+                    category: String::new(),
+                    created_at: newer,
+                    updated_at: newer,
+                    word_count: 2,
+                    preview: "内容".into(),
+                    kind: "markdown".into(),
+                    deleted_at: None,
+                },
+            ],
+        };
+        store.save_metadata(&meta).expect("write dup metadata");
+
+        let listed = store.list_notes().expect("list deduped");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "空白笔记");
+        assert_eq!(listed[0].file_name, new_file);
+        // 磁盘上 metadata.json 也应已自愈去重，而原 .md 文件完好保留。
+        let persisted: MetadataFile =
+            serde_json::from_str(&fs::read_to_string(store.metadata_path()).unwrap()).unwrap();
+        assert_eq!(persisted.notes.len(), 1);
+        assert!(notes_dir.join(format!("{id}_同步笔记.md")).exists());
+    }
+
+    #[test]
+    fn rebuild_metadata_deduplicates_multiple_files_with_same_id() {
+        let store = test_store("rebuild-dedup-ids");
+        let notes_dir = store.notes_dir();
+        fs::create_dir_all(&notes_dir).expect("create notes dir");
+        let id = "d5a7bd3a-5461-4ff5-b16a-3a836f1a2720";
+        fs::write(notes_dir.join(format!("{id}_旧标题.md")), "正文").expect("write old");
+        fs::write(notes_dir.join(format!("{id}_新标题.md")), "正文").expect("write new");
+
+        let listed = store.list_notes().expect("rebuild and list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
     }
 }
