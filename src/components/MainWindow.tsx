@@ -51,6 +51,11 @@ import { BackgroundLayer } from "./BackgroundLayer";
 import { POPUP_VIEWPORT_MARGIN, useViewportPopupPosition } from "./popupPosition";
 import { SlidingButtonGroup } from "./SlidingButtonGroup";
 import { CategoryBrowser } from "./CategoryBrowser";
+import {
+  CategoryBreadcrumbBar,
+  CategoryTreeSection,
+  NoteListCard,
+} from "./CategoryTreeSidebar";
 import { TrashPanel } from "./TrashPanel";
 import {
   createNote,
@@ -93,17 +98,17 @@ import {
 } from "../features/platform/capabilities";
 import type { ExternalFile, Note, NoteMetadata } from "../features/notes/types";
 import {
+  buildCategoryTree,
+  categoryAncestors,
   countNoteChars,
   displayPreview,
   filterNotes,
   filterNotesByCategory,
+  flattenCategoryTree,
   formatShortDate,
   formatTime,
-  getDisplayTitle,
-  groupNotesByCategory,
   metadataFromNote,
 } from "../features/notes/noteUtils";
-import type { CategoryGroup } from "../features/notes/noteUtils";
 import {
   getNoteContextMenuItems,
   type NoteContextMenuAction,
@@ -490,6 +495,8 @@ export function MainWindow({
   const [trashOpen, setTrashOpen] = useState(false);
   const [showCategoryInput, setShowCategoryInput] = useState(false);
   const [categoryInputValue, setCategoryInputValue] = useState("");
+  const [creatingSubcategoryParent, setCreatingSubcategoryParent] = useState<string | null>(null);
+  const [subcategoryInputValue, setSubcategoryInputValue] = useState("");
   const [noteMenuMode, setNoteMenuMode] = useState<"main" | "move">("main");
   const [renamingCategory, setRenamingCategory] = useState<string | null>(null);
   const [renameCategoryValue, setRenameCategoryValue] = useState("");
@@ -713,9 +720,76 @@ export function MainWindow({
     [notes, searchQuery, activeCategory],
   );
 
-  const categoryGroups = useMemo(
-    () => groupNotesByCategory(filteredNotes, categories),
-    [filteredNotes, categories],
+  const fullCategoryTree = useMemo(
+    () => buildCategoryTree(notes, categories),
+    [notes, categories],
+  );
+
+  const flatCategories = useMemo(
+    () => flattenCategoryTree(fullCategoryTree),
+    [fullCategoryTree],
+  );
+
+  const sidebarTree = useMemo(() => {
+    const trimmedQuery = searchQuery.trim();
+    if (trimmedQuery) {
+      return buildCategoryTree(filteredNotes, []);
+    }
+    if (activeCategory) {
+      const prefix = `${activeCategory}/`;
+      const scopedCategories = categories.filter(
+        (cat) => cat === activeCategory || cat.startsWith(prefix),
+      );
+      return buildCategoryTree(filteredNotes, scopedCategories);
+    }
+    return buildCategoryTree(filteredNotes, categories);
+  }, [filteredNotes, categories, activeCategory, searchQuery]);
+
+  const notesByCategory = useMemo(() => {
+    const map = new Map<string, NoteMetadata[]>();
+    for (const note of filteredNotes) {
+      const key = note.category || "";
+      const list = map.get(key);
+      if (list) list.push(note);
+      else map.set(key, [note]);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+    return map;
+  }, [filteredNotes]);
+
+  const uncategorizedNotes = useMemo(() => notesByCategory.get("") ?? [], [notesByCategory]);
+
+  const allSidebarCategoryPaths = useMemo(
+    () => flattenCategoryTree(sidebarTree).map((node) => node.path),
+    [sidebarTree],
+  );
+
+  const forceExpandPaths = useMemo(() => {
+    const set = new Set<string>();
+    if (searchQuery.trim()) {
+      for (const path of allSidebarCategoryPaths) set.add(path);
+    }
+    return set;
+  }, [searchQuery, allSidebarCategoryPaths]);
+
+  const selectActiveCategory = useCallback((nextCategory: string) => {
+    setActiveCategory(nextCategory);
+    if (nextCategory) {
+      setCollapsedCategories((prev) => {
+        const next = new Set(prev);
+        for (const anc of categoryAncestors(nextCategory)) next.delete(anc);
+        return next;
+      });
+    }
+  }, []);
+
+  const allCategoriesExpanded = useMemo(
+    () =>
+      allSidebarCategoryPaths.length > 0 &&
+      allSidebarCategoryPaths.every((path) => !collapsedCategories.has(path)),
+    [allSidebarCategoryPaths, collapsedCategories],
   );
 
   // 打字时输入框优先响应：预览渲染与字数/字节统计使用延迟值，
@@ -873,7 +947,15 @@ export function MainWindow({
         const uniqueLoadedNotes = dedupNotesById(loadedNotes);
         setNotes(uniqueLoadedNotes);
         setCategories(loadedCategories);
-        setCollapsedCategories(new Set(loadedCategories));
+        // 默认展开含子目录的分支节点、折叠叶子文件夹：首屏即可直观看到完整嵌套层级且保持侧栏紧凑。
+        const initialTree = buildCategoryTree(uniqueLoadedNotes, loadedCategories);
+        const initialCollapsed = new Set<string>();
+        for (const node of flattenCategoryTree(initialTree)) {
+          if (node.children.length === 0) {
+            initialCollapsed.add(node.path);
+          }
+        }
+        setCollapsedCategories(initialCollapsed);
         if (uniqueLoadedNotes[0]) {
           const note = await getNote(uniqueLoadedNotes[0].id);
           if (!cancelled) applyNote(note);
@@ -1446,12 +1528,20 @@ export function MainWindow({
     settingsConfig?.externalFileAutoSave,
   ]);
 
-  const handleNewNote = async (kind: NoteKind = "markdown") => {
+  const handleNewNote = async (kind: NoteKind = "markdown", targetCategory?: string) => {
     if (isMobile) setMobilePane("editor");
     setNewNoteMenuOpen(false);
     await saveCurrentNote();
+    const category = targetCategory !== undefined ? targetCategory : activeCategory;
     try {
-      const note = await createNote({ title: "", content: "", category: activeCategory, kind });
+      const note = await createNote({ title: "", content: "", category, kind });
+      if (category) {
+        setCollapsedCategories((prev) => {
+          const next = new Set(prev);
+          for (const ancestor of categoryAncestors(category)) next.delete(ancestor);
+          return next;
+        });
+      }
       replaceNoteMetadata(note);
       applyNote(note);
     } catch (error) {
@@ -1808,18 +1898,54 @@ export function MainWindow({
   };
 
   const handleCreateCategory = async () => {
-    const name = categoryInputValue.trim();
+    const name = categoryInputValue.trim().replace(/^\/+|\/+$/g, "");
     if (!name) {
       setShowCategoryInput(false);
       return;
     }
     try {
       await createCategory(name);
-      setCategories((prev) => [...prev, name].sort());
+      await refreshNotes();
+      setCollapsedCategories((prev) => {
+        const next = new Set(prev);
+        for (const ancestor of categoryAncestors(name)) next.delete(ancestor);
+        return next;
+      });
       setShowCategoryInput(false);
       setCategoryInputValue("");
     } catch (error) {
       showToast(getErrorMessage(error));
+    }
+  };
+
+  const handleCreateSubcategory = async (parentPath: string) => {
+    const childName = subcategoryInputValue.trim().replace(/^\/+|\/+$/g, "");
+    if (!childName) {
+      setCreatingSubcategoryParent(null);
+      setSubcategoryInputValue("");
+      return;
+    }
+    const fullPath = `${parentPath}/${childName}`;
+    try {
+      await createCategory(fullPath);
+      await refreshNotes();
+      setCollapsedCategories((prev) => {
+        const next = new Set(prev);
+        for (const ancestor of categoryAncestors(fullPath)) next.delete(ancestor);
+        return next;
+      });
+      setCreatingSubcategoryParent(null);
+      setSubcategoryInputValue("");
+    } catch (error) {
+      showToast(getErrorMessage(error));
+    }
+  };
+
+  const toggleAllCategories = () => {
+    if (allCategoriesExpanded) {
+      setCollapsedCategories(new Set(allSidebarCategoryPaths));
+    } else {
+      setCollapsedCategories(new Set());
     }
   };
 
@@ -2878,23 +3004,14 @@ export function MainWindow({
                 </button>
               </div>
 
-              {activeCategory ? (
-                <div className="mx-3 mb-2 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-bamboo-mist/60 border border-bamboo/20">
-                  <span className="flex-1 min-w-0 truncate text-[11px] font-body text-ink-soft" title={activeCategory}>
-                    {activeCategory}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveCategory("")}
-                    className="shrink-0 text-[10px] text-bamboo hover:underline cursor-pointer"
-                  >
-                    {t("main.category.allNotes", { defaultValue: "全部笔记" })}
-                  </button>
-                </div>
-              ) : null}
+              <CategoryBreadcrumbBar
+                activeCategory={activeCategory}
+                onSelectCategory={selectActiveCategory}
+                t={t}
+              />
 
-              <div className="flex items-center justify-between px-5 pb-1.5 shrink-0">
-                <span className="text-[10px] text-ink-ghost font-mono tracking-wider uppercase">
+              <div className="flex items-center justify-between px-4 pb-1.5 shrink-0">
+                <span className="text-[10.5px] text-ink-ghost font-mono tracking-wider">
                   {t("common.noteCount", {
                     count: filteredNotes.length,
                     defaultValue: "{{count}} 篇笔记",
@@ -2906,30 +3023,73 @@ export function MainWindow({
                       })}`
                     : ""}
                 </span>
-                <button
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (showCategoryInput && categoryInputValue.trim()) {
-                      void handleCreateCategory();
-                      return;
-                    }
-                    setShowCategoryInput(true);
-                  }}
-                  className="text-[10px] text-ink-ghost hover:text-bamboo transition-colors cursor-pointer"
-                  title={t("main.category.new", { defaultValue: "新建分类" })}
-                >
-                  <svg
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
+                <div className="flex items-center gap-1">
+                  {allSidebarCategoryPaths.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleAllCategories}
+                      className="w-6 h-6 flex items-center justify-center rounded-md text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
+                      title={
+                        allCategoriesExpanded
+                          ? t("main.category.collapseAll", { defaultValue: "全部收起" })
+                          : t("main.category.expandAll", { defaultValue: "全部展开" })
+                      }
+                      aria-label={
+                        allCategoriesExpanded
+                          ? t("main.category.collapseAll", { defaultValue: "全部收起" })
+                          : t("main.category.expandAll", { defaultValue: "全部展开" })
+                      }
+                    >
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        {allCategoriesExpanded ? (
+                          <>
+                            <polyline points="7 11 12 6 17 11" />
+                            <polyline points="7 18 12 13 17 18" />
+                          </>
+                        ) : (
+                          <>
+                            <polyline points="7 6 12 11 17 6" />
+                            <polyline points="7 13 12 18 17 13" />
+                          </>
+                        )}
+                      </svg>
+                    </button>
+                  )}
+                  <button
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (showCategoryInput && categoryInputValue.trim()) {
+                        void handleCreateCategory();
+                        return;
+                      }
+                      setShowCategoryInput(true);
+                    }}
+                    className="w-6 h-6 flex items-center justify-center rounded-md text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
+                    title={t("main.category.new", { defaultValue: "新建分类" })}
+                    aria-label={t("main.category.new", { defaultValue: "新建分类" })}
                   >
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
-                </button>
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                    >
+                      <path d="M12 5v14M5 12h14" />
+                    </svg>
+                  </button>
+                </div>
               </div>
 
               {showCategoryInput && (
@@ -3040,318 +3200,111 @@ export function MainWindow({
                     </>
                   )}
 
-                  {categoryGroups.map((group: CategoryGroup) => {
-                    if (!group.category) {
-                      return (
-                        <div
-                          key="__uncategorized__"
-                          className={`rounded-lg transition-all duration-200 ${
-                            dragOverCategory === "" ? "bg-bamboo/10 ring-1 ring-bamboo/20" : ""
-                          }`}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = "move";
-                            setDragOverCategory("");
-                          }}
-                          onDragLeave={(e) => {
-                            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                              setDragOverCategory(null);
-                            }
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            setDragOverCategory(null);
-                            const noteId = e.dataTransfer.getData("text/plain");
-                            if (noteId) void handleMoveNote(noteId, "");
-                          }}
-                        >
-                          {group.notes.map((note) => {
-                            const isSelected = note.id === selectedId;
-                            const isHovered = note.id === hoveredId;
-                            return (
-                              <div
-                                key={note.id}
-                                draggable
-                                onDragStart={(e) => {
-                                  e.dataTransfer.setData("text/plain", note.id);
-                                  e.dataTransfer.effectAllowed = "move";
-                                }}
-                                onClick={() => void handleSelectNote(note.id)}
-                                onContextMenu={(event) => handleOpenNoteMenu(event, note.id)}
-                                onMouseEnter={() => setHoveredId(note.id)}
-                                onMouseLeave={() => setHoveredId(null)}
-                                className={`w-full text-left rounded-xl px-3 py-2.5 transition-all duration-[600ms] cursor-pointer group relative ${
-                                  isSelected
-                                    ? "bg-bamboo-mist/70"
-                                    : isHovered
-                                      ? "bg-paper-warm/70"
-                                      : "bg-transparent"
-                                }`}
-                              >
-                                <div
-                                  className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-bamboo/60 transition-all duration-[600ms] ${
-                                    isSelected ? "h-5 opacity-100" : "h-0 opacity-0"
-                                  }`}
-                                />
-                                <div className="flex items-baseline justify-between mb-0.5">
-                                  <span
-                                    className={`text-[13px] font-display font-medium truncate pr-2 transition-colors ${
-                                      isSelected ? "text-bamboo" : "text-ink-soft"
-                                    }`}
-                                  >
-                                    {getDisplayTitle(note, t)}
-                                  </span>
-                                  <span className="text-[10px] text-ink-ghost font-mono tabular-nums shrink-0">
-                                    {formatShortDate(note.updatedAt)}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors">
-                                  {displayPreview(note.preview) ||
-                                    t("common.blankNote", { defaultValue: "空白笔记" })}
-                                </p>
-                                {note.category ? (
-                                  <div className="mt-0.5 truncate text-[10px] font-mono text-bamboo/60" title={note.category}>
-                                    {note.category}
-                                  </div>
-                                ) : null}
-                                <div className="flex items-center gap-2 mt-1">
-                                  <span className="text-[10px] text-ink-ghost/60 font-mono tabular-nums">
-                                    {formatTime(note.updatedAt)}
-                                  </span>
-                                  <span className="text-[10px] text-ink-ghost/40">·</span>
-                                  <span className="text-[10px] text-ink-ghost/60 font-mono tabular-nums">
-                                    {t("common.wordCount", {
-                                      count: note.wordCount,
-                                      defaultValue: "{{count}} 字",
-                                    })}
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })}
+                  {sidebarTree.length > 0 && (
+                    <div className="mb-2">
+                      <CategoryTreeSection
+                        tree={sidebarTree}
+                        notesByCategory={notesByCategory}
+                        selectedId={selectedId}
+                        hoveredId={hoveredId}
+                        activeCategory={activeCategory}
+                        collapsedCategories={collapsedCategories}
+                        forceExpandPaths={forceExpandPaths}
+                        dragOverCategory={dragOverCategory}
+                        renamingCategory={renamingCategory}
+                        renameCategoryValue={renameCategoryValue}
+                        creatingSubcategoryParent={creatingSubcategoryParent}
+                        subcategoryInputValue={subcategoryInputValue}
+                        isMobile={isMobile}
+                        t={t}
+                        onToggleCollapse={toggleCategoryCollapse}
+                        onToggleFilter={(path) =>
+                          selectActiveCategory(activeCategory === path ? "" : path)
+                        }
+                        onOpenCategoryMenu={(e, path) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setCategoryMenu({ x: e.clientX, y: e.clientY, category: path });
+                          setCategoryMenuClosing(false);
+                          setCategoryMenuConfirmDelete(false);
+                        }}
+                        onDragOverCategory={setDragOverCategory}
+                        onDropNoteToCategory={(noteId, category) => void handleMoveNote(noteId, category)}
+                        onRenameValueChange={setRenameCategoryValue}
+                        onCommitRename={(oldPath) => void handleRenameCategory(oldPath)}
+                        onCancelRename={() => setRenamingCategory(null)}
+                        onStartCreateSubcategory={(parentPath) => {
+                          setCreatingSubcategoryParent(parentPath);
+                          setSubcategoryInputValue("");
+                          setCollapsedCategories((prev) => {
+                            const next = new Set(prev);
+                            for (const anc of categoryAncestors(parentPath)) next.delete(anc);
+                            return next;
+                          });
+                        }}
+                        onSubcategoryInputChange={setSubcategoryInputValue}
+                        onCommitCreateSubcategory={(parentPath) =>
+                          void handleCreateSubcategory(parentPath)
+                        }
+                        onCancelCreateSubcategory={() => {
+                          setCreatingSubcategoryParent(null);
+                          setSubcategoryInputValue("");
+                        }}
+                        onSelectNote={(id) => void handleSelectNote(id)}
+                        onOpenNoteMenu={handleOpenNoteMenu}
+                        onHoverNoteChange={setHoveredId}
+                      />
+                    </div>
+                  )}
+
+                  {!activeCategory && (uncategorizedNotes.length > 0 || dragOverCategory === "") && (
+                    <div
+                      key="__uncategorized__"
+                      className={`rounded-xl transition-all duration-150 ${
+                        sidebarTree.length > 0 ? "pt-2 mt-1 border-t border-paper-deep/35" : ""
+                      } ${
+                        dragOverCategory === "" ? "bg-bamboo/10 ring-1 ring-bamboo/25" : ""
+                      }`}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        setDragOverCategory("");
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                          setDragOverCategory(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragOverCategory(null);
+                        const noteId = e.dataTransfer.getData("text/plain");
+                        if (noteId) void handleMoveNote(noteId, "");
+                      }}
+                    >
+                      {sidebarTree.length > 0 && uncategorizedNotes.length > 0 && (
+                        <div className="flex items-center justify-between px-3 pb-1 text-[10px] font-mono text-ink-ghost/75 tracking-wider">
+                          <span>{t("main.category.uncategorized", { defaultValue: "未分类" })}</span>
+                          <span className="tabular-nums">{uncategorizedNotes.length}</span>
                         </div>
-                      );
-                    }
-
-                    const isCollapsed = collapsedCategories.has(group.category);
-
-                    return (
-                      <div key={group.category} className="px-2 mb-0.5">
-                        <div
-                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg group/cat cursor-pointer select-none transition-all duration-200 ${
-                            dragOverCategory === group.category
-                              ? "bg-bamboo/15 border border-bamboo/40 ring-1 ring-bamboo/20"
-                              : isCollapsed
-                                ? "bg-transparent border border-bamboo/15"
-                                : "bg-bamboo/8 border border-bamboo/15 rounded-b-none"
-                          }`}
-                          onClick={() => toggleCategoryCollapse(group.category)}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setCategoryMenu({
-                              x: e.clientX,
-                              y: e.clientY,
-                              category: group.category,
-                            });
-                            setCategoryMenuClosing(false);
-                            setCategoryMenuConfirmDelete(false);
-                          }}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = "move";
-                            setDragOverCategory(group.category);
-                          }}
-                          onDragLeave={() => setDragOverCategory(null)}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            setDragOverCategory(null);
-                            const noteId = e.dataTransfer.getData("text/plain");
-                            if (noteId) void handleMoveNote(noteId, group.category);
-                          }}
-                        >
-                          <svg
-                            width="10"
-                            height="10"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className={`text-bamboo/50 shrink-0 transition-transform duration-200 ${isCollapsed ? "" : "rotate-90"}`}
-                          >
-                            <polyline points="9 18 15 12 9 6" />
-                          </svg>
-                          <svg
-                            width="12"
-                            height="12"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="text-bamboo/50 shrink-0"
-                          >
-                            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                          </svg>
-                          {renamingCategory === group.category ? (
-                            <input
-                              type="text"
-                              autoFocus
-                              value={renameCategoryValue}
-                              onChange={(e) => setRenameCategoryValue(e.target.value)}
-                              onKeyDown={(e) => {
-                                e.stopPropagation();
-                                if (e.key === "Enter") void handleRenameCategory(group.category);
-                                if (e.key === "Escape") setRenamingCategory(null);
-                              }}
-                              onBlur={() => void handleRenameCategory(group.category)}
-                              onClick={(e) => e.stopPropagation()}
-                              className="flex-1 min-w-0 px-1 text-[10px] font-mono text-ink bg-paper-warm/80 border border-bamboo/30 rounded"
-                            />
-                          ) : (
-                            <span className="text-[11px] text-bamboo/70 font-medium truncate">
-                              {group.category}
-                            </span>
-                          )}
-                          <span className="text-[9px] text-bamboo/40 font-mono ml-auto shrink-0">
-                            {group.notes.length}
-                          </span>
-                          {(() => {
-                            // v1.3.1：原来的「>」看起来像展开/进入下一级，实际却是筛选，
-                            // 用户反馈「意义不明」。改成漏斗图标 + 选中态高亮 + 再次点击取消。
-                            const filtering = activeCategory === group.category;
-                            const filterLabel = t("main.category.filterBy", {
-                              defaultValue: "只看这个分类",
-                            });
-                            return (
-                          <button
-                            type="button"
-                            data-testid={`category-filter-${group.category}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setActiveCategory((current) =>
-                                current === group.category ? "" : group.category,
-                              );
-                            }}
-                            className={`shrink-0 w-5 h-5 flex items-center justify-center rounded cursor-pointer transition-colors ${
-                              filtering
-                                ? "bg-bamboo/25 text-bamboo"
-                                : "text-bamboo/50 hover:text-bamboo hover:bg-bamboo-mist/60"
-                            }`}
-                            title={filtering ? `${filterLabel}（再次点击取消）` : filterLabel}
-                            aria-label={filtering ? `${filterLabel}（再次点击取消）` : filterLabel}
-                            aria-pressed={filtering}
-                          >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M3 5h18l-7 8v6l-4 2v-8L3 5z" />
-                            </svg>
-                          </button>
-                            );
-                          })()}
-                        </div>
-
-                        <div className={`category-body ${isCollapsed ? "" : "expanded"}`}>
-                          <div
-                            className="category-body-inner bg-bamboo/[0.03] border border-t-0 border-bamboo/10 rounded-b-lg pb-1 pt-1"
-                            onDragOver={(e) => {
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = "move";
-                              setDragOverCategory(group.category);
-                            }}
-                            onDragLeave={(e) => {
-                              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                                setDragOverCategory(null);
-                              }
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              setDragOverCategory(null);
-                              const noteId = e.dataTransfer.getData("text/plain");
-                              if (noteId) void handleMoveNote(noteId, group.category);
-                            }}
-                          >
-                            {group.notes.length === 0 ? (
-                              <div className="px-3 py-3 text-center text-[11px] text-ink-ghost/50">
-                                {t("main.category.emptyFolder", { defaultValue: "空文件夹" })}
-                              </div>
-                            ) : (
-                              group.notes.map((note) => {
-                                const isSelected = note.id === selectedId;
-                                const isHovered = note.id === hoveredId;
-
-                                return (
-                                  <div
-                                    key={note.id}
-                                    draggable
-                                    onDragStart={(e) => {
-                                      e.dataTransfer.setData("text/plain", note.id);
-                                      e.dataTransfer.effectAllowed = "move";
-                                    }}
-                                    onClick={() => void handleSelectNote(note.id)}
-                                    onContextMenu={(event) => handleOpenNoteMenu(event, note.id)}
-                                    onMouseEnter={() => setHoveredId(note.id)}
-                                    onMouseLeave={() => setHoveredId(null)}
-                                    className={`w-full text-left rounded-lg mx-1 px-2.5 py-2 transition-all duration-[600ms] cursor-pointer group relative ${
-                                      isSelected
-                                        ? "bg-bamboo-mist/70"
-                                        : isHovered
-                                          ? "bg-paper-warm/70"
-                                          : "bg-transparent"
-                                    }`}
-                                    style={{ width: "calc(100% - 8px)" }}
-                                  >
-                                    <div
-                                      className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-bamboo/60 transition-all duration-[600ms] ${
-                                        isSelected ? "h-5 opacity-100" : "h-0 opacity-0"
-                                      }`}
-                                    />
-
-                                    <div className="flex items-baseline justify-between mb-0.5">
-                                      <span
-                                        className={`text-[13px] font-display font-medium truncate pr-2 transition-colors ${
-                                          isSelected ? "text-bamboo" : "text-ink-soft"
-                                        }`}
-                                      >
-                                        {getDisplayTitle(note, t)}
-                                      </span>
-                                      <span className="text-[10px] text-ink-ghost font-mono tabular-nums shrink-0">
-                                        {formatShortDate(note.updatedAt)}
-                                      </span>
-                                    </div>
-
-                                    <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors">
-                                      {displayPreview(note.preview) ||
-                                        t("common.blankNote", { defaultValue: "空白笔记" })}
-                                    </p>
-                                    {note.category ? (
-                                      <div className="mt-0.5 truncate text-[10px] font-mono text-bamboo/60" title={note.category}>
-                                        {note.category}
-                                      </div>
-                                    ) : null}
-                                    <div className="flex items-center gap-2 mt-1">
-                                      <span className="text-[10px] text-ink-ghost/60 font-mono tabular-nums">
-                                        {formatTime(note.updatedAt)}
-                                      </span>
-                                      <span className="text-[10px] text-ink-ghost/40">·</span>
-                                      <span className="text-[10px] text-ink-ghost/60 font-mono tabular-nums">
-                                        {t("common.wordCount", {
-                                          count: note.wordCount,
-                                          defaultValue: "{{count}} 字",
-                                        })}
-                                      </span>
-                                    </div>
-                                  </div>
-                                );
-                              })
-                            )}
-                          </div>
-                        </div>
+                      )}
+                      <div className="space-y-0.5">
+                        {uncategorizedNotes.map((note) => (
+                          <NoteListCard
+                            key={note.id}
+                            note={note}
+                            isSelected={note.id === selectedId}
+                            isHovered={note.id === hoveredId}
+                            showCategoryBadge={false}
+                            t={t}
+                            onSelect={(id) => void handleSelectNote(id)}
+                            onContextMenu={handleOpenNoteMenu}
+                            onHoverChange={setHoveredId}
+                          />
+                        ))}
                       </div>
-                    );
-                  })}
+                    </div>
+                  )}
 
                   {!isLoading && filteredNotes.length === 0 && externalFiles.length === 0 && (
                     <div className="px-3 py-8 text-center text-[12px] text-ink-ghost leading-relaxed">
@@ -4044,7 +3997,7 @@ export function MainWindow({
                   notes={notes}
                   categories={categories}
                   activeCategory={activeCategory}
-                  onSelect={setActiveCategory}
+                  onSelect={selectActiveCategory}
                   onClose={() => setCategoryBrowserOpen(false)}
                 />
               )}
@@ -4106,13 +4059,18 @@ export function MainWindow({
               >
                 {t("main.category.uncategorized", { defaultValue: "未分类" })}
               </button>
-              {categories.map((cat) => (
+              {flatCategories.map((node) => (
                 <button
-                  key={cat}
-                  onClick={() => void handleMoveNote(noteMenuTarget.id, cat)}
-                  className="w-full text-left px-3 py-1.5 text-[12px] font-body text-ink-soft hover:bg-bamboo-mist/60 hover:text-bamboo transition-colors cursor-pointer"
+                  key={node.path}
+                  onClick={() => void handleMoveNote(noteMenuTarget.id, node.path)}
+                  className="w-full flex items-center gap-1.5 text-left pr-3 py-1.5 text-[12px] font-body text-ink-soft hover:bg-bamboo-mist/60 hover:text-bamboo transition-colors cursor-pointer"
+                  style={{ paddingLeft: `${12 + node.depth * 14}px` }}
+                  title={node.path}
                 >
-                  {cat}
+                  {node.depth > 0 ? (
+                    <span className="text-bamboo/35 text-[10px] select-none shrink-0">└</span>
+                  ) : null}
+                  <span className="truncate">{node.name}</span>
                 </button>
               ))}
             </div>
@@ -4163,11 +4121,37 @@ export function MainWindow({
             <div key="category-main" className="animate-menu-slide-right">
               <button
                 onClick={() => {
+                  const target = categoryMenu.category;
+                  setCategoryMenuClosing(true);
+                  void handleNewNote("markdown", target);
+                }}
+                className="w-full text-left px-3 py-1.5 text-[12px] font-body text-ink-soft hover:bg-bamboo-mist/60 hover:text-bamboo transition-colors cursor-pointer"
+              >
+                {t("main.category.newNoteHere", { defaultValue: "在此新建笔记" })}
+              </button>
+              <button
+                onClick={() => {
+                  const parentPath = categoryMenu.category;
+                  setCategoryMenuClosing(true);
+                  setCreatingSubcategoryParent(parentPath);
+                  setSubcategoryInputValue("");
+                  setCollapsedCategories((prev) => {
+                    const next = new Set(prev);
+                    for (const anc of categoryAncestors(parentPath)) next.delete(anc);
+                    return next;
+                  });
+                }}
+                className="w-full text-left px-3 py-1.5 text-[12px] font-body text-ink-soft hover:bg-bamboo-mist/60 hover:text-bamboo transition-colors cursor-pointer border-t border-paper-deep/20"
+              >
+                {t("main.category.newSubcategory", { defaultValue: "新建子分类" })}
+              </button>
+              <button
+                onClick={() => {
                   setCategoryMenuClosing(true);
                   setRenamingCategory(categoryMenu.category);
                   setRenameCategoryValue(categoryMenu.category);
                 }}
-                className="w-full text-left px-3 py-1.5 text-[12px] font-body text-ink-soft hover:bg-bamboo-mist/60 hover:text-bamboo transition-colors cursor-pointer"
+                className="w-full text-left px-3 py-1.5 text-[12px] font-body text-ink-soft hover:bg-bamboo-mist/60 hover:text-bamboo transition-colors cursor-pointer border-t border-paper-deep/20"
               >
                 {t("main.category.rename", { defaultValue: "重命名" })}
               </button>

@@ -205,6 +205,29 @@ export function buildCategoryTree(
   return roots;
 }
 
+/** 按深度优先顺序展平分类树，便于缩进下拉菜单与批量展开/收起。 */
+export function flattenCategoryTree(roots: CategoryNode[]): CategoryNode[] {
+  const flat: CategoryNode[] = [];
+  const walk = (nodes: CategoryNode[]) => {
+    for (const node of nodes) {
+      flat.push(node);
+      if (node.children.length > 0) walk(node.children);
+    }
+  };
+  walk(roots);
+  return flat;
+}
+
+/** 返回路径的所有祖先与自身路径，例如 `A/B/C` → `["A", "A/B", "A/B/C"]`。 */
+export function categoryAncestors(category: string): string[] {
+  const parts = category.split("/").filter(Boolean);
+  const out: string[] = [];
+  for (let i = 1; i <= parts.length; i += 1) {
+    out.push(parts.slice(0, i).join("/"));
+  }
+  return out;
+}
+
 export interface CategoryGroup {
   category: string;
   notes: NoteMetadata[];

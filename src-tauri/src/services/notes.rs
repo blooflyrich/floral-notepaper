@@ -310,7 +310,7 @@ fn resolve_data_dir(config_dir: &Path) -> Result<PathBuf, AppError> {
     let config_path = config_dir.join("config.json");
     if config_path.exists() {
         if let Ok(content) = fs::read_to_string(&config_path) {
-            if let Ok(partial) = serde_json::from_str::<PartialConfig>(&content) {
+            if let Ok(partial) = serde_json::from_str::<PartialConfig>(strip_utf8_bom(&content)) {
                 if let Some(dir) = data_dir_from_partial(&partial) {
                     return Ok(dir);
                 }
@@ -324,7 +324,7 @@ fn resolve_data_dir(config_dir: &Path) -> Result<PathBuf, AppError> {
             continue;
         }
         if let Ok(content) = fs::read_to_string(&old_config) {
-            if let Ok(partial) = serde_json::from_str::<PartialConfig>(&content) {
+            if let Ok(partial) = serde_json::from_str::<PartialConfig>(strip_utf8_bom(&content)) {
                 if let Some(dir) = data_dir_from_partial(&partial) {
                     return Ok(dir);
                 }
@@ -808,7 +808,8 @@ impl NoteStore {
             return Ok(config);
         }
 
-        let mut config: AppConfig = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        let raw = fs::read_to_string(&path)?;
+        let mut config: AppConfig = serde_json::from_str(strip_utf8_bom(&raw))?;
         // config 中记录的 dataDir 是上次运行时数据所在位置；若本次 resolve 出的
         // self.data_dir 与之不同（如 FLORAL_NOTEPAPER_DATA_DIR 被改），尝试搬运旧数据
         self.migrate_data_dir_if_relocated(&mut config);
@@ -2193,7 +2194,8 @@ impl NoteStore {
             return Ok(rebuilt);
         }
 
-        match serde_json::from_str::<MetadataFile>(&fs::read_to_string(&path)?) {
+        let raw = fs::read_to_string(&path)?;
+        match serde_json::from_str::<MetadataFile>(strip_utf8_bom(&raw)) {
             Ok(mut metadata) => {
                 let (deduped, changed) = self.dedup_metadata_notes(metadata.notes);
                 metadata.notes = deduped;
@@ -2444,6 +2446,10 @@ fn shortcuts_equal(left: &str, right: &str) -> bool {
     }
 
     normalize(left) == normalize(right)
+}
+
+fn strip_utf8_bom(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
 }
 
 fn safe_file_stem(title: &str) -> String {

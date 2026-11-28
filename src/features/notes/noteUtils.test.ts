@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   buildCategoryTree,
   buildPreview,
+  categoryAncestors,
   countNoteChars,
   displayPreview,
   filterNotes,
   filterNotesByCategory,
+  flattenCategoryTree,
   getDisplayTitle,
   groupNotesByCategory,
   metadataFromNote,
@@ -135,5 +137,21 @@ describe("v1.3.0 多级分类", () => {
       { ...notes[0], id: "y", category: "工作备份" },
     ];
     expect(filterNotesByCategory(list, "工作").map((n) => n.id)).toEqual(["x"]);
+  });
+
+  it("展平分类树与拆解祖先路径保持层级顺序", () => {
+    const roots = buildCategoryTree(treeNotes, ["交易笔记/Brahim/基础课程"]);
+    expect(flattenCategoryTree(roots).map((n) => [n.path, n.depth])).toEqual([
+      ["交易笔记", 0],
+      ["交易笔记/Brahim", 1],
+      ["交易笔记/Brahim/基础课程", 2],
+      ["交易笔记/Brahim/高级课程", 2],
+    ]);
+    expect(categoryAncestors("交易笔记/Brahim/基础课程")).toEqual([
+      "交易笔记",
+      "交易笔记/Brahim",
+      "交易笔记/Brahim/基础课程",
+    ]);
+    expect(categoryAncestors("")).toEqual([]);
   });
 });
