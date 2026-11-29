@@ -29,6 +29,12 @@
               ? savedPaper
               : "xuan";
         document.documentElement.setAttribute("data-paper-theme", resolvedPaper);
+        var savedTexture = localStorage.getItem("paper-texture");
+        var resolvedTexture =
+          savedTexture === "off" || savedTexture === "subtle" || savedTexture === "rich"
+            ? savedTexture
+            : "subtle";
+        document.documentElement.setAttribute("data-paper-texture", resolvedTexture);
         if (/Android/i.test(navigator.userAgent)) {
           var paperHexMap = {
             xuan: "#f6f3ec",
@@ -47,6 +53,7 @@
       body,
       #root {
         background: transparent;
+        height: 100%;
       }
 
       body {

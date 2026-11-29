@@ -17,6 +17,7 @@ import {
 import type {
   AppConfig,
   BackgroundFit,
+  PaperTexture,
   PaperThemeId,
   ReadingWidth,
   ThemeOption,
@@ -33,7 +34,9 @@ import { useShortcutRecorder } from "../features/settings/useShortcutRecorder";
 import { DEFAULT_TILE_COLOR, normalizeTileColor } from "../features/settings/tileColor";
 import {
   PAPER_THEMES,
+  applyPaperTexture,
   applyTheme,
+  normalizePaperTexture,
   normalizePaperTheme,
   watchSystemTheme,
 } from "../features/settings/theme";
@@ -58,6 +61,8 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [wallpaperExpanded, setWallpaperExpanded] = useState(false);
+  const [tileSettingsExpanded, setTileSettingsExpanded] = useState(false);
 
   const handleExportBackup = async () => {
     if (backupBusy) return;
@@ -101,9 +106,11 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
       window.removeEventListener("focus", syncFloating);
     };
   }, [capabilities.mobile]);
+
   const setConfigValue = <Key extends keyof AppConfig>(key: Key, value: AppConfig[Key]) => {
     onChange({ ...config, [key]: value });
   };
+
   const tileColorModes = useMemo<Array<{ value: TileColorMode; label: string }>>(
     () => [
       {
@@ -148,6 +155,14 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
     ],
     [t],
   );
+  const paperTextureOptions = useMemo<Array<{ value: PaperTexture; label: string }>>(
+    () => [
+      { value: "off", label: t("settings.paperTexture.off", { defaultValue: "素净" }) },
+      { value: "subtle", label: t("settings.paperTexture.subtle", { defaultValue: "轻雅宣纹" }) },
+      { value: "rich", label: t("settings.paperTexture.rich", { defaultValue: "浓郁纤丝" }) },
+    ],
+    [t],
+  );
   const localeOptions = useMemo(
     () =>
       LOCALE_OPTIONS.map(({ value, labelKey, defaultLabel }) => ({
@@ -157,12 +172,20 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
     [t],
   );
 
+  const currentPaperTexture = normalizePaperTexture(config.paperTexture);
+  const hasCustomWallpaper = Boolean(config.backgroundImagePath);
+
   return (
     <aside className="w-[360px] h-full shrink-0 border-l border-paper-deep/30 bg-cloud/92 backdrop-blur-sm flex flex-col">
-      <div className="flex items-center justify-between h-11 px-4 border-b border-paper-deep/25">
-        <h2 className="text-[13px] font-display font-medium text-ink-soft">
-          {t("settings.title", { defaultValue: "应用设置" })}
-        </h2>
+      <div className="flex items-center justify-between h-11 px-4 border-b border-paper-deep/25 shrink-0">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[13px] font-display font-medium text-ink-soft">
+            {t("settings.title", { defaultValue: "应用设置" })}
+          </h2>
+          <span className="text-[10px] font-body px-1.5 py-0.5 rounded-md bg-paper-warm/80 text-ink-ghost border border-paper-deep/30">
+            {capabilities.mobile ? "移动版" : "桌面版"}
+          </span>
+        </div>
         <button
           type="button"
           onClick={onClose}
@@ -183,30 +206,37 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto scrollbar-hidden px-4 py-4 space-y-5">
-        <section className="space-y-2.5">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.theme.label", { defaultValue: "主题" })}
-          </label>
-          <SlidingButtonGroup
-            options={themeOptions}
-            value={config.theme}
-            onChange={(v: ThemeOption) => {
-              const currentPaper = normalizePaperTheme(config.paperTheme);
-              setConfigValue("theme", v);
-              applyTheme(v, currentPaper);
-              watchSystemTheme(v, currentPaper);
-            }}
+      <div className="flex-1 overflow-y-auto scrollbar-hidden px-3.5 py-3.5 space-y-3.5">
+        {/* 一、外观与宣纸质感 */}
+        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-3">
+          <SectionHeader
+            title="外观与宣纸质感"
+            subtitle="纸色、肌理与版心实时生效"
           />
-          <div className="pt-1 space-y-1.5">
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-body text-ink-faint">
+              {t("settings.theme.label", { defaultValue: "明暗模式" })}
+            </label>
+            <SlidingButtonGroup
+              options={themeOptions}
+              value={config.theme}
+              onChange={(v: ThemeOption) => {
+                const currentPaper = normalizePaperTheme(config.paperTheme);
+                setConfigValue("theme", v);
+                applyTheme(v, currentPaper, currentPaperTexture);
+                watchSystemTheme(v, currentPaper);
+              }}
+            />
+          </div>
+
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-body text-ink-faint">
+              <span className="text-[11px] font-body text-ink-faint">
                 {t("settings.paperTheme.label", { defaultValue: "东方纸色" })}
               </span>
               <span className="text-[10px] font-body text-ink-ghost">
-                {capabilities.mobile
-                  ? "同步联动悬浮窗"
-                  : "同步联动桌面便签"}
+                {capabilities.mobile ? "同步联动悬浮窗" : "同步联动桌面便签"}
               </span>
             </div>
             <div className="grid grid-cols-5 gap-1.5">
@@ -224,14 +254,14 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
                         theme: nextMode,
                         paperTheme: palette.id as PaperThemeId,
                       });
-                      applyTheme(nextMode, palette.id);
+                      applyTheme(nextMode, palette.id, currentPaperTexture);
                       watchSystemTheme(nextMode, palette.id);
                     }}
                     title={`${palette.name} · ${palette.subtitle}`}
                     className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-xl border transition-all cursor-pointer ${
                       isSelected
                         ? "border-bamboo bg-bamboo-mist/70 shadow-xs"
-                        : "border-paper-deep/45 bg-paper-warm/40 hover:border-bamboo/35"
+                        : "border-paper-deep/45 bg-paper/65 hover:border-bamboo/35"
                     }`}
                   >
                     <span
@@ -258,126 +288,296 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
               })}
             </div>
           </div>
-        </section>
 
-        {capabilities.desktopFeatures && (
-          <section className="space-y-2">
-            <label className="block text-[11px] font-body text-ink-faint">
-              {t("settings.readingWidth.label", { defaultValue: "正文阅读版心" })}
-            </label>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="block text-[11px] font-body text-ink-faint">
+                {t("settings.paperTexture.label", { defaultValue: "宣纸肌理质感" })}
+              </label>
+              <span className="text-[10px] font-body text-ink-ghost">
+                纸面细纹 · 桑皮纤丝
+              </span>
+            </div>
             <SlidingButtonGroup
-              options={[
-                {
-                  value: "comfortable" as ReadingWidth,
-                  label: t("settings.readingWidth.comfortable", { defaultValue: "黄金版心" }),
-                },
-                {
-                  value: "full" as ReadingWidth,
-                  label: t("settings.readingWidth.full", { defaultValue: "铺满窗口" }),
-                },
-              ]}
-              value={(config.readingWidth ?? "comfortable") as ReadingWidth}
-              onChange={(v: ReadingWidth) => setConfigValue("readingWidth", v)}
+              options={paperTextureOptions}
+              value={currentPaperTexture}
+              onChange={(v: PaperTexture) => {
+                setConfigValue("paperTexture", v);
+                applyPaperTexture(v);
+              }}
             />
-          </section>
-        )}
+          </div>
 
-        {/* 数据目录 / 迁移文件夹是 Windows 桌面逻辑；Android 固定用应用私有目录。 */}
-        {capabilities.desktopFeatures && (
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.dataDir", { defaultValue: "数据目录" })}
-          </label>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={config.dataDir}
-              readOnly
-              className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper-warm/70 border border-paper-deep/40 text-[11px] font-mono text-ink-faint truncate"
-            />
-            {capabilities.desktopFeatures && (
+          {capabilities.desktopFeatures && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="block text-[11px] font-body text-ink-faint">
+                  {t("settings.readingWidth.label", { defaultValue: "正文阅读版心" })}
+                </label>
+                <span className="text-[10px] font-body text-ink-ghost">
+                  也可在底栏一键切换
+                </span>
+              </div>
+              <SlidingButtonGroup
+                options={[
+                  {
+                    value: "comfortable" as ReadingWidth,
+                    label: t("settings.readingWidth.comfortable", { defaultValue: "黄金版心" }),
+                  },
+                  {
+                    value: "full" as ReadingWidth,
+                    label: t("settings.readingWidth.full", { defaultValue: "铺满窗口" }),
+                  },
+                ]}
+                value={(config.readingWidth ?? "comfortable") as ReadingWidth}
+                onChange={(v: ReadingWidth) => setConfigValue("readingWidth", v)}
+              />
+            </div>
+          )}
+
+          {capabilities.desktopFeatures && (
+            <div className="rounded-xl border border-paper-deep/35 bg-paper/55 overflow-hidden">
               <button
                 type="button"
-                onClick={onMigrateDataDir}
-                className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
+                onClick={() => setWallpaperExpanded((prev) => !prev)}
+                className="w-full flex items-center justify-between px-3 h-9 text-left hover:bg-paper-warm/50 transition-colors cursor-pointer"
               >
-                {t("settings.selectFolder", { defaultValue: "选择文件夹" })}
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11.5px] font-body text-ink-soft">
+                    {t("settings.background.label", { defaultValue: "自定义背景图片" })}
+                  </span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-md ${
+                      hasCustomWallpaper
+                        ? "bg-bamboo-mist text-bamboo font-medium"
+                        : "bg-paper-warm text-ink-ghost"
+                    }`}
+                  >
+                    {hasCustomWallpaper ? "已设置" : "默认宣纸"}
+                  </span>
+                </div>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={`text-ink-ghost transition-transform duration-200 ${
+                    wallpaperExpanded ? "rotate-180" : ""
+                  }`}
+                >
+                  <path d="M2.5 4.5L6 8l3.5-3.5" />
+                </svg>
               </button>
+              {wallpaperExpanded && (
+                <div className="px-3 pb-3 pt-1.5 border-t border-paper-deep/25 space-y-2">
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={
+                        (config.backgroundImagePath &&
+                          (localStorage.getItem("backgroundImageName") ||
+                            config.backgroundImagePath.split(/[/\\]/).pop())) ||
+                        t("settings.background.default", { defaultValue: "默认背景" })
+                      }
+                      readOnly
+                      className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper-warm/70 border border-paper-deep/40 text-[11px] font-mono text-ink-faint truncate"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void chooseBackgroundImage().then(async (path) => {
+                          if (!path) return;
+                          const originalName = path.split(/[/\\]/).pop() ?? "";
+                          const saved = await invoke<string>("copy_background_image", {
+                            sourcePath: path,
+                          });
+                          localStorage.setItem("backgroundImageName", originalName);
+                          setConfigValue("backgroundImagePath", saved);
+                        });
+                      }}
+                      className="h-8 px-2.5 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer shrink-0"
+                    >
+                      {t("settings.background.choose", { defaultValue: "选择" })}
+                    </button>
+                    {config.backgroundImagePath && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          localStorage.removeItem("backgroundImageName");
+                          setConfigValue("backgroundImagePath", "");
+                        }}
+                        className="h-8 px-2.5 rounded-lg border border-red-400/40 text-[11px] text-red-400 hover:bg-red-400/10 transition-colors cursor-pointer shrink-0"
+                      >
+                        {t("settings.background.clear", { defaultValue: "清除" })}
+                      </button>
+                    )}
+                  </div>
+                  <SlidingButtonGroup
+                    options={backgroundFits}
+                    value={config.backgroundFit ?? "cover"}
+                    onChange={(value: BackgroundFit) => setConfigValue("backgroundFit", value)}
+                  />
+                  <RangeRow
+                    label={t("settings.background.dim", { defaultValue: "遮罩" })}
+                    value={config.backgroundDim ?? 0.25}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    format={(value) => `${Math.round(value * 100)}%`}
+                    onChange={(value) => setConfigValue("backgroundDim", value)}
+                  />
+                  <RangeRow
+                    label={t("settings.background.scale", { defaultValue: "缩放" })}
+                    value={config.backgroundScale ?? 1}
+                    min={0.5}
+                    max={2}
+                    step={0.05}
+                    format={(value) => `${Math.round(value * 100)}%`}
+                    onChange={(value) => setConfigValue("backgroundScale", value)}
+                  />
+                  <RangeRow
+                    label={t("settings.background.positionX", { defaultValue: "横向" })}
+                    value={config.backgroundPositionX ?? 50}
+                    min={0}
+                    max={100}
+                    step={1}
+                    format={(value) => `${value}%`}
+                    onChange={(value) => setConfigValue("backgroundPositionX", value)}
+                  />
+                  <RangeRow
+                    label={t("settings.background.positionY", { defaultValue: "纵向" })}
+                    value={config.backgroundPositionY ?? 50}
+                    min={0}
+                    max={100}
+                    step={1}
+                    format={(value) => `${value}%`}
+                    onChange={(value) => setConfigValue("backgroundPositionY", value)}
+                  />
+                  <RangeRow
+                    label={t("settings.background.blur", { defaultValue: "模糊" })}
+                    value={config.backgroundBlur ?? 0}
+                    min={0}
+                    max={20}
+                    step={1}
+                    format={(value) => `${value}px`}
+                    onChange={(value) => setConfigValue("backgroundBlur", value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-body text-ink-faint">
+              {t("settings.locale.label", { defaultValue: "界面语言" })}
+            </label>
+            <SlidingButtonGroup
+              options={localeOptions}
+              value={config.locale}
+              onChange={(value) => setConfigValue("locale", value)}
+            />
+          </div>
+        </section>
+
+        {/* 二、写作与阅读 */}
+        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-2.5">
+          <SectionHeader
+            title="写作与阅读"
+            subtitle="字号、默认视图与编辑体验"
+          />
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-body text-ink-faint">
+              {t("settings.defaultView.label", { defaultValue: "Markdown 默认视图" })}
+            </label>
+            <SlidingButtonGroup
+              options={viewModes}
+              value={
+                capabilities.mobile && config.defaultViewMode === "split"
+                  ? "preview"
+                  : config.defaultViewMode
+              }
+              onChange={(v) => setConfigValue("defaultViewMode", v)}
+            />
+          </div>
+
+          <RangeRow
+            label={t("settings.fontSize.editor", { defaultValue: "正文字号" })}
+            value={config.fontSize ?? 14}
+            min={8}
+            max={30}
+            step={1}
+            format={(v) => `${v}px`}
+            onChange={(v) => setConfigValue("fontSize", v)}
+          />
+
+          <RangeRow
+            label={t("settings.tabIndentSize", { defaultValue: "Tab 缩进" })}
+            value={config.tabIndentSize ?? 2}
+            min={1}
+            max={8}
+            step={1}
+            format={(v) => `${v} 格`}
+            onChange={(v) => setConfigValue("tabIndentSize", v)}
+          />
+
+          <div className="space-y-1.5 pt-0.5">
+            <ToggleRow
+              label={t("settings.autoSave.note", { defaultValue: "自动保存笔记" })}
+              checked={config.noteAutoSave}
+              onChange={(checked) => setConfigValue("noteAutoSave", checked)}
+            />
+            <ToggleRow
+              label={t("settings.renderHtmlMarkdown", { defaultValue: "允许 HTML 标签渲染" })}
+              checked={config.renderHtmlMarkdown}
+              onChange={(checked) => setConfigValue("renderHtmlMarkdown", checked)}
+            />
+            {capabilities.desktopFeatures && (
+              <ToggleRow
+                label={t("settings.splitScrollSync", { defaultValue: "分栏同步滚动" })}
+                checked={config.splitScrollSync ?? true}
+                onChange={(checked) => setConfigValue("splitScrollSync", checked)}
+              />
             )}
           </div>
         </section>
-        )}
 
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.locale.label", { defaultValue: "语言" })}
-          </label>
-          <SlidingButtonGroup
-            options={localeOptions}
-            value={config.locale}
-            onChange={(value) => setConfigValue("locale", value)}
-          />
-        </section>
+        {/* 三、桌面便签、磁贴与快捷键（仅 Windows 桌面端） */}
+        {capabilities.desktopFeatures && (
+          <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-2.5">
+            <SectionHeader
+              title="桌面窗口、磁贴与快捷键"
+              subtitle="全局呼出、托盘驻留与置顶便签"
+            />
 
-        <section className="space-y-2">
-          <ToggleRow
-            label={t("settings.autoSave.note", { defaultValue: "自动保存笔记" })}
-            checked={config.noteAutoSave}
-            onChange={(checked) => setConfigValue("noteAutoSave", checked)}
-          />
-          <ToggleRow
-            label={t("settings.renderHtmlMarkdown", { defaultValue: "允许 HTML 标签渲染" })}
-            checked={config.renderHtmlMarkdown}
-            onChange={(checked) => setConfigValue("renderHtmlMarkdown", checked)}
-          />
-          {capabilities.mobile && isFloatingBubbleSupported() && (
-            <div className="rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2.5 py-2 space-y-1">
-              <ToggleRow
-                label="速记悬浮球（随记随开随走）"
-                checked={floatingEnabled}
-                onChange={(checked) => {
-                  const next = setFloatingBubbleEnabled(checked);
-                  setFloatingEnabled(next);
-                  setFloatingPermGranted(hasFloatingBubblePermission());
-                }}
-              />
-              <p className="text-[10px] leading-relaxed text-ink-ghost">
-                {floatingEnabled
-                  ? "已开启：悬浮窗支持右下角拖拽调大小、自由拖动、选图/贴图/录音与无弹窗截屏速记。"
-                  : floatingPermGranted
-                    ? "开启后可在任意应用上层常驻悬浮球，随时呼出可调大小的悬浮笔记窗。"
-                    : "首次开启将跳转系统授予「显示在其他应用上层」权限，授权返回后自动启用。"}
-              </p>
-              <div className="pt-1.5 mt-1 border-t border-paper-deep/25 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-medium text-ink-soft">
-                    无弹窗快捷截屏（三星 / Android 11+ 推荐）
-                  </div>
-                  <p className="text-[9.5px] leading-snug text-ink-ghost mt-0.5">
-                    {quickShotReady
-                      ? "已授权无障碍截屏服务：点「截屏插图」直接出图、零弹窗、不黑屏。"
-                      : "开启「花笺快捷截屏」一次授权永久免弹窗不黑屏（三星若提示受限设置：应用信息右上角 ⋮ → 允许受限设置）。"}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openQuickScreenshotSettings()}
-                  className={`h-7 px-2.5 rounded-lg text-[10.5px] font-medium shrink-0 whitespace-nowrap cursor-pointer transition-all ${
-                    quickShotReady
-                      ? "bg-bamboo-mist text-bamboo"
-                      : "bg-bamboo text-cloud"
-                  }`}
-                >
-                  {quickShotReady ? "已就绪 ✓" : "去开启"}
-                </button>
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-body text-ink-faint px-0.5">
+                  {t("settings.quickNoteShortcut", { defaultValue: "快捷记录全局快捷键" })}
+                </label>
+                <ShortcutRecorder
+                  value={config.globalShortcut}
+                  onChange={(v) => setConfigValue("globalShortcut", v)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-body text-ink-faint px-0.5">
+                  {t("settings.visibilityShortcut", { defaultValue: "显示/隐藏主窗快捷键" })}
+                </label>
+                <ShortcutRecorder
+                  value={config.toggleVisibilityShortcut}
+                  onChange={(v) => setConfigValue("toggleVisibilityShortcut", v)}
+                />
               </div>
             </div>
-          )}
-          {/* 以下均为桌面多窗口 / 磁贴 / 托盘逻辑，Android 上后端无对应能力。 */}
-          {capabilities.desktopFeatures && (
-            <>
+
+            <div className="space-y-1.5">
               <ToggleRow
-                label={t("settings.closeToTray", { defaultValue: "关闭到托盘" })}
+                label={t("settings.closeToTray", { defaultValue: "关闭主窗时最小化到托盘" })}
                 checked={config.closeToTray}
                 onChange={(checked) => setConfigValue("closeToTray", checked)}
               />
@@ -387,337 +587,245 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
                 onChange={(checked) => setConfigValue("autostart", checked)}
               />
               <ToggleRow
-                label={t("settings.autoSave.surface", { defaultValue: "小窗笔记自动保存" })}
-                checked={config.noteSurfaceAutoSave}
-                onChange={(checked) => setConfigValue("noteSurfaceAutoSave", checked)}
-              />
-              <ToggleRow
-                label={t("settings.autoSave.externalFile", { defaultValue: "外部文件自动保存" })}
-                checked={config.externalFileAutoSave}
-                onChange={(checked) => setConfigValue("externalFileAutoSave", checked)}
-              />
-              <ToggleRow
-                label={t("settings.rememberSurfaceSize", { defaultValue: "记住小窗尺寸" })}
-                checked={config.rememberSurfaceSize}
-                onChange={(checked) => setConfigValue("rememberSurfaceSize", checked)}
-              />
-              <ToggleRow
-                label={t("settings.tileRenderMarkdown", { defaultValue: "磁贴渲染 Markdown" })}
-                checked={config.tileRenderMarkdown}
-                onChange={(checked) => setConfigValue("tileRenderMarkdown", checked)}
-              />
-              <ToggleRow
-                label={t("settings.tileDoubleClickToEdit", { defaultValue: "双击磁贴进入编辑" })}
-                checked={config.tileDoubleClickToEdit ?? false}
-                onChange={(checked) => setConfigValue("tileDoubleClickToEdit", checked)}
-              />
-              <ToggleRow
-                label={t("settings.tileSaveReturnsToPin", { defaultValue: "保存后回到磁贴" })}
-                checked={config.tileSaveReturnsToPin ?? false}
-                onChange={(checked) => setConfigValue("tileSaveReturnsToPin", checked)}
-              />
-              <ToggleRow
-                label={t("settings.splitScrollSync", { defaultValue: "分栏同步滚动" })}
-                checked={config.splitScrollSync ?? true}
-                onChange={(checked) => setConfigValue("splitScrollSync", checked)}
-              />
-            </>
-          )}
-        </section>
-
-        {/* 桌面专属：磁贴快捷键、全局快捷键，Android 上后端无对应能力 */}
-        {capabilities.desktopFeatures && (
-          <section className="space-y-2">
-            <ToggleRow
-              label={t("settings.tileCtrlClose", { defaultValue: "Ctrl+右键快速关闭磁贴" })}
-              checked={config.tileCtrlClose}
-              onChange={(checked) => setConfigValue("tileCtrlClose", checked)}
-            />
-            <ToggleRow
-              label={t("settings.openAtCursor", { defaultValue: "快捷键打开时跟随鼠标位置" })}
-              checked={config.openAtCursor ?? true}
-              onChange={(checked) => setConfigValue("openAtCursor", checked)}
-            />
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-body text-ink-faint/70 px-0.5">
-                {t("settings.quickNoteShortcut", { defaultValue: "快捷记录快捷键" })}
-              </label>
-              <ShortcutRecorder
-                value={config.globalShortcut}
-                onChange={(v) => setConfigValue("globalShortcut", v)}
+                label={t("settings.openAtCursor", { defaultValue: "快捷键呼出时跟随鼠标位置" })}
+                checked={config.openAtCursor ?? true}
+                onChange={(checked) => setConfigValue("openAtCursor", checked)}
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-body text-ink-faint/70 px-0.5">
-                {t("settings.visibilityShortcut", { defaultValue: "显示/隐藏窗口快捷键" })}
-              </label>
-              <ShortcutRecorder
-                value={config.toggleVisibilityShortcut}
-                onChange={(v) => setConfigValue("toggleVisibilityShortcut", v)}
-              />
+
+            <div className="rounded-xl border border-paper-deep/35 bg-paper/55 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setTileSettingsExpanded((prev) => !prev)}
+                className="w-full flex items-center justify-between px-3 h-9 text-left hover:bg-paper-warm/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11.5px] font-body text-ink-soft">
+                    小窗便签与桌面磁贴设置
+                  </span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-paper-warm text-ink-ghost tabular-nums">
+                    {config.surfaceFontSize ?? 14}px
+                  </span>
+                </div>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={`text-ink-ghost transition-transform duration-200 ${
+                    tileSettingsExpanded ? "rotate-180" : ""
+                  }`}
+                >
+                  <path d="M2.5 4.5L6 8l3.5-3.5" />
+                </svg>
+              </button>
+              {tileSettingsExpanded && (
+                <div className="px-3 pb-3 pt-2 border-t border-paper-deep/25 space-y-2">
+                  <RangeRow
+                    label={t("settings.fontSize.surface", { defaultValue: "磁贴字号" })}
+                    value={config.surfaceFontSize ?? 14}
+                    min={8}
+                    max={30}
+                    step={1}
+                    format={(v) => `${v}px`}
+                    onChange={(v) => setConfigValue("surfaceFontSize", v)}
+                  />
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-body text-ink-faint">
+                      {t("settings.tileColor.label", { defaultValue: "磁贴底色" })}
+                    </label>
+                    <SlidingButtonGroup
+                      options={tileColorModes}
+                      value={config.tileColorMode}
+                      onChange={(v: TileColorMode) => setConfigValue("tileColorMode", v)}
+                    />
+                    {config.tileColorMode === "custom" && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={normalizeTileColor(config.tileColor)}
+                          onChange={(event) => setConfigValue("tileColor", event.target.value)}
+                          className="w-10 h-8 rounded-lg border border-paper-deep/40 bg-paper-warm/70 cursor-pointer"
+                        />
+                        <input
+                          type="text"
+                          value={config.tileColor}
+                          onChange={(event) => setConfigValue("tileColor", event.target.value)}
+                          placeholder="#f6f3ec"
+                          spellCheck={false}
+                          className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper-warm/70 border border-paper-deep/40 text-[12px] font-mono text-ink-soft outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setConfigValue("tileColor", DEFAULT_TILE_COLOR)}
+                          className="h-8 px-2.5 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {t("common.default", { defaultValue: "默认" })}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 pt-0.5">
+                    <ToggleRow
+                      label={t("settings.autoSave.surface", { defaultValue: "小窗笔记自动保存" })}
+                      checked={config.noteSurfaceAutoSave}
+                      onChange={(checked) => setConfigValue("noteSurfaceAutoSave", checked)}
+                    />
+                    <ToggleRow
+                      label={t("settings.autoSave.externalFile", { defaultValue: "外部文件自动保存" })}
+                      checked={config.externalFileAutoSave}
+                      onChange={(checked) => setConfigValue("externalFileAutoSave", checked)}
+                    />
+                    <ToggleRow
+                      label={t("settings.rememberSurfaceSize", { defaultValue: "记住小窗尺寸" })}
+                      checked={config.rememberSurfaceSize}
+                      onChange={(checked) => setConfigValue("rememberSurfaceSize", checked)}
+                    />
+                    <ToggleRow
+                      label={t("settings.tileRenderMarkdown", { defaultValue: "磁贴渲染 Markdown" })}
+                      checked={config.tileRenderMarkdown}
+                      onChange={(checked) => setConfigValue("tileRenderMarkdown", checked)}
+                    />
+                    <ToggleRow
+                      label={t("settings.tileDoubleClickToEdit", { defaultValue: "双击磁贴进入编辑" })}
+                      checked={config.tileDoubleClickToEdit ?? false}
+                      onChange={(checked) => setConfigValue("tileDoubleClickToEdit", checked)}
+                    />
+                    <ToggleRow
+                      label={t("settings.tileSaveReturnsToPin", { defaultValue: "保存后回到磁贴" })}
+                      checked={config.tileSaveReturnsToPin ?? false}
+                      onChange={(checked) => setConfigValue("tileSaveReturnsToPin", checked)}
+                    />
+                    <ToggleRow
+                      label={t("settings.tileCtrlClose", { defaultValue: "Ctrl+右键快速关闭磁贴" })}
+                      checked={config.tileCtrlClose}
+                      onChange={(checked) => setConfigValue("tileCtrlClose", checked)}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}
 
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.fontSize.editor", { defaultValue: "编辑器字号" })}
-          </label>
-          <div className="flex items-center gap-3 h-9 rounded-lg px-2.5 bg-paper-warm/45 border border-paper-deep/25">
-            <input
-              type="range"
-              min={8}
-              max={30}
-              step={1}
-              value={config.fontSize ?? 14}
-              onChange={(event) => setConfigValue("fontSize", Number(event.target.value))}
-              className="flex-1 h-1 accent-bamboo cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-[3px] [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-paper-deep/50 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-bamboo [&::-webkit-slider-thumb]:-mt-[4.5px] [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgba(0,0,0,0.15)]"
+        {/* 四、悬浮速记（仅 Android 移动端） */}
+        {capabilities.mobile && isFloatingBubbleSupported() && (
+          <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-2.5">
+            <SectionHeader
+              title="悬浮速记与快捷截屏"
+              subtitle="随记随开，免弹窗截屏插图"
             />
-            <span className="text-[12px] font-mono text-ink-soft tabular-nums w-8 text-right">
-              {config.fontSize ?? 14}px
-            </span>
-          </div>
-        </section>
-
-        {/* 小窗 / 磁贴字号是桌面多窗口功能，Android 无此窗口形态。 */}
-        {capabilities.desktopFeatures && (
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.fontSize.surface", { defaultValue: "小窗/磁贴字号" })}
-          </label>
-          <div className="flex items-center gap-3 h-9 rounded-lg px-2.5 bg-paper-warm/45 border border-paper-deep/25">
-            <input
-              type="range"
-              min={8}
-              max={30}
-              step={1}
-              value={config.surfaceFontSize ?? 14}
-              onChange={(event) => setConfigValue("surfaceFontSize", Number(event.target.value))}
-              className="flex-1 h-1 accent-bamboo cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-[3px] [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-paper-deep/50 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-bamboo [&::-webkit-slider-thumb]:-mt-[4.5px] [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgba(0,0,0,0.15)]"
+            <ToggleRow
+              label="速记悬浮球（随记随开随走）"
+              checked={floatingEnabled}
+              onChange={(checked) => {
+                const next = setFloatingBubbleEnabled(checked);
+                setFloatingEnabled(next);
+                setFloatingPermGranted(hasFloatingBubblePermission());
+              }}
             />
-            <span className="text-[12px] font-mono text-ink-soft tabular-nums w-8 text-right">
-              {config.surfaceFontSize ?? 14}px
-            </span>
-          </div>
-        </section>
-        )}
-
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.tabIndentSize", { defaultValue: "Tab 缩进宽��" })}
-          </label>
-          <div className="flex items-center gap-3 h-9 rounded-lg px-2.5 bg-paper-warm/45 border border-paper-deep/25">
-            <input
-              type="range"
-              min={1}
-              max={8}
-              step={1}
-              value={config.tabIndentSize ?? 2}
-              onChange={(event) => setConfigValue("tabIndentSize", Number(event.target.value))}
-              className="flex-1 h-1 accent-bamboo cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-[3px] [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-paper-deep/50 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-bamboo [&::-webkit-slider-thumb]:-mt-[4.5px] [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgba(0,0,0,0.15)]"
-            />
-            <span className="text-[12px] font-mono text-ink-soft tabular-nums w-10 text-right">
-              {config.tabIndentSize ?? 2}
-            </span>
-          </div>
-        </section>
-
-        {/* 磁贴颜色只影响桌面磁贴小窗，Android 无磁贴形态。 */}
-        {capabilities.desktopFeatures && (
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.tileColor.label", { defaultValue: "磁贴颜色" })}
-          </label>
-          <SlidingButtonGroup
-            options={tileColorModes}
-            value={config.tileColorMode}
-            onChange={(v: TileColorMode) => setConfigValue("tileColorMode", v)}
-          />
-          {config.tileColorMode === "custom" && (
-            <div className="flex items-center gap-2">
-              <input
-                type="color"
-                value={normalizeTileColor(config.tileColor)}
-                onChange={(event) => setConfigValue("tileColor", event.target.value)}
-                className="w-10 h-8 rounded-lg border border-paper-deep/40 bg-paper-warm/70 cursor-pointer"
-              />
-              <input
-                type="text"
-                value={config.tileColor}
-                onChange={(event) => setConfigValue("tileColor", event.target.value)}
-                placeholder="#f6f3ec"
-                spellCheck={false}
-                className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper-warm/70 border border-paper-deep/40 text-[12px] font-mono text-ink-soft outline-none"
-              />
+            <p className="text-[10.5px] leading-relaxed text-ink-ghost px-0.5">
+              {floatingEnabled
+                ? "已开启：悬浮窗支持右下角拖拽调大小、自由拖动、选图/贴图/录音与无弹窗截屏速记。"
+                : floatingPermGranted
+                  ? "开启后可在任意应用上层常驻悬浮球，随时呼出可调大小的悬浮笔记窗。"
+                  : "首次开启将跳转系统授予「显示在其他应用上层」权限，授权返回后自动启用。"}
+            </p>
+            <div className="pt-2 border-t border-paper-deep/25 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-medium text-ink-soft">
+                  无弹窗快捷截屏（Android 11+ 推荐）
+                </div>
+                <p className="text-[10px] leading-snug text-ink-ghost mt-0.5">
+                  {quickShotReady
+                    ? "已授权无障碍截屏服务：点「截屏插图」直接出图、零弹窗、不黑屏。"
+                    : "开启「花笺快捷截屏」一次授权永久免弹窗不黑屏（三星若提示受限设置：应用信息右上角 ⋮ → 允许受限设置）。"}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setConfigValue("tileColor", DEFAULT_TILE_COLOR)}
-                className="h-8 px-2.5 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => openQuickScreenshotSettings()}
+                className={`h-7 px-2.5 rounded-lg text-[10.5px] font-medium shrink-0 whitespace-nowrap cursor-pointer transition-all ${
+                  quickShotReady ? "bg-bamboo-mist text-bamboo" : "bg-bamboo text-cloud"
+                }`}
               >
-                {t("common.default", { defaultValue: "默认" })}
+                {quickShotReady ? "已就绪 ✓" : "去开启"}
               </button>
             </div>
-          )}
-        </section>
+          </section>
         )}
 
-        {/* 背景图片整组属于桌面壁纸逻辑：选图依赖系统文件对话框，Android 没有入口，
-            于是填充/遮罩/缩放/位置/模糊这些滑杆在手机上全是无效控件，整体隐藏。 */}
-        {capabilities.desktopFeatures && (
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.background.label", { defaultValue: "背景图片" })}
-          </label>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={
-                (config.backgroundImagePath &&
-                  (localStorage.getItem("backgroundImageName") ||
-                    config.backgroundImagePath.split(/[/\\]/).pop())) ||
-                t("settings.background.default", { defaultValue: "默认背景" })
-              }
-              readOnly
-              className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper-warm/70 border border-paper-deep/40 text-[11px] font-mono text-ink-faint truncate"
-            />
-            {/* 选图 / 清除依赖桌面文件对话框与 copy_background_image。
-                整个分组已由外层 desktopFeatures 守卫，此处条件保留作二次保险。 */}
-            {capabilities.desktopFeatures && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void chooseBackgroundImage().then(async (path) => {
-                      if (!path) return;
-                      const originalName = path.split(/[/\\]/).pop() ?? "";
-                      const saved = await invoke<string>("copy_background_image", {
-                        sourcePath: path,
-                      });
-                      localStorage.setItem("backgroundImageName", originalName);
-                      setConfigValue("backgroundImagePath", saved);
-                    });
-                  }}
-                  className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer"
-                >
-                  {t("settings.background.choose", { defaultValue: "选择" })}
-                </button>
-                {config.backgroundImagePath && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      localStorage.removeItem("backgroundImageName");
-                      setConfigValue("backgroundImagePath", "");
-                    }}
-                    className="h-8 px-3 rounded-lg border border-red-400/40 text-[11px] text-red-400 hover:bg-red-400/10 transition-colors cursor-pointer"
-                  >
-                    {t("settings.background.clear", { defaultValue: "清除" })}
-                  </button>
-                )}
-              </>
+        {/* 五、同步、备份与存储 */}
+        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-3">
+          <SectionHeader
+            title="同步、备份与存储"
+            subtitle="纯本地文件管理 · 局域网端到端加密"
+          />
+
+          <SyncSettingsSection />
+
+          <div className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper/60 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[12px] font-medium text-ink-soft">
+                  {t("settings.backup.title", { defaultValue: "一键全量 ZIP 备份" })}
+                </h3>
+                <p className="text-[10px] leading-relaxed text-ink-ghost mt-0.5">
+                  {capabilities.mobile
+                    ? "打包全部笔记、标签、图片、录音与分类为标准 ZIP，并调起系统保存/分享。"
+                    : "打包全部笔记、标签、图片、录音与分类导出为标准 ZIP，随时留档或迁移。"}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => void handleExportBackup()}
+                className="h-8 px-3 rounded-lg bg-bamboo text-cloud text-[11px] font-medium hover:bg-bamboo-light active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
+              >
+                {backupBusy ? "打包中…" : "导出备份"}
+              </button>
+            </div>
+            {backupMessage && (
+              <p className="text-[10.5px] leading-relaxed text-bamboo break-all">{backupMessage}</p>
+            )}
+            {backupError && (
+              <p className="text-[10.5px] leading-relaxed text-red-500 break-all">{backupError}</p>
             )}
           </div>
-          <SlidingButtonGroup
-            options={backgroundFits}
-            value={config.backgroundFit ?? "cover"}
-            onChange={(value: BackgroundFit) => setConfigValue("backgroundFit", value)}
-          />
-          <RangeRow
-            label={t("settings.background.dim", { defaultValue: "遮罩" })}
-            value={config.backgroundDim ?? 0.25}
-            min={0}
-            max={1}
-            step={0.01}
-            format={(value) => `${Math.round(value * 100)}%`}
-            onChange={(value) => setConfigValue("backgroundDim", value)}
-          />
-          <RangeRow
-            label={t("settings.background.scale", { defaultValue: "缩放" })}
-            value={config.backgroundScale ?? 1}
-            min={0.5}
-            max={2}
-            step={0.05}
-            format={(value) => `${Math.round(value * 100)}%`}
-            onChange={(value) => setConfigValue("backgroundScale", value)}
-          />
-          <RangeRow
-            label={t("settings.background.positionX", { defaultValue: "横向" })}
-            value={config.backgroundPositionX ?? 50}
-            min={0}
-            max={100}
-            step={1}
-            format={(value) => `${value}%`}
-            onChange={(value) => setConfigValue("backgroundPositionX", value)}
-          />
-          <RangeRow
-            label={t("settings.background.positionY", { defaultValue: "纵向" })}
-            value={config.backgroundPositionY ?? 50}
-            min={0}
-            max={100}
-            step={1}
-            format={(value) => `${value}%`}
-            onChange={(value) => setConfigValue("backgroundPositionY", value)}
-          />
-          <RangeRow
-            label={t("settings.background.blur", { defaultValue: "模糊" })}
-            value={config.backgroundBlur ?? 0}
-            min={0}
-            max={20}
-            step={1}
-            format={(value) => `${value}px`}
-            onChange={(value) => setConfigValue("backgroundBlur", value)}
-          />
-        </section>
-        )}
 
-        <section className="space-y-2">
-          <label className="block text-[11px] font-body text-ink-faint">
-            {t("settings.defaultView.label", { defaultValue: "默认视图" })}
-          </label>
-          <SlidingButtonGroup
-            options={viewModes}
-            value={
-              capabilities.mobile && config.defaultViewMode === "split"
-                ? "preview"
-                : config.defaultViewMode
-            }
-            onChange={(v) => setConfigValue("defaultViewMode", v)}
-          />
-        </section>
-
-        {capabilities.inAppUpdates && <UpdateSettingsSection mode="settingsOnly" />}
-
-        <SyncSettingsSection />
-
-        <section className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper-warm/35 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-[12px] font-medium text-ink-soft">
-                {t("settings.backup.title", { defaultValue: "数据备份与导出" })}
-              </h3>
-              <p className="text-[10px] leading-relaxed text-ink-ghost mt-0.5">
-                {capabilities.mobile
-                  ? "一键将全部笔记、图片、录音与分类打包为标准 ZIP 压缩包，并调起系统保存/分享。"
-                  : "一键将全部笔记、图片、录音与分类打包导出为标准 ZIP 压缩包，随时留档或迁移。"}
-              </p>
+          {capabilities.desktopFeatures && (
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-body text-ink-faint">
+                {t("settings.dataDir", { defaultValue: "本地数据目录" })}
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={config.dataDir}
+                  readOnly
+                  className="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-paper/75 border border-paper-deep/40 text-[11px] font-mono text-ink-faint truncate"
+                />
+                <button
+                  type="button"
+                  onClick={onMigrateDataDir}
+                  className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 transition-colors cursor-pointer shrink-0"
+                >
+                  {t("settings.selectFolder", { defaultValue: "迁移目录" })}
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              disabled={backupBusy}
-              onClick={() => void handleExportBackup()}
-              className="h-8 px-3 rounded-lg bg-bamboo text-cloud text-[11px] font-medium hover:bg-bamboo-light active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
-            >
-              {backupBusy ? "打包中…" : "导出备份"}
-            </button>
-          </div>
-          {backupMessage && (
-            <p className="text-[10.5px] leading-relaxed text-bamboo break-all">{backupMessage}</p>
           )}
-          {backupError && (
-            <p className="text-[10.5px] leading-relaxed text-red-500 break-all">{backupError}</p>
-          )}
+
+          {capabilities.inAppUpdates && <UpdateSettingsSection mode="settingsOnly" />}
         </section>
 
-        <section className="pt-2 border-t border-paper-deep/25">
+        <section className="pt-1 pb-2 px-1">
           <p className="text-[10px] leading-relaxed text-ink-ghost/75">
             <span>
               {t("settings.fontNotice", {
@@ -740,6 +848,18 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   );
 }
 
+function SectionHeader({ title, subtitle }: { title: string; subtitle: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-paper-deep/25">
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="w-1 h-3 rounded-full bg-bamboo shrink-0" aria-hidden="true" />
+        <h3 className="text-[12px] font-display font-medium text-ink truncate">{title}</h3>
+      </div>
+      <span className="text-[10px] font-body text-ink-ghost shrink-0">{subtitle}</span>
+    </div>
+  );
+}
+
 interface ToggleRowProps {
   label: string;
   checked: boolean;
@@ -748,7 +868,7 @@ interface ToggleRowProps {
 
 function ToggleRow({ label, checked, onChange }: ToggleRowProps) {
   return (
-    <label className="flex items-center justify-between h-9 rounded-lg px-2.5 bg-paper-warm/45 border border-paper-deep/25 cursor-pointer">
+    <label className="flex items-center justify-between h-9 rounded-lg px-2.5 bg-paper/65 border border-paper-deep/30 cursor-pointer">
       <span className="text-[12px] text-ink-soft">{label}</span>
       <input
         type="checkbox"
@@ -783,8 +903,8 @@ interface RangeRowProps {
 
 function RangeRow({ label, value, min, max, step, format, onChange }: RangeRowProps) {
   return (
-    <div className="flex items-center gap-3 h-9 rounded-lg px-2.5 bg-paper-warm/45 border border-paper-deep/25">
-      <span className="w-9 text-[11px] text-ink-faint">{label}</span>
+    <div className="flex items-center gap-2.5 h-9 rounded-lg px-2.5 bg-paper/65 border border-paper-deep/30">
+      <span className="shrink-0 min-w-[44px] text-[11px] text-ink-faint whitespace-nowrap">{label}</span>
       <input
         type="range"
         min={min}
@@ -792,9 +912,9 @@ function RangeRow({ label, value, min, max, step, format, onChange }: RangeRowPr
         step={step}
         value={value}
         onChange={(event) => onChange(Number(event.target.value))}
-        className="flex-1 h-1 accent-bamboo cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-[3px] [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-paper-deep/50 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-bamboo [&::-webkit-slider-thumb]:-mt-[4.5px] [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgba(0,0,0,0.15)]"
+        className="min-w-0 flex-1 h-1 accent-bamboo cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:h-[3px] [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-paper-deep/50 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-bamboo [&::-webkit-slider-thumb]:-mt-[4.5px] [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgba(0,0,0,0.15)]"
       />
-      <span className="w-10 text-right text-[11px] font-mono text-ink-soft tabular-nums">
+      <span className="shrink-0 min-w-[38px] text-right text-[11px] font-mono text-ink-soft tabular-nums">
         {format(value)}
       </span>
     </div>
@@ -938,7 +1058,7 @@ function ShortcutRecorder({ value, onChange }: ShortcutRecorderProps) {
           className={`min-w-0 flex-1 h-8 px-2.5 rounded-lg border text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
             recorder.isRecording
               ? "bg-bamboo-mist/40 border-bamboo"
-              : "bg-paper-warm/70 border-paper-deep/40 hover:border-paper-deep/60"
+              : "bg-paper/75 border-paper-deep/40 hover:border-paper-deep/60"
           }`}
         >
           {recorder.isRecording ? (

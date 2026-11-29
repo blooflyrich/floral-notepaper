@@ -157,6 +157,7 @@ for (const file of manifestTargets) {
   const needsCaptureActivity = !original.includes(".ScreenCaptureActivity");
   const needsPickerActivity = !original.includes(".FloatingMediaPickerActivity");
   const needsShareIntent = !original.includes('android:mimeType="image/*"');
+  const needsSoftInputResize = !original.includes('android:windowSoftInputMode="adjustResize"');
 
   if (
     missing.length === 0 &&
@@ -165,7 +166,8 @@ for (const file of manifestTargets) {
     !needsAccessibilityService &&
     !needsCaptureActivity &&
     !needsPickerActivity &&
-    !needsShareIntent
+    !needsShareIntent &&
+    !needsSoftInputResize
   ) {
     console.log(`[android-permissions] 已具备全部权限与组件: ${file}`);
     continue;
@@ -188,6 +190,14 @@ for (const file of manifestTargets) {
     }
     lines.splice(insertAt + 1, 0, ...linesToAdd);
     added.push(...missing);
+  }
+
+  if (needsSoftInputResize) {
+    const mainActIdx = lines.findIndex((line) => line.includes('android:name=".MainActivity"'));
+    if (mainActIdx !== -1) {
+      lines.splice(mainActIdx + 1, 0, '            android:windowSoftInputMode="adjustResize"');
+      added.push('windowSoftInputMode=adjustResize');
+    }
   }
 
   if (needsShareIntent) {

@@ -1,5 +1,34 @@
 import { describe, expect, test } from "vitest";
-import { parsePosterBlocks } from "./posterRenderer";
+import {
+  DEFAULT_POSTER_OPTIONS,
+  normalizePosterOptions,
+  parsePosterBlocks,
+} from "./posterRenderer";
+
+describe("normalizePosterOptions", () => {
+  test("returns defaults and sanitizes custom watermark & seal inputs", () => {
+    expect(normalizePosterOptions()).toEqual(DEFAULT_POSTER_OPTIONS);
+    const custom = normalizePosterOptions({
+      footerText: "  @花笺原创署名  ",
+      sealText: "超过四个字的印章会被截断",
+      sealStyle: "theme",
+      watermarkEnabled: true,
+      watermarkText: "@我的水印",
+      watermarkDensity: "strong",
+      showPaperTexture: false,
+      showTags: false,
+    });
+    expect(custom.footerText).toBe("  @花笺原创署名  ");
+    expect(custom.sealText).toBe("超过四个");
+    expect(custom.sealStyle).toBe("theme");
+    expect(custom.watermarkEnabled).toBe(true);
+    expect(custom.watermarkText).toBe("@我的水印");
+    expect(custom.watermarkDensity).toBe("strong");
+    expect(custom.showPaperTexture).toBe(false);
+    expect(custom.showTags).toBe(false);
+    expect(custom.showDate).toBe(true);
+  });
+});
 
 describe("parsePosterBlocks", () => {
   test("parses markdown headings, tasks, quotes, code, and images", () => {

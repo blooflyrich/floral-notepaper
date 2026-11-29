@@ -26,10 +26,18 @@
   display: block;
   max-width: 100%;
   height: auto;
+  max-height: 62vh;
+  object-fit: contain;
   margin: 10px 0;
   border-radius: 8px;
   cursor: pointer;
   transition: box-shadow 0.15s ease, outline-color 0.15s ease;
+}
+
+/* 用户主动等比缩放后解除 62vh 高度上限，按百分比宽度等比例自适应 */
+.floral-rich-editor img[width] {
+  max-height: none;
+  height: auto;
 }
 
 .floral-rich-editor img.floral-rich-img-selected,

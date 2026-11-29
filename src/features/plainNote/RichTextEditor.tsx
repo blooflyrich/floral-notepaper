@@ -34,6 +34,8 @@ import {
   SlashCommandPopup,
   type SelectionFormatAction,
 } from "../../components/EditorAssistOverlays";
+import { InlineImageResizeOverlay } from "../../components/InlineImageResizeOverlay";
+import { parseImageWidthPercent } from "../markdown/imageResize";
 import "./RichTextEditor.css";
 
 const PLAIN_SELECTION_ACTIONS: readonly SelectionFormatAction[] = [
@@ -401,8 +403,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     }, [disabled]);
 
     const selectedMediaRef = useRef<RichMediaElement | null>(null);
-    const [selectedMediaOverlay, setSelectedMediaOverlay] = useState<{
-      kind: "image" | "audio";
+    const [selectedImageState, setSelectedImageState] = useState<{
+      el: HTMLImageElement;
+      src: string;
+      widthPercent: number | null;
+    } | null>(null);
+    const [selectedAudioOverlay, setSelectedAudioOverlay] = useState<{
       src: string;
       top: number;
       left: number;
@@ -413,30 +419,29 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         selectedMediaRef.current.classList.remove("floral-rich-img-selected");
         selectedMediaRef.current = null;
       }
-      setSelectedMediaOverlay(null);
+      setSelectedImageState(null);
+      setSelectedAudioOverlay(null);
     }, []);
 
-    const positionToolbarForMedia = useCallback((el: RichMediaElement) => {
-      if (!el.isConnected) {
-        clearSelectedMedia();
-        return;
-      }
-      const rect = el.getBoundingClientRect();
-      // 若媒体元素已滚出视口，收起悬浮条避免浮在无关区域
-      if (rect.bottom < 0 || rect.top > window.innerHeight) {
-        setSelectedMediaOverlay(null);
-        return;
-      }
-      const kind: "image" | "audio" = el.tagName === "AUDIO" ? "audio" : "image";
-      const stored = el.getAttribute("data-floral-src") ?? el.getAttribute("src") ?? "";
-      const barWidth = kind === "audio" ? 96 : 156;
-      const top =
-        kind === "audio"
-          ? Math.max(12, Math.min(window.innerHeight - 44, rect.top - 36))
-          : Math.max(12, Math.min(window.innerHeight - 48, rect.top + 8));
-      const left = Math.max(12, Math.min(window.innerWidth - barWidth - 12, rect.right - barWidth - 4));
-      setSelectedMediaOverlay({ kind, src: stored, top, left });
-    }, [clearSelectedMedia]);
+    const positionToolbarForAudio = useCallback(
+      (el: HTMLAudioElement) => {
+        if (!el.isConnected) {
+          clearSelectedMedia();
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom < 0 || rect.top > window.innerHeight) {
+          setSelectedAudioOverlay(null);
+          return;
+        }
+        const stored = el.getAttribute("data-floral-src") ?? el.getAttribute("src") ?? "";
+        const barWidth = 96;
+        const top = Math.max(12, Math.min(window.innerHeight - 44, rect.top - 36));
+        const left = Math.max(12, Math.min(window.innerWidth - barWidth - 12, rect.right - barWidth - 4));
+        setSelectedAudioOverlay({ src: stored, top, left });
+      },
+      [clearSelectedMedia],
+    );
 
     const selectMediaElement = useCallback(
       (el: RichMediaElement) => {
@@ -445,9 +450,21 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         }
         selectedMediaRef.current = el;
         el.classList.add("floral-rich-img-selected");
-        positionToolbarForMedia(el);
+        if (el.tagName === "AUDIO") {
+          setSelectedImageState(null);
+          positionToolbarForAudio(el as HTMLAudioElement);
+        } else {
+          setSelectedAudioOverlay(null);
+          const img = el as HTMLImageElement;
+          const stored = img.getAttribute("data-floral-src") ?? img.getAttribute("src") ?? "";
+          setSelectedImageState({
+            el: img,
+            src: stored,
+            widthPercent: parseImageWidthPercent(img.getAttribute("width"), img.style),
+          });
+        }
       },
-      [positionToolbarForMedia],
+      [positionToolbarForAudio],
     );
 
     const readBack = useCallback(
@@ -535,6 +552,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           img.decoding = "sync";
           img.loading = "eager";
           img.style.opacity = "1";
+          const pct = parseImageWidthPercent(img.getAttribute("width"));
+          if (pct !== null) {
+            img.style.width = `${pct}%`;
+            img.style.maxHeight = "none";
+            img.style.height = "auto";
+          }
         }
         lastEmitted.current = { stored: storedHtml, base: imageBaseDir };
         onChange(storedHtml);
@@ -598,13 +621,13 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     }, [disabled, performUndo, performRedo]);
 
     useEffect(() => {
-      if (!selectedMediaOverlay) return;
+      if (!selectedAudioOverlay) return;
       const syncPosition = () => {
-        if (selectedMediaRef.current) {
-          positionToolbarForMedia(selectedMediaRef.current);
+        if (selectedMediaRef.current && selectedMediaRef.current.tagName === "AUDIO") {
+          positionToolbarForAudio(selectedMediaRef.current as HTMLAudioElement);
         }
       };
-      const handleGlobalPointerDown = (event: globalThis.MouseEvent) => {
+      const handleGlobalPointerDown = (event: globalThis.PointerEvent) => {
         const target = event.target as HTMLElement | null;
         if (!target) return;
         if (target === selectedMediaRef.current) return;
@@ -613,13 +636,38 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       };
       window.addEventListener("scroll", syncPosition, true);
       window.addEventListener("resize", syncPosition);
-      document.addEventListener("mousedown", handleGlobalPointerDown);
+      document.addEventListener("pointerdown", handleGlobalPointerDown);
       return () => {
         window.removeEventListener("scroll", syncPosition, true);
         window.removeEventListener("resize", syncPosition);
-        document.removeEventListener("mousedown", handleGlobalPointerDown);
+        document.removeEventListener("pointerdown", handleGlobalPointerDown);
       };
-    }, [selectedMediaOverlay, positionToolbarForMedia, clearSelectedMedia]);
+    }, [selectedAudioOverlay, positionToolbarForAudio, clearSelectedMedia]);
+
+    const handleCommitPlainImageWidth = useCallback(
+      (nextWidthPercent: number | null) => {
+        const img = selectedImageState?.el;
+        if (!img || !img.isConnected) return;
+        if (nextWidthPercent === null) {
+          img.removeAttribute("width");
+          img.removeAttribute("height");
+          img.style.removeProperty("width");
+          img.style.removeProperty("max-height");
+          img.style.removeProperty("height");
+        } else {
+          img.setAttribute("width", `${nextWidthPercent}%`);
+          img.removeAttribute("height");
+          img.style.width = `${nextWidthPercent}%`;
+          img.style.maxHeight = "none";
+          img.style.height = "auto";
+        }
+        setSelectedImageState((prev) =>
+          prev && prev.el === img ? { ...prev, widthPercent: nextWidthPercent } : prev,
+        );
+        readBack({ coalesce: false, recordHistory: true });
+      },
+      [selectedImageState, readBack],
+    );
 
     useLayoutEffect(() => {
       const el = divRef.current;
@@ -653,13 +701,23 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       for (const img of images) {
         img.decoding = "sync";
         img.loading = "eager";
+        const pct = parseImageWidthPercent(img.getAttribute("width"));
+        if (pct !== null) {
+          img.style.width = `${pct}%`;
+          img.style.maxHeight = "none";
+          img.style.height = "auto";
+        }
         if (img.complete && img.naturalWidth > 0) continue; // 已缓存，直接可见
         img.style.opacity = "0";
         img.style.minHeight = "96px";
         img.style.background = "rgba(90,125,90,0.06)";
         img.style.transition = "opacity 120ms ease-out";
         void waitForImageReady(img).then(() => {
-          if (!cancelled && img.isConnected) img.style.opacity = "1";
+          if (!cancelled && img.isConnected) {
+            img.style.opacity = "1";
+            img.style.minHeight = "";
+            img.style.background = "";
+          }
         });
       }
       requestAnimationFrame(() => {
@@ -949,7 +1007,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           }}
         />
         <SelectionFormatBar
-          rect={selectedMediaOverlay || slashMenu ? null : selectionBarRect}
+          rect={selectedImageState || selectedAudioOverlay || slashMenu ? null : selectionBarRect}
           actions={PLAIN_SELECTION_ACTIONS}
           onAction={(actionId) => {
             divRef.current?.focus();
@@ -1002,100 +1060,77 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             readBack({ coalesce: false, recordHistory: true });
           }}
         />
-        {selectedMediaOverlay
+        <InlineImageResizeOverlay
+          imageEl={selectedImageState?.el ?? null}
+          containerEl={divRef.current}
+          canResize={!disabled}
+          widthPercent={selectedImageState?.widthPercent ?? null}
+          onCommitWidth={handleCommitPlainImageWidth}
+          onPreview={
+            selectedImageState && onImagePreview
+              ? () => {
+                  const src = selectedImageState.src;
+                  clearSelectedMedia();
+                  if (src) onImagePreview(src);
+                }
+              : undefined
+          }
+          onEdit={
+            selectedImageState && onImageClick
+              ? () => {
+                  const src = selectedImageState.src;
+                  clearSelectedMedia();
+                  if (src) onImageClick(src);
+                }
+              : undefined
+          }
+          onDelete={
+            !disabled && selectedImageState
+              ? () => {
+                  if (selectedMediaRef.current) {
+                    removeMediaElement(selectedMediaRef.current);
+                  }
+                }
+              : undefined
+          }
+          onClose={clearSelectedMedia}
+        />
+        {selectedAudioOverlay && !disabled
           ? createPortal(
               <div
                 className="floral-rich-img-toolbar"
                 style={{
-                  top: `${selectedMediaOverlay.top}px`,
-                  left: `${selectedMediaOverlay.left}px`,
+                  top: `${selectedAudioOverlay.top}px`,
+                  left: `${selectedAudioOverlay.left}px`,
                 }}
                 onMouseDown={(e) => e.preventDefault()}
               >
-                {selectedMediaOverlay.kind === "image" && onImagePreview ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const src = selectedMediaOverlay.src;
-                      clearSelectedMedia();
-                      if (src) onImagePreview(src);
-                    }}
-                    title="放大查看原图"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <circle cx="11" cy="11" r="7" />
-                      <path d="m21 21-4.35-4.35M11 8v6M8 11h6" />
-                    </svg>
-                    <span>查看大图</span>
-                  </button>
-                ) : null}
-                {selectedMediaOverlay.kind === "image" && onImageClick ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const src = selectedMediaOverlay.src;
-                      clearSelectedMedia();
-                      if (src) onImageClick(src);
-                    }}
-                    title="编辑或标注图片"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M12 20h9" />
-                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                    </svg>
-                    <span>编辑标注</span>
-                  </button>
-                ) : null}
-                {!disabled ? (
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => {
-                      if (selectedMediaRef.current) {
-                        removeMediaElement(selectedMediaRef.current);
-                      }
-                    }}
-                    title={
-                      selectedMediaOverlay.kind === "audio"
-                        ? "删除此录音（Backspace / Delete）"
-                        : "删除此图片（Backspace / Delete）"
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    if (selectedMediaRef.current) {
+                      removeMediaElement(selectedMediaRef.current);
                     }
+                  }}
+                  title="删除此录音（Backspace / Delete）"
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <polyline points="3 6 5 6 21 6" />
-                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                      <path d="M10 11v6M14 11v6" />
-                    </svg>
-                    <span>{selectedMediaOverlay.kind === "audio" ? "删除录音" : "删除"}</span>
-                  </button>
-                ) : null}
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    <path d="M10 11v6M14 11v6" />
+                  </svg>
+                  <span>删除录音</span>
+                </button>
               </div>,
               document.body,
             )

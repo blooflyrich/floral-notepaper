@@ -1178,3 +1178,94 @@ input::placeholder {
 .floral-wall-card {
   will-change: transform, opacity;
 }
+
+/* v2.0.0：东方宣纸手工肌理质感（程序化微米级纸纹噪点 + 桑皮纤丝，零网络、零滚动重绘开销） */
+.app-window-shell {
+  position: relative;
+}
+.app-window-shell::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9980;
+  pointer-events: none;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23g)' opacity='0.14'/%3E%3Cg fill='none' stroke='%236c5e48' stroke-linecap='round' opacity='0.11'%3E%3Cpath d='M16 34 C38 28, 52 44, 74 39' stroke-width='0.65'/%3E%3Cpath d='M138 20 C156 26, 178 16, 198 25' stroke-width='0.55'/%3E%3Cpath d='M28 118 C46 108, 72 126, 94 114' stroke-width='0.6'/%3E%3Cpath d='M154 96 C176 104, 192 92, 218 102' stroke-width='0.55'/%3E%3Cpath d='M12 192 C36 184, 58 202, 84 190' stroke-width='0.6'/%3E%3Cpath d='M124 176 C148 168, 172 184, 206 172' stroke-width='0.55'/%3E%3Cpath d='M92 64 C104 82, 96 104, 108 122' stroke-width='0.45'/%3E%3Cpath d='M212 132 C202 156, 216 176, 206 204' stroke-width='0.45'/%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 240px 240px;
+  mix-blend-mode: multiply;
+  opacity: 0.45;
+  transition: opacity 260ms ease;
+}
+:root[data-theme="dark"] .app-window-shell::after {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cfilter id='gd'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23gd)' opacity='0.11'/%3E%3Cg fill='none' stroke='%23d8cbb6' stroke-linecap='round' opacity='0.08'%3E%3Cpath d='M16 34 C38 28, 52 44, 74 39' stroke-width='0.6'/%3E%3Cpath d='M138 20 C156 26, 178 16, 198 25' stroke-width='0.5'/%3E%3Cpath d='M28 118 C46 108, 72 126, 94 114' stroke-width='0.55'/%3E%3Cpath d='M154 96 C176 104, 192 92, 218 102' stroke-width='0.5'/%3E%3Cpath d='M12 192 C36 184, 58 202, 84 190' stroke-width='0.55'/%3E%3Cpath d='M124 176 C148 168, 172 184, 206 172' stroke-width='0.5'/%3E%3C/g%3E%3C/svg%3E");
+  mix-blend-mode: screen;
+  opacity: 0.36;
+}
+:root[data-paper-texture="off"] .app-window-shell::after {
+  opacity: 0;
+  display: none;
+}
+:root[data-paper-texture="rich"] .app-window-shell::after {
+  opacity: 0.92;
+}
+:root[data-theme="dark"][data-paper-texture="rich"] .app-window-shell::after {
+  opacity: 0.72;
+}
+
+/* v2.0.0：移动端软键盘弹出态紧凑布局，确保顶栏稳贴状态栏下方、编辑区紧贴键盘无大留白 */
+:root[data-ime-open="true"] .floral-mobile .floral-status-bar {
+  display: none !important;
+}
+:root[data-ime-open="true"] .floral-mobile .floral-rich-editor {
+  padding-bottom: 32px !important;
+}
+:root[data-ime-open="true"] .floral-mobile .floral-note-header {
+  padding-top: 8px !important;
+  padding-bottom: 6px !important;
+}
+
+/* v2.0.0：笔记内图片选中态与右下角等比例缩放手柄（Markdown 预览 + 普通笔记共用） */
+.floral-md-img-selected {
+  outline: 2px solid var(--color-bamboo, #2d5a3d);
+  outline-offset: 2px;
+  box-shadow: 0 6px 20px rgba(45, 90, 61, 0.18);
+}
+
+.floral-img-resize-handle {
+  position: fixed;
+  z-index: 960;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: var(--color-bamboo, #2d5a3d);
+  color: var(--color-cloud, #ffffff);
+  border: 2px solid var(--color-paper, #f8f6f1);
+  box-shadow:
+    0 3px 10px rgba(26, 26, 24, 0.24),
+    0 0 0 1px rgba(45, 90, 61, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: nwse-resize;
+  touch-action: none;
+  user-select: none;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.floral-img-resize-handle:hover {
+  transform: scale(1.1);
+  background: var(--color-bamboo-light, #3a704d);
+}
+
+.floral-img-resize-handle:active {
+  transform: scale(1.16);
+}
+
+@media (max-width: 767px) {
+  .floral-img-resize-handle {
+    width: 30px;
+    height: 30px;
+  }
+}

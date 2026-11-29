@@ -76,4 +76,24 @@ describe("MarkdownPreview", () => {
     expect(markup).toContain("markdown-alert-note");
     expect(markup).toMatch(/提示行1<br\/>\s*提示行2/);
   });
+
+  test("renders default images adaptively and preserves custom percentage width after sanitize", () => {
+    const defaultMarkup = renderToStaticMarkup(
+      <MarkdownPreview content="![](images/n1/a.png)" imageBaseDir="/notes" />,
+    );
+    expect(defaultMarkup).toContain("max-w-full");
+    expect(defaultMarkup).toContain("max-h-[62vh]");
+    expect(defaultMarkup).not.toContain("w-[50%]");
+
+    const resizedMarkup = renderToStaticMarkup(
+      <MarkdownPreview
+        content='<img src="images/n1/a.png" data-floral-image="images/n1/a.png" width="72%" />'
+        renderHtml
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(resizedMarkup).toContain('width="72%"');
+    expect(resizedMarkup).toContain("width:72%");
+    expect(resizedMarkup).toContain("asset:///notes/images/n1/a.png");
+  });
 });

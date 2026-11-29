@@ -22,7 +22,7 @@ function App() {
     getConfig()
       .then((config) => {
         const theme = (config.theme || "system") as ThemeOption;
-        applyTheme(theme, config.paperTheme);
+        applyTheme(theme, config.paperTheme, config.paperTexture);
         cleanup = watchSystemTheme(theme, config.paperTheme);
         document.documentElement.style.setProperty(
           "--tab-indent-size",
@@ -38,7 +38,7 @@ function App() {
     let themeCleanup = () => {};
     const unlisten = listen<AppConfig>("config-changed", (event) => {
       const theme = (event.payload.theme || "system") as ThemeOption;
-      applyTheme(theme, event.payload.paperTheme);
+      applyTheme(theme, event.payload.paperTheme, event.payload.paperTexture);
       themeCleanup();
       themeCleanup = watchSystemTheme(theme, event.payload.paperTheme);
       document.documentElement.style.setProperty(
@@ -80,7 +80,7 @@ function App() {
 
   return (
     <ContextMenuProvider>
-      <div className="app-window-shell h-screen font-body text-ink overflow-hidden">
+      <div className="app-window-shell h-full font-body text-ink overflow-hidden">
         {activeView === "main" ? (
           <MainWindow />
         ) : activeView === "notepad" ? (

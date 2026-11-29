@@ -1,4 +1,4 @@
-import type { PaperThemeId, ThemeOption } from "./types";
+import type { PaperTexture, PaperThemeId, ThemeOption } from "./types";
 import { syncFloatingCardTheme } from "../platform/floatingBubble";
 
 export interface PaperThemeMeta {
@@ -130,7 +130,30 @@ export function resolvePaperThemeForMode(
   };
 }
 
-export function applyTheme(option: ThemeOption, paperTheme?: PaperThemeId | string): void {
+export function normalizePaperTexture(value?: string | null): PaperTexture {
+  if (value === "off" || value === "subtle" || value === "rich") return value;
+  return "subtle";
+}
+
+export function applyPaperTexture(texture?: PaperTexture | string | null): void {
+  const stored =
+    texture ??
+    (typeof localStorage !== "undefined" ? localStorage.getItem("paper-texture") : null) ??
+    "subtle";
+  const resolved = normalizePaperTexture(stored);
+  try {
+    localStorage.setItem("paper-texture", resolved);
+  } catch {
+    // 忽略无痕或受限环境异常
+  }
+  document.documentElement.setAttribute("data-paper-texture", resolved);
+}
+
+export function applyTheme(
+  option: ThemeOption,
+  paperTheme?: PaperThemeId | string,
+  paperTexture?: PaperTexture | string,
+): void {
   const root = document.documentElement;
   const storedPaper =
     paperTheme ??
@@ -139,6 +162,7 @@ export function applyTheme(option: ThemeOption, paperTheme?: PaperThemeId | stri
   const normalizedPaper = normalizePaperTheme(storedPaper);
   const { resolvedMode, resolvedPaper } = resolvePaperThemeForMode(option, normalizedPaper);
   const meta = getPaperThemeMeta(resolvedPaper);
+  applyPaperTexture(paperTexture);
 
   try {
     localStorage.setItem("theme-option", option);

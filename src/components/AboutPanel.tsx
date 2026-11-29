@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { useRuntimeCapabilities } from "../features/platform/capabilities";
 import contributorsData from "../generated/contributors.json";
-import { getTips, parseTip } from "../locales/tips";
 
 interface Contributor {
   login: string;
@@ -15,12 +14,34 @@ interface Contributor {
 
 const contributors = contributorsData as Contributor[];
 
+const REPO_URL = "https://github.com/blooflyrich/floral-notepaper";
+const UPSTREAM_URL = "https://github.com/Achilng/floral-notepaper";
+
+const FEATURE_PILLS = [
+  "纯本地无云",
+  "宣纸肌理",
+  "东方印签",
+  "双列瀑布流",
+  "局域网加密同步",
+  "原位长图与批注",
+] as const;
+
+const STACK_PILLS = ["Tauri v2", "React 19", "Rust", "ChaCha20", "Konva", "KaTeX"] as const;
+
+const ABOUT_TIPS = [
+  "按 Ctrl+K 可全局全文快搜，输入 #标签 直达印签筛选，输入 > 执行快捷指令。",
+  "在正文写下 #复盘 或 #交易/早盘，系统会自动解析为东方矿物色印签，跨端同步。",
+  "点击笔记内任意图片即可直接拖动右下角手柄等比例缩放，再点进入高清缩放灯箱。",
+  "在设置中可自由切换 5 套东方纸色与 3 档宣纸纤维肌理质感，并同步联动桌面便签与悬浮窗。",
+  "长图分享支持自定义底部落款、右下角印章文字（竹青/朱砂红）以及斜向防盗轻水印。",
+] as const;
+
 interface AboutPanelProps {
   onClose: () => void;
 }
 
 export function AboutPanel({ onClose }: AboutPanelProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
   const [version, setVersion] = useState("");
 
@@ -28,11 +49,10 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
     getVersion().then(setVersion);
   }, []);
 
-  const tipSegments = useMemo(() => {
-    const tips = getTips(i18n.language);
-    const raw = tips[Math.floor(Math.random() * tips.length)] ?? "";
-    return parseTip(raw);
-  }, [i18n.language]);
+  const tipText = useMemo(
+    () => ABOUT_TIPS[Math.floor(Math.random() * ABOUT_TIPS.length)] ?? ABOUT_TIPS[0],
+    [],
+  );
 
   const tipContainerRef = useRef<HTMLDivElement>(null);
   const tipInnerRef = useRef<HTMLSpanElement>(null);
@@ -54,11 +74,11 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
 
   useEffect(() => {
     requestAnimationFrame(checkTipOverflow);
-  }, [tipSegments, checkTipOverflow]);
+  }, [tipText, checkTipOverflow]);
 
   return (
     <aside className="w-[360px] h-full shrink-0 border-l border-paper-deep/30 bg-cloud/92 backdrop-blur-sm flex flex-col">
-      <div className="flex items-center justify-between h-11 px-4 border-b border-paper-deep/25">
+      <div className="flex items-center justify-between h-11 px-4 border-b border-paper-deep/25 shrink-0">
         <h2 className="text-[13px] font-display font-medium text-ink-soft">
           {t("about.title", { defaultValue: "关于" })}
         </h2>
@@ -82,163 +102,162 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto scrollbar-hidden px-4 py-4 space-y-5">
-        <section className="space-y-1.5">
-          <h3 className="text-[20px] font-serif font-medium text-ink-soft">
-            {t("about.productName", { defaultValue: "花笺" })}
-          </h3>
-          <p className="text-[11px] text-ink-ghost font-body">
-            {t("about.summary", { defaultValue: "轻量、优雅、现代化的本地便签工具" })}
+      <div className="flex-1 overflow-y-auto scrollbar-hidden px-4 py-4 space-y-4">
+        {/* 东方牌记品牌卡片 */}
+        <section className="relative rounded-2xl border border-paper-deep/50 bg-paper-warm/55 p-4 space-y-3 overflow-hidden">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-bamboo-mist border border-bamboo/35 flex items-center justify-center shrink-0 shadow-xs">
+                <span className="font-serif font-bold text-[19px] text-bamboo leading-none">笺</span>
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-[18px] font-serif font-bold text-ink tracking-wide leading-tight">
+                    {t("about.productName", { defaultValue: "花笺" })}
+                  </h3>
+                  {version && (
+                    <span className="px-1.5 py-[2px] rounded-md bg-bamboo/12 text-bamboo text-[10px] font-mono tabular-nums font-medium">
+                      v{version}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-ink-faint font-body mt-0.5">
+                  Floral Notepaper · {capabilities.mobile ? "Android 端" : "Windows 桌面端"}
+                </p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-full border border-paper-deep/60 bg-paper/70 text-[9.5px] font-mono text-ink-ghost shrink-0">
+              MIT
+            </span>
+          </div>
+
+          <p className="text-[11.5px] leading-relaxed text-ink-soft font-body">
+            纯本地、无账号、无云端的 Windows &amp; Android 双端笔记与便签。数据完全保存在你的本地设备中，局域网内端到端加密同步。
           </p>
-          <p className="text-[11px] text-ink-ghost font-body">
-            Copyright © 2026 Floral Notepaper Contributors,
-            <br />
-            Licensed under the MIT License. <br />
-          </p>
-          {version && (
-            <p className="text-[11px] text-ink-ghost font-mono">
-              {t("about.version", { defaultValue: "版本：v{{version}}", version })}
-            </p>
-          )}
+
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {FEATURE_PILLS.map((label) => (
+              <span
+                key={label}
+                className="px-2 py-[3px] rounded-full bg-paper/85 border border-paper-deep/45 text-[10px] font-body text-ink-faint"
+              >
+                {label}
+              </span>
+            ))}
+          </div>
         </section>
 
         {capabilities.inAppUpdates && <UpdateSettingsSection mode="checkOnly" />}
 
-        <div className="space-y-2">
-          <section className="space-y-1 py-2 border-y border-paper-deep/25">
+        {/* 快捷链接卡片 */}
+        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/35 divide-y divide-paper-deep/25 overflow-hidden">
+          {[
+            {
+              label: t("about.github", { defaultValue: "GitHub 开源仓库" }),
+              sub: "blooflyrich/floral-notepaper",
+              url: REPO_URL,
+            },
+            {
+              label: "版本发布与更新日志",
+              sub: "Releases · 双端安装包",
+              url: `${REPO_URL}/releases`,
+            },
+            {
+              label: t("about.feedback", { defaultValue: "反馈问题" }),
+              sub: "Issues",
+              url: `${REPO_URL}/issues`,
+            },
+            {
+              label: t("about.license", { defaultValue: "开源许可证" }),
+              sub: "MIT License",
+              url: `${REPO_URL}/blob/main/LICENSE`,
+            },
+          ].map((item) => (
             <button
+              key={item.url}
               type="button"
-              onClick={() => void openUrl("https://github.com/Achilng/floral-notepaper")}
-              className="w-full h-8 px-1 flex items-center justify-between text-[11px] text-ink-faint hover:text-bamboo cursor-pointer transition-colors"
+              onClick={() => void openUrl(item.url)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-bamboo-mist/45 transition-colors cursor-pointer group"
             >
-              <span className="inline-flex items-center gap-1.5">
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="currentColor"
-                  className="shrink-0"
-                >
-                  <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z" />
-                </svg>
-                <span className="leading-none">
-                  {t("about.github", { defaultValue: "GitHub" })}
-                </span>
-              </span>
-              <span className="inline-flex items-center">
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M6 3h7v7M13 3L3 13" />
-                </svg>
-              </span>
+              <div className="min-w-0">
+                <div className="text-[12px] font-body text-ink-soft group-hover:text-bamboo transition-colors">
+                  {item.label}
+                </div>
+                <div className="text-[10px] font-mono text-ink-ghost truncate">{item.sub}</div>
+              </div>
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="text-ink-ghost group-hover:text-bamboo shrink-0 transition-colors"
+              >
+                <path d="M6 3h7v7M13 3L3 13" />
+              </svg>
             </button>
-            <button
-              type="button"
-              onClick={() => void openUrl("https://github.com/Achilng/floral-notepaper/issues")}
-              className="w-full h-8 px-1 flex items-center justify-between text-[11px] text-ink-faint hover:text-bamboo cursor-pointer transition-colors"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="currentColor"
-                  className="shrink-0"
-                >
-                  <path d="M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM0 8a8 8 0 1116 0A8 8 0 010 8zm9 3a1 1 0 11-2 0 1 1 0 012 0zm-.25-6.25a.75.75 0 00-1.5 0v3.5a.75.75 0 001.5 0v-3.5z" />
-                </svg>
-                <span className="leading-none">
-                  {t("about.feedback", { defaultValue: "反馈问题" })}
-                </span>
-              </span>
-              <span className="inline-flex items-center">
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M6 3h7v7M13 3L3 13" />
-                </svg>
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void openUrl("https://github.com/Achilng/floral-notepaper/blob/main/LICENSE")
-              }
-              className="w-full h-8 px-1 flex items-center justify-between text-[11px] text-ink-faint hover:text-bamboo cursor-pointer transition-colors"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="currentColor"
-                  className="shrink-0"
-                >
-                  <path d="M4 1.5c-.83 0-1.5.67-1.5 1.5v10c0 .83.67 1.5 1.5 1.5h8c.83 0 1.5-.67 1.5-1.5V5.5L9.5 1.5H4zm0 1h5v3.5h3.5V13a.5.5 0 01-.5.5H4a.5.5 0 01-.5-.5V3a.5.5 0 01.5-.5zm5.5.707L11.793 5.5H9.5V3.207zM5.5 7.5v1h5v-1h-5zm0 2v1h5v-1h-5zm0 2v1h3v-1h-3z" />
-                </svg>
-                <span className="leading-none">
-                  {t("about.license", { defaultValue: "许可证" })}
-                </span>
-              </span>
-              <span className="inline-flex items-center">
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M6 3h7v7M13 3L3 13" />
-                </svg>
-              </span>
-            </button>
-          </section>
+          ))}
+        </section>
 
-          <section className="space-y-2">
-            <h3 className="text-[11px] font-body text-ink-faint">
-              {t("about.contributors", { defaultValue: "贡献者" })}
-            </h3>
-            <div className="flex flex-wrap gap-2">
+        {/* 技术栈与开源致谢 */}
+        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-[11px] font-display font-medium text-ink-faint">核心技术栈</h3>
+            <span className="text-[10px] font-mono text-ink-ghost">100% Local-First</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {STACK_PILLS.map((tech) => (
+              <span
+                key={tech}
+                className="px-2 py-0.5 rounded-md bg-paper/80 border border-paper-deep/45 text-[10px] font-mono text-ink-faint"
+              >
+                {tech}
+              </span>
+            ))}
+          </div>
+          <div className="pt-2 border-t border-paper-deep/25 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-body text-ink-faint">
+                {t("about.contributors", { defaultValue: "上游致谢与贡献者" })}
+              </span>
+              <button
+                type="button"
+                onClick={() => void openUrl(UPSTREAM_URL)}
+                className="text-[10px] font-mono text-bamboo/85 hover:text-bamboo underline underline-offset-2 cursor-pointer"
+              >
+                Achilng/floral-notepaper
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
               {contributors.map((c) => (
                 <button
                   key={c.login}
                   type="button"
                   onClick={() => void openUrl(c.html_url)}
-                  className="flex items-center gap-1.5 group cursor-pointer rounded-md px-1 py-0.5 hover:bg-bamboo-mist/40 transition-colors"
+                  className="flex items-center gap-1.5 group cursor-pointer rounded-full px-2 py-0.5 bg-paper/75 border border-paper-deep/40 hover:border-bamboo/40 transition-colors"
                   title={c.login}
                 >
-                  <img src={c.avatar_url} alt={c.login} className="w-6 h-6 rounded-full" />
-                  <span className="text-[10px] text-ink-ghost group-hover:text-bamboo transition-colors">
+                  <img src={c.avatar_url} alt={c.login} className="w-4 h-4 rounded-full" />
+                  <span className="text-[10px] text-ink-faint group-hover:text-bamboo transition-colors">
                     {c.login}
                   </span>
                 </button>
               ))}
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
+
+        <p className="text-[10px] text-center text-ink-ghost/80 font-body pb-1">
+          Copyright © 2026 Floral Notepaper · MIT License
+        </p>
       </div>
 
       <div className="flex items-center px-4 h-7 border-t border-paper-deep/20 bg-paper/30 shrink-0 overflow-hidden">
         <span className="text-[10px] text-ink-ghost font-body shrink-0 mr-1">
-          {t("about.tipPrefix", { defaultValue: "您知道吗：" })}
+          {t("about.tipPrefix", { defaultValue: "小技巧：" })}
         </span>
         <div ref={tipContainerRef} className="flex-1 overflow-hidden min-w-0 flex items-center">
           <span
@@ -248,32 +267,7 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
               tipScrollable ? { ["--tip-scroll-offset" as string]: tipScrollOffset } : undefined
             }
           >
-            {tipSegments.map((seg, i) =>
-              seg.type === "link" ? (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => void openUrl(seg.url!)}
-                  className="inline-flex items-center gap-0.5 text-ink-faint hover:text-bamboo cursor-pointer transition-colors"
-                >
-                  {seg.text}
-                  <svg
-                    width="9"
-                    height="9"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M6 3h7v7M13 3L3 13" />
-                  </svg>
-                </button>
-              ) : (
-                <span key={i}>{seg.text}</span>
-              ),
-            )}
+            {tipText}
           </span>
         </div>
       </div>

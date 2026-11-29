@@ -8,14 +8,96 @@ import {
 import { getPaperThemeMeta, type PaperThemeMeta } from "../settings/theme";
 import type { PaperThemeId } from "../settings/types";
 import { shareNativePosterImage } from "../platform/floatingBubble";
+import { getTagPigment } from "../tags/tagUtils";
 
 export interface PosterNoteInput {
   title: string;
   content: string;
   kind: "markdown" | "plain";
   category?: string;
+  tags?: string[];
   updatedAt?: string;
   wordCount: number;
+}
+
+export type PosterSealStyle = "theme" | "cinnabar";
+export type PosterWatermarkDensity = "light" | "medium" | "strong";
+
+export interface PosterOptions {
+  /** 底部落款文字；留空则隐藏左侧落款 */
+  footerText: string;
+  /** 右下角印章文字（建议 1-4 字）；留空则隐藏印章 */
+  sealText: string;
+  /** 印章配色风格：跟随主题主色，或传统朱砂红 */
+  sealStyle: PosterSealStyle;
+  /** 是否开启整页斜向平铺水印 */
+  watermarkEnabled: boolean;
+  /** 斜向平铺水印文字 */
+  watermarkText: string;
+  /** 斜向水印浓淡 */
+  watermarkDensity: PosterWatermarkDensity;
+  /** 是否叠加宣纸肌理与桑皮纤丝 */
+  showPaperTexture: boolean;
+  /** 是否显示日期时间 */
+  showDate: boolean;
+  /** 是否显示字数统计 */
+  showWordCount: boolean;
+  /** 是否在题眉下显示印签标签 */
+  showTags: boolean;
+}
+
+export const DEFAULT_POSTER_OPTIONS: PosterOptions = {
+  footerText: "由 花笺 · 纯本地笔记 排版生成",
+  sealText: "花笺",
+  sealStyle: "cinnabar",
+  watermarkEnabled: false,
+  watermarkText: "",
+  watermarkDensity: "light",
+  showPaperTexture: true,
+  showDate: true,
+  showWordCount: true,
+  showTags: true,
+};
+
+const POSTER_OPTIONS_STORAGE_KEY = "floral-poster-options-v1";
+
+export function normalizePosterOptions(raw?: Partial<PosterOptions> | null): PosterOptions {
+  const sealStyle: PosterSealStyle = raw?.sealStyle === "theme" ? "theme" : "cinnabar";
+  const watermarkDensity: PosterWatermarkDensity =
+    raw?.watermarkDensity === "medium" || raw?.watermarkDensity === "strong"
+      ? raw.watermarkDensity
+      : "light";
+  return {
+    footerText: typeof raw?.footerText === "string" ? raw.footerText.slice(0, 48) : DEFAULT_POSTER_OPTIONS.footerText,
+    sealText: typeof raw?.sealText === "string" ? raw.sealText.slice(0, 4) : DEFAULT_POSTER_OPTIONS.sealText,
+    sealStyle,
+    watermarkEnabled: Boolean(raw?.watermarkEnabled),
+    watermarkText: typeof raw?.watermarkText === "string" ? raw.watermarkText.slice(0, 36) : "",
+    watermarkDensity,
+    showPaperTexture: raw?.showPaperTexture !== false,
+    showDate: raw?.showDate !== false,
+    showWordCount: raw?.showWordCount !== false,
+    showTags: raw?.showTags !== false,
+  };
+}
+
+export function loadPosterOptions(): PosterOptions {
+  try {
+    const raw = localStorage.getItem(POSTER_OPTIONS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_POSTER_OPTIONS };
+    const parsed = JSON.parse(raw) as Partial<PosterOptions>;
+    return normalizePosterOptions(parsed);
+  } catch {
+    return { ...DEFAULT_POSTER_OPTIONS };
+  }
+}
+
+export function savePosterOptions(options: PosterOptions): void {
+  try {
+    localStorage.setItem(POSTER_OPTIONS_STORAGE_KEY, JSON.stringify(normalizePosterOptions(options)));
+  } catch {
+    // 忽略受限环境下的持久化异常
+  }
 }
 
 type PosterBlock =
@@ -298,6 +380,127 @@ function drawCornerMarks(
   ctx.restore();
 }
 
+function createSeededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** 在海报纸卡内绘制确定性宣纸微颗粒与手工桑皮纤丝。 */
+function drawXuanPaperTexture(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  isDark: boolean,
+) {
+  ctx.save();
+  drawRoundedRect(ctx, x, y, w, h, 18);
+  ctx.clip();
+
+  const rand = createSeededRandom(0x464c4f52); // "FLOR"
+  const areaUnits = Math.max(1, Math.round((w * h) / 60000));
+
+  // 1. 宣纸细颗粒（生宣纸面细纹）
+  const speckCount = Math.min(4800, areaUnits * 210);
+  for (let i = 0; i < speckCount; i += 1) {
+    const sx = x + rand() * w;
+    const sy = y + rand() * h;
+    const size = 0.7 + rand() * 1.3;
+    const warm = rand() > 0.45;
+    if (isDark) {
+      ctx.fillStyle = warm
+        ? `rgba(225, 215, 198, ${(0.018 + rand() * 0.024).toFixed(3)})`
+        : `rgba(0, 0, 0, ${(0.04 + rand() * 0.04).toFixed(3)})`;
+    } else {
+      ctx.fillStyle = warm
+        ? `rgba(128, 102, 70, ${(0.025 + rand() * 0.032).toFixed(3)})`
+        : `rgba(85, 68, 48, ${(0.016 + rand() * 0.022).toFixed(3)})`;
+    }
+    ctx.fillRect(sx, sy, size, size);
+  }
+
+  // 2. 桑皮短纤丝（柔和微弧）
+  const fiberCount = Math.min(260, areaUnits * 13);
+  ctx.lineCap = "round";
+  for (let i = 0; i < fiberCount; i += 1) {
+    const fx = x + rand() * w;
+    const fy = y + rand() * h;
+    const len = 10 + rand() * 24;
+    const angle = (rand() - 0.5) * Math.PI;
+    const endX = fx + Math.cos(angle) * len;
+    const endY = fy + Math.sin(angle) * len;
+    const ctrlX = (fx + endX) / 2 + (rand() - 0.5) * 6;
+    const ctrlY = (fy + endY) / 2 + (rand() - 0.5) * 6;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+    ctx.lineWidth = 0.55 + rand() * 0.55;
+    ctx.strokeStyle = isDark
+      ? `rgba(222, 214, 196, ${(0.032 + rand() * 0.03).toFixed(3)})`
+      : `rgba(120, 96, 66, ${(0.042 + rand() * 0.038).toFixed(3)})`;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/** 在纸卡内部叠加防盗斜向平铺水印。 */
+function drawDiagonalWatermark(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  text: string,
+  density: PosterWatermarkDensity,
+  isDark: boolean,
+  bodyFont: string,
+) {
+  const clean = text.trim();
+  if (!clean) return;
+
+  const alphaMap: Record<PosterWatermarkDensity, number> = isDark
+    ? { light: 0.065, medium: 0.115, strong: 0.185 }
+    : { light: 0.055, medium: 0.095, strong: 0.16 };
+  const alpha = alphaMap[density];
+
+  ctx.save();
+  drawRoundedRect(ctx, x, y, w, h, 18);
+  ctx.clip();
+
+  ctx.font = `500 18px ${bodyFont}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = isDark ? `rgba(235, 229, 218, ${alpha})` : `rgba(42, 38, 32, ${alpha})`;
+
+  const textWidth = Math.max(80, ctx.measureText(clean).width);
+  const stepX = Math.max(210, textWidth + 92);
+  const stepY = 152;
+  const diag = Math.hypot(w, h);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  ctx.translate(cx, cy);
+  ctx.rotate(-Math.PI / 6.4);
+
+  let rowIdx = 0;
+  for (let ry = -diag / 2 - stepY; ry <= diag / 2 + stepY; ry += stepY) {
+    const offsetX = rowIdx % 2 === 0 ? 0 : stepX / 2;
+    for (let rx = -diag / 2 - stepX; rx <= diag / 2 + stepX; rx += stepX) {
+      ctx.fillText(clean, rx + offsetX, ry);
+    }
+    rowIdx += 1;
+  }
+
+  ctx.restore();
+}
+
 function formatPosterDate(iso?: string): string {
   const d = iso ? new Date(iso) : new Date();
   if (Number.isNaN(d.getTime())) return "";
@@ -308,8 +511,11 @@ function formatPosterDate(iso?: string): string {
 export async function renderNotePoster(
   note: PosterNoteInput,
   paperThemeId: PaperThemeId,
+  rawOptions?: Partial<PosterOptions>,
 ): Promise<{ dataUrl: string; width: number; height: number }> {
+  const opts = normalizePosterOptions(rawOptions);
   const theme: PaperThemeMeta = getPaperThemeMeta(paperThemeId);
+  const isDark = theme.mode === "dark";
   const logicalWidth = 750;
   const outerPad = 28;
   const cardX = outerPad;
@@ -347,6 +553,47 @@ export async function renderNotePoster(
   mctx.font = `700 30px ${serifFont}`;
   const titleLines = wrapTextLines(mctx, displayTitle, contentW);
 
+  const metaParts: string[] = [];
+  const dateText = opts.showDate ? formatPosterDate(note.updatedAt) : "";
+  if (dateText) metaParts.push(dateText);
+  if (note.category) metaParts.push(note.category);
+  if (opts.showWordCount) metaParts.push(`${note.wordCount} 字`);
+
+  const visibleTags = opts.showTags ? (note.tags ?? []).filter(Boolean).slice(0, 6) : [];
+  type TagLayout = { text: string; color: string; x: number; y: number; w: number; h: number };
+  const tagLayouts: TagLayout[] = [];
+  const headerTop = outerPad + 54;
+  const metaY = headerTop + 18 + titleLines.length * 44 + 6;
+  let dividerY = metaY + (metaParts.length > 0 ? 30 : 10);
+
+  if (visibleTags.length > 0) {
+    mctx.font = `500 12px ${bodyFont}`;
+    const tagH = 22;
+    const tagGapX = 8;
+    const tagGapY = 8;
+    let curX = 0;
+    let curY = metaY + (metaParts.length > 0 ? 26 : 4);
+    for (const tag of visibleTags) {
+      const label = `#${tag}`;
+      const pillW = Math.min(contentW, Math.ceil(mctx.measureText(label).width) + 18);
+      if (curX > 0 && curX + pillW > contentW) {
+        curX = 0;
+        curY += tagH + tagGapY;
+      }
+      const pigment = getTagPigment(tag);
+      tagLayouts.push({
+        text: label,
+        color: isDark ? pigment.dark : pigment.light,
+        x: curX,
+        y: curY,
+        w: pillW,
+        h: tagH,
+      });
+      curX += pillW + tagGapX;
+    }
+    dividerY = curY + tagH + 16;
+  }
+
   type LayoutItem =
     | { kind: "heading"; level: number; lines: string[]; lineHeight: number; fontSize: number; y: number; h: number }
     | { kind: "paragraph"; lines: string[]; y: number; h: number }
@@ -356,8 +603,7 @@ export async function renderNotePoster(
     | { kind: "divider"; y: number; h: number }
     | { kind: "image"; img: HTMLImageElement; drawW: number; drawH: number; y: number; h: number };
 
-  const headerTop = outerPad + 54;
-  let y = headerTop + 18 + titleLines.length * 44 + 26 + 28;
+  let y = dividerY + 24;
   const layoutItems: LayoutItem[] = [];
 
   for (const block of blocks) {
@@ -413,8 +659,12 @@ export async function renderNotePoster(
     y += 47;
   }
 
-  const footerTop = y + 22;
-  const footerHeight = 76;
+  const trimmedFooter = opts.footerText.trim();
+  const trimmedSeal = opts.sealText.trim().slice(0, 4);
+  const hasFooterBar = Boolean(trimmedFooter || trimmedSeal);
+
+  const footerTop = y + (hasFooterBar ? 22 : 12);
+  const footerHeight = hasFooterBar ? 76 : 24;
   const cardBottom = footerTop + footerHeight;
   const totalHeight = Math.min(12000, Math.max(460, cardBottom + outerPad));
 
@@ -430,26 +680,31 @@ export async function renderNotePoster(
   ctx.fillStyle = theme.paperDeep;
   ctx.fillRect(0, 0, logicalWidth, totalHeight);
 
-  // 2. 纸卡主体 + 柔和投影 + 细边框 + 四角裁切标
+  // 2. 纸卡主体 + 柔和投影 + 宣纸肌理 + 细边框 + 四角裁切标
+  const cardH = totalHeight - outerPad * 2;
   ctx.save();
-  ctx.shadowColor = theme.mode === "dark" ? "rgba(0,0,0,0.45)" : "rgba(26,26,24,0.10)";
+  ctx.shadowColor = isDark ? "rgba(0,0,0,0.45)" : "rgba(26,26,24,0.10)";
   ctx.shadowBlur = 24;
   ctx.shadowOffsetY = 8;
-  drawRoundedRect(ctx, cardX, outerPad, cardW, totalHeight - outerPad * 2, 18);
+  drawRoundedRect(ctx, cardX, outerPad, cardW, cardH, 18);
   ctx.fillStyle = theme.paper;
   ctx.fill();
   ctx.restore();
 
-  drawRoundedRect(ctx, cardX, outerPad, cardW, totalHeight - outerPad * 2, 18);
+  if (opts.showPaperTexture) {
+    drawXuanPaperTexture(ctx, cardX, outerPad, cardW, cardH, isDark);
+  }
+
+  drawRoundedRect(ctx, cardX, outerPad, cardW, cardH, 18);
   ctx.strokeStyle = theme.paperDeep;
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  drawCornerMarks(ctx, cardX, outerPad, cardW, totalHeight - outerPad * 2, `${theme.accent}66`);
+  drawCornerMarks(ctx, cardX, outerPad, cardW, cardH, `${theme.accent}66`);
 
   const contentX = cardX + innerPadX;
 
-  // 3. 顶部竹青细装饰条 + 思源宋体标题 + 元信息
+  // 3. 顶部竹青细装饰条 + 思源宋体标题 + 元信息 + 印签
   ctx.fillStyle = theme.accent;
   drawRoundedRect(ctx, contentX, headerTop, 36, 3, 2);
   ctx.fill();
@@ -461,23 +716,37 @@ export async function renderNotePoster(
     ctx.fillText(line, contentX, headerTop + 18 + idx * 44);
   });
 
-  const metaY = headerTop + 18 + titleLines.length * 44 + 6;
-  const metaParts: string[] = [];
-  const dateText = formatPosterDate(note.updatedAt);
-  if (dateText) metaParts.push(dateText);
-  if (note.category) metaParts.push(note.category);
-  metaParts.push(`${note.wordCount} 字`);
+  if (metaParts.length > 0) {
+    ctx.fillStyle = isDark ? "#918c83" : "#8a8a80";
+    ctx.font = `400 12.5px ${monoFont}`;
+    ctx.fillText(metaParts.join("  ·  "), contentX, metaY);
+  }
 
-  ctx.fillStyle = theme.mode === "dark" ? "#918c83" : "#8a8a80";
-  ctx.font = `400 12.5px ${monoFont}`;
-  ctx.fillText(metaParts.join("  ·  "), contentX, metaY);
+  if (tagLayouts.length > 0) {
+    ctx.font = `500 12px ${bodyFont}`;
+    for (const pill of tagLayouts) {
+      const px = contentX + pill.x;
+      ctx.save();
+      drawRoundedRect(ctx, px, pill.y, pill.w, pill.h, 11);
+      ctx.fillStyle = `${pill.color}18`;
+      ctx.fill();
+      ctx.strokeStyle = `${pill.color}48`;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.fillStyle = pill.color;
+      ctx.textBaseline = "middle";
+      ctx.fillText(pill.text, px + 9, pill.y + pill.h / 2 + 0.5);
+      ctx.restore();
+    }
+    ctx.textBaseline = "top";
+  }
 
   // 标题底部分隔线
   ctx.strokeStyle = theme.paperDeep;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(contentX, metaY + 30);
-  ctx.lineTo(contentX + contentW, metaY + 30);
+  ctx.moveTo(contentX, dividerY);
+  ctx.lineTo(contentX + contentW, dividerY);
   ctx.stroke();
 
   // 4. 正文与图片排版
@@ -551,34 +820,85 @@ export async function renderNotePoster(
     }
   }
 
-  // 5. 底部花笺印章落款
-  ctx.strokeStyle = theme.paperDeep;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(contentX, footerTop);
-  ctx.lineTo(contentX + contentW, footerTop);
-  ctx.stroke();
+  // 5. 底部自定义落款与朱砂/主题印章
+  if (hasFooterBar) {
+    ctx.strokeStyle = theme.paperDeep;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(contentX, footerTop);
+    ctx.lineTo(contentX + contentW, footerTop);
+    ctx.stroke();
 
-  ctx.fillStyle = theme.mode === "dark" ? "#8d887e" : "#8a8a80";
-  ctx.font = `400 12px ${bodyFont}`;
-  ctx.fillText("由 花笺 · 纯本地笔记 排版生成", contentX, footerTop + 26);
+    let sealWidthReserved = 0;
+    if (trimmedSeal) {
+      ctx.font = `700 13px ${serifFont}`;
+      const sealW = Math.max(50, Math.ceil(ctx.measureText(trimmedSeal).width) + 22);
+      const sealH = 27;
+      const sealX = contentX + contentW - sealW;
+      const sealY = footerTop + 20;
+      sealWidthReserved = sealW + 16;
 
-  // 朱砂/竹青双框小印章「花笺」
-  const sealW = 54;
-  const sealH = 26;
-  const sealX = contentX + contentW - sealW;
-  const sealY = footerTop + 20;
-  drawRoundedRect(ctx, sealX, sealY, sealW, sealH, 6);
-  ctx.fillStyle = theme.accentMist;
-  ctx.fill();
-  ctx.strokeStyle = theme.accent;
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-  ctx.fillStyle = theme.accent;
-  ctx.font = `700 13px ${serifFont}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("花笺", sealX + sealW / 2, sealY + sealH / 2 + 0.5);
+      const isCinnabar = opts.sealStyle === "cinnabar";
+      const sealStroke = isCinnabar ? (isDark ? "#e06c64" : "#b93b32") : theme.accent;
+      const sealBg = isCinnabar
+        ? isDark
+          ? "rgba(224, 108, 100, 0.14)"
+          : "rgba(185, 59, 50, 0.08)"
+        : theme.accentMist;
+
+      ctx.save();
+      drawRoundedRect(ctx, sealX, sealY, sealW, sealH, 6);
+      ctx.fillStyle = sealBg;
+      ctx.fill();
+      ctx.strokeStyle = sealStroke;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      // 朱砂双线内框，还原古籍印章气质
+      if (isCinnabar) {
+        drawRoundedRect(ctx, sealX + 2.5, sealY + 2.5, sealW - 5, sealH - 5, 4);
+        ctx.strokeStyle = `${sealStroke}66`;
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = sealStroke;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(trimmedSeal, sealX + sealW / 2, sealY + sealH / 2 + 0.5);
+      ctx.restore();
+    }
+
+    if (trimmedFooter) {
+      ctx.save();
+      ctx.fillStyle = isDark ? "#8d887e" : "#8a8a80";
+      ctx.font = `400 12px ${bodyFont}`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      const maxFooterW = Math.max(120, contentW - sealWidthReserved);
+      let footerLine = trimmedFooter;
+      while (footerLine.length > 1 && ctx.measureText(footerLine).width > maxFooterW) {
+        footerLine = `${footerLine.slice(0, -2)}…`;
+      }
+      ctx.fillText(footerLine, contentX, footerTop + 27);
+      ctx.restore();
+    }
+  }
+
+  // 6. 整页斜向平铺自定义水印（覆盖纸卡图文与插图）
+  if (opts.watermarkEnabled && opts.watermarkText.trim()) {
+    drawDiagonalWatermark(
+      ctx,
+      cardX,
+      outerPad,
+      cardW,
+      cardH,
+      opts.watermarkText,
+      opts.watermarkDensity,
+      isDark,
+      bodyFont,
+    );
+  }
 
   return {
     dataUrl: canvas.toDataURL("image/png"),

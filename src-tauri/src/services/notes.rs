@@ -49,6 +49,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_paper_theme")]
     pub paper_theme: String,
+    #[serde(default = "default_paper_texture")]
+    pub paper_texture: String,
     #[serde(default = "default_reading_width")]
     pub reading_width: String,
     #[serde(default = "default_font_size")]
@@ -2280,6 +2282,7 @@ impl NoteStore {
             tile_color_mode: default_tile_color_mode(),
             theme: default_theme(),
             paper_theme: default_paper_theme(),
+            paper_texture: default_paper_texture(),
             reading_width: default_reading_width(),
             font_size: default_font_size(),
             surface_font_size: default_surface_font_size(),
@@ -3331,6 +3334,10 @@ fn default_paper_theme() -> String {
     "xuan".into()
 }
 
+fn default_paper_texture() -> String {
+    "subtle".into()
+}
+
 fn default_reading_width() -> String {
     "comfortable".into()
 }
@@ -3822,6 +3829,7 @@ mod tests {
             tile_color_mode: "custom".into(),
             theme: "dark".into(),
             paper_theme: "pine-ink".into(),
+            paper_texture: "subtle".into(),
             reading_width: "comfortable".into(),
             font_size: 16,
             surface_font_size: 16,

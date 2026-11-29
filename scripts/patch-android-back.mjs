@@ -807,6 +807,8 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -925,6 +927,7 @@ class MainActivity : TauriActivity() {
     guardColorHex = String.format("#%06X", 0xFFFFFF and savedTheme.paper)
     applyWindowPaperPalette(savedTheme.paper, savedTheme.isDark)
     installFrameGuard()
+    installImeInsetsGuard()
     // 冷启动保持与当前纸色一致的原生挡板，直到 WebView 首帧就绪主动撤罩，杜绝黑白爆闪
     holdingForContent = true
     applyShowGuard()
@@ -1150,6 +1153,35 @@ class MainActivity : TauriActivity() {
       NativeDiagLogger.error(this, TAG, "addJavascriptInterface failed", error)
     }
     injectStatusBarInset()
+    findViewById<ViewGroup>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
+  }
+
+  /**
+   * v2.0.0：Android 15/16 Edge-to-Edge 软键盘 Insets 守卫。
+   * 当编辑模式弹出输入法时，严格把根容器底部内边距收缩至键盘顶缘，顶部始终钉死为 0
+   * （状态栏安全高度由前端 --floral-status-bar-top 承接），彻底杜绝窗口整体上移盖住状态栏及中间大留白。
+   */
+  private fun installImeInsetsGuard() {
+    val contentView = findViewById<ViewGroup>(android.R.id.content) ?: return
+    ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, windowInsets ->
+      val statusBars = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
+      val navBars = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars())
+      val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+      val bottomInset = maxOf(ime.bottom, navBars.bottom)
+      if (view.paddingBottom != bottomInset || view.paddingTop != 0) {
+        view.setPadding(0, 0, 0, bottomInset)
+      }
+      val density = resources.displayMetrics.density.coerceAtLeast(1f)
+      val topCssPx = (statusBars.top / density).toInt().coerceIn(24, 72)
+      val imeOpen = ime.bottom > (navBars.bottom + (80 * density).toInt())
+      val safeBottomCssPx = if (imeOpen) 0 else (navBars.bottom / density).toInt().coerceIn(0, 48)
+      appWebView?.evaluateJavascript(
+        "(function(){try{var r=document.documentElement;r.style.setProperty('--floral-status-bar-top','\${topCssPx}px');r.style.setProperty('--floral-safe-bottom','\${safeBottomCssPx}px');r.setAttribute('data-ime-open','\${if (imeOpen) "true" else "false"}');}catch(e){}})()",
+        null,
+      )
+      windowInsets
+    }
+    ViewCompat.requestApplyInsets(contentView)
   }
 
   /** 将真实系统状态栏高度（CSS px）注入前端，确保三星 S24U 等挖孔屏下图片编辑器与顶栏绝不顶到状态栏。 */

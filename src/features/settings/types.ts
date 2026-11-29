@@ -4,6 +4,8 @@ export type ThemeOption = "light" | "dark" | "system";
 
 export type PaperThemeId = "xuan" | "frost" | "bamboo-mist" | "parchment-dark" | "pine-ink";
 
+export type PaperTexture = "off" | "subtle" | "rich";
+
 export type ReadingWidth = "comfortable" | "full";
 
 export type TileColorMode = "system" | "custom";
@@ -22,6 +24,7 @@ export interface AppConfig {
   tileColorMode: TileColorMode;
   theme: ThemeOption;
   paperTheme?: PaperThemeId;
+  paperTexture?: PaperTexture;
   readingWidth?: ReadingWidth;
   fontSize: number;
   surfaceFontSize: number;

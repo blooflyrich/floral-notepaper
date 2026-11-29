@@ -2571,6 +2571,7 @@ export function MainWindow({
           content: contentValueRef.current,
           kind: noteKindRef.current === "plain" ? "plain" : "markdown",
           category: selectedNoteRef.current?.category ?? "",
+          tags: selectedNoteRef.current?.tags ?? [],
           updatedAt: selectedNoteRef.current?.updatedAt,
           wordCount: countNoteChars(contentValueRef.current),
         });
@@ -2583,6 +2584,7 @@ export function MainWindow({
           content: full.content,
           kind: full.kind === "plain" ? "plain" : "markdown",
           category: full.category,
+          tags: full.tags ?? [],
           updatedAt: full.updatedAt,
           wordCount: full.wordCount,
         });
@@ -4066,7 +4068,7 @@ export function MainWindow({
   return (
     <div
       ref={mobileRootRef}
-      className={`w-full h-screen flex flex-col ${isMobile ? "floral-mobile" : ""}`}
+      className={`w-full h-full flex flex-col ${isMobile ? "floral-mobile" : ""}`}
       data-mobile-pane={isMobile ? mobilePane : undefined}
     >
       <div className="relative noise-bg bg-cloud overflow-hidden flex flex-col flex-1">
@@ -5521,7 +5523,7 @@ export function MainWindow({
 
             <div
               key={noteTransitionKey}
-              className="animate-note-enter px-6 pt-4 pb-2 shrink-0 border-b border-paper-deep/15"
+              className="floral-note-header animate-note-enter px-6 pt-4 pb-2 shrink-0 border-b border-paper-deep/15"
             >
               <div className={useGoldenMeasure ? "max-w-[760px] mx-auto w-full" : "w-full"}>
                 <input
@@ -6029,6 +6031,7 @@ export function MainWindow({
                           }
                           imageBaseDir={imageBaseDir ?? undefined}
                           onImageClick={(src) => handleOpenImageLightbox(src)}
+                          onImageEdit={selectedId ? (src) => void handleImageClick(src) : undefined}
                           onContentReady={() => {
                             // 延迟预览追上正文之前不要撤罩，避免露出上一篇的预览帧；
                             // 追上后由共用回调等两个 VSYNC（新帧提交）再撤，不再等大图。

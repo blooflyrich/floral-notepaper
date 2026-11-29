@@ -16,7 +16,9 @@ import remarkAlerts from "./remarkAlerts";
 import remarkBreaks from "./remarkBreaks";
 import rehypeTaskLists from "./rehypeTaskLists";
 import { resolveMarkdownImageSrc } from "./imageSrc";
+import { parseImageWidthPercent, updateMarkdownImageWidth } from "./imageResize";
 import { attachAudioDurationFix } from "../media/audioDurationFix";
+import { InlineImageResizeOverlay } from "../../components/InlineImageResizeOverlay";
 
 function CodeBlock({ children, language }: { children: React.ReactNode; language?: string }) {
   const { t } = useTranslation();
@@ -74,8 +76,10 @@ interface MarkdownPreviewProps {
   renderHtml?: boolean;
   imageBaseDir?: string;
   onContentChange?: (content: string) => void;
-  /** 点击图片时回调（进入图片编辑器）。src 为正文中的原始引用。 */
+  /** 点击图片放大查看（灯箱）。src 为正文中的原始引用。 */
   onImageClick?: (src: string, alt: string) => void;
+  /** 进入图片标注编辑器。src 为正文中的原始引用。 */
+  onImageEdit?: (src: string, alt: string) => void;
   /** 正文（文字）完成首帧后触发，用于撤掉切换笔记遮罩。 */
   onContentReady?: () => void;
 }
@@ -107,6 +111,7 @@ const sanitizeSchema = {
     ],
     font: ["color", "size", "face"],
     abbr: ["title"],
+    img: [...(defaultSchema.attributes?.img ?? []), "width", "height"],
     audio: ["src", "controls", "preload", "loop"],
     source: ["src", "type"],
   },
@@ -347,12 +352,66 @@ export function MarkdownPreview({
   imageBaseDir,
   onContentChange,
   onImageClick,
+  onImageEdit,
   onContentReady,
 }: MarkdownPreviewProps) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
   const readyRef = useRef(onContentReady);
   readyRef.current = onContentReady;
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  const onContentChangeRef = useRef(onContentChange);
+  onContentChangeRef.current = onContentChange;
+
+  const [selectedImage, setSelectedImage] = useState<{
+    el: HTMLImageElement;
+    rawSrc: string;
+    alt: string;
+    occurrenceIndex: number;
+    widthPercent: number | null;
+  } | null>(null);
+  const selectedImgMetaRef = useRef<{
+    rawSrc: string;
+    alt: string;
+    occurrenceIndex: number;
+  } | null>(null);
+
+  const clearSelectedImage = useCallback(() => {
+    setSelectedImage((prev) => {
+      prev?.el.classList.remove("floral-md-img-selected");
+      return null;
+    });
+    selectedImgMetaRef.current = null;
+  }, []);
+
+  // 缩放写回 Markdown 后，若 React 重建了对应 <img> 节点，自动重新绑定选中态，
+  // 保证连续点击 + / − 或二次拖拽手柄时浮层稳稳吸附不闪烁。
+  useLayoutEffect(() => {
+    const meta = selectedImgMetaRef.current;
+    const root = rootRef.current;
+    if (!meta || !root) return;
+    const matching = Array.from(root.querySelectorAll("img[data-floral-raw-src]")).filter(
+      (node) => node.getAttribute("data-floral-raw-src") === meta.rawSrc,
+    ) as HTMLImageElement[];
+    const nextEl = matching[meta.occurrenceIndex];
+    if (!nextEl) {
+      clearSelectedImage();
+      return;
+    }
+    for (const img of Array.from(root.querySelectorAll("img.floral-md-img-selected"))) {
+      if (img !== nextEl) img.classList.remove("floral-md-img-selected");
+    }
+    nextEl.classList.add("floral-md-img-selected");
+    const widthPercent = parseImageWidthPercent(nextEl.getAttribute("width"), nextEl.style);
+    setSelectedImage({
+      el: nextEl,
+      rawSrc: meta.rawSrc,
+      alt: meta.alt,
+      occurrenceIndex: meta.occurrenceIndex,
+      widthPercent,
+    });
+  }, [content, clearSelectedImage]);
 
   // v1.3.4：正文渲染完成（首帧）就通知撤挡板，让文字「丝滑」立刻可见。
   // v1.3.3 在这里等全部大图 decode 完成，整屏挡板停留几百毫秒，用户反馈
@@ -368,6 +427,62 @@ export function MarkdownPreview({
       cancelled = true;
     };
   }, [content, imageBaseDir]);
+
+  const handleSelectImageEl = useCallback(
+    (el: HTMLImageElement, rawSrc: string, alt: string) => {
+      const root = rootRef.current;
+      if (!root) return;
+      const sameSrcImgs = Array.from(root.querySelectorAll("img[data-floral-raw-src]")).filter(
+        (node) => node.getAttribute("data-floral-raw-src") === rawSrc,
+      ) as HTMLImageElement[];
+      const occurrenceIndex = Math.max(0, sameSrcImgs.indexOf(el));
+
+      // 再次点击已选中的图片时直接打开全屏灯箱，兼顾缩放与快看大图
+      if (
+        selectedImgMetaRef.current &&
+        selectedImgMetaRef.current.rawSrc === rawSrc &&
+        selectedImgMetaRef.current.occurrenceIndex === occurrenceIndex &&
+        el.classList.contains("floral-md-img-selected")
+      ) {
+        clearSelectedImage();
+        onImageClick?.(rawSrc, alt);
+        return;
+      }
+
+      for (const prev of Array.from(root.querySelectorAll("img.floral-md-img-selected"))) {
+        prev.classList.remove("floral-md-img-selected");
+      }
+      el.classList.add("floral-md-img-selected");
+      selectedImgMetaRef.current = { rawSrc, alt, occurrenceIndex };
+      setSelectedImage({
+        el,
+        rawSrc,
+        alt,
+        occurrenceIndex,
+        widthPercent: parseImageWidthPercent(el.getAttribute("width"), el.style),
+      });
+    },
+    [clearSelectedImage, onImageClick],
+  );
+
+  const handleCommitImageWidth = useCallback(
+    (nextWidthPercent: number | null) => {
+      const meta = selectedImgMetaRef.current;
+      const changeFn = onContentChangeRef.current;
+      if (!meta || !changeFn) return;
+      const nextMd = updateMarkdownImageWidth(
+        contentRef.current,
+        meta.rawSrc,
+        meta.occurrenceIndex,
+        nextWidthPercent,
+      );
+      if (nextMd !== contentRef.current) {
+        changeFn(nextMd);
+      }
+      setSelectedImage((prev) => (prev ? { ...prev, widthPercent: nextWidthPercent } : null));
+    },
+    [],
+  );
 
   const components = useMemo<Components>(
     () => ({
@@ -388,29 +503,69 @@ export function MarkdownPreview({
       source: ({ src, node: _node, ...props }) => (
         <source src={resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc)} {...props} />
       ),
-      img: ({ src, alt, node: _node, ...props }) => {
-        const resolvedSrc = resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc);
-        // v1.3.4：图片不再「突然冒出来」。先显示纸色骨架占位，位图就绪后
-        // 120ms 淡入；命中 Blink 解码缓存时 ref 回调里同步置为不透明，
-        // 避免 onLoad 早于 React 挂载导致永远透明。
+      img: ({ src, alt, node: _node, width: imgWidth, style: imgStyle, ...props }) => {
+        const rawSrc =
+          ((props as Record<string, unknown>)["data-floral-image"] as string | undefined) ??
+          src ??
+          "";
+        const resolvedSrc = resolveMarkdownImageSrc(rawSrc, imageBaseDir, convertFileSrc);
+        const customPct = parseImageWidthPercent(imgWidth, imgStyle);
+        const canInteract = Boolean(onContentChange || onImageClick || onImageEdit);
+
+        // v1.3.4 骨架淡入 + v2.0.0 加载完成后清空占位最小高度，保证缩略/自适应比例完全自然
         const reveal = (el: HTMLImageElement | null) => {
-          if (el) el.style.opacity = "1";
+          if (!el) return;
+          el.style.opacity = "1";
+          el.style.minHeight = "";
+          el.style.background = "";
         };
+
         return (
           <img
             src={resolvedSrc}
-            data-floral-raw-src={src ?? ""}
+            data-floral-raw-src={rawSrc}
             alt={alt ?? ""}
-            className={`w-[50%] rounded my-2 mx-auto block ${
-              onImageClick ? "cursor-pointer hover:ring-2 hover:ring-bamboo/50 transition" : ""
-            }`}
-            title={onImageClick ? t("imageEditor.clickToEdit", { defaultValue: "点击编辑图片" }) : undefined}
-            onClick={onImageClick ? () => onImageClick(src ?? "", alt ?? "") : undefined}
+            width={customPct !== null ? `${customPct}%` : undefined}
+            className={`max-w-full rounded-lg my-2.5 mx-auto block transition-shadow ${
+              customPct === null ? "w-auto max-h-[62vh] h-auto object-contain" : "h-auto"
+            } ${canInteract ? "cursor-pointer hover:ring-2 hover:ring-bamboo/45" : ""}`}
+            title={
+              canInteract
+                ? t("imageEditor.clickToResizeOrPreview", {
+                    defaultValue: "点选等比缩放，再点查看大图",
+                  })
+                : undefined
+            }
+            onClick={
+              canInteract
+                ? (event) => {
+                    event.stopPropagation();
+                    handleSelectImageEl(event.currentTarget, rawSrc, alt ?? "");
+                  }
+                : undefined
+            }
+            onDoubleClick={
+              onImageClick
+                ? (event) => {
+                    event.stopPropagation();
+                    clearSelectedImage();
+                    onImageClick(rawSrc, alt ?? "");
+                  }
+                : undefined
+            }
             {...props}
             // 放在 {...props} 之后，确保不被 Markdown 原始属性覆盖。
             loading="eager"
             decoding="sync"
-            style={{ opacity: 0, minHeight: "96px", background: "rgba(90,125,90,0.06)", transition: "opacity 120ms ease-out" }}
+            style={{
+              opacity: 0,
+              minHeight: "96px",
+              background: "rgba(90,125,90,0.06)",
+              transition: "opacity 120ms ease-out",
+              ...(customPct !== null
+                ? { width: `${customPct}%`, height: "auto", maxHeight: "none" }
+                : undefined),
+            }}
             ref={(el) => {
               if (el && el.complete && el.naturalWidth > 0) reveal(el);
             }}
@@ -420,7 +575,7 @@ export function MarkdownPreview({
         );
       },
     }),
-    [imageBaseDir, onImageClick, t],
+    [imageBaseDir, onContentChange, onImageClick, onImageEdit, handleSelectImageEl, clearSelectedImage, t],
   );
   return (
     <TaskListContext.Provider
@@ -451,6 +606,24 @@ export function MarkdownPreview({
           </p>
         )}
       </div>
+      <InlineImageResizeOverlay
+        imageEl={selectedImage?.el ?? null}
+        containerEl={rootRef.current}
+        canResize={Boolean(onContentChange)}
+        widthPercent={selectedImage?.widthPercent ?? null}
+        onCommitWidth={handleCommitImageWidth}
+        onPreview={
+          selectedImage && onImageClick
+            ? () => onImageClick(selectedImage.rawSrc, selectedImage.alt)
+            : undefined
+        }
+        onEdit={
+          selectedImage && onImageEdit
+            ? () => onImageEdit(selectedImage.rawSrc, selectedImage.alt)
+            : undefined
+        }
+        onClose={clearSelectedImage}
+      />
     </TaskListContext.Provider>
   );
 }
