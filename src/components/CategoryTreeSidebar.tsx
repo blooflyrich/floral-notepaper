@@ -122,6 +122,7 @@ export function NoteListCard({
     let locked: "none" | "horizontal" | "vertical" = "none";
     let startX = 0;
     let startY = 0;
+    let startTime = 0;
     let baseOffset = 0;
     let currentOffset = 0;
 
@@ -132,6 +133,7 @@ export function NoteListCard({
       locked = "none";
       startX = touch.clientX;
       startY = touch.clientY;
+      startTime = performance.now();
       baseOffset = swipedOpenRef.current ? -SWIPE_ACTION_WIDTH : 0;
       currentOffset = baseOffset;
     };
@@ -143,9 +145,10 @@ export function NoteListCard({
       const dy = touch.clientY - startY;
 
       if (locked === "none") {
-        if (Math.hypot(dx, dy) < 8) return;
-        if (Math.abs(dx) >= Math.abs(dy) * 1.15) {
-          // 未展开时右滑不抢手势；已展开时允许右滑关闭
+        if (Math.hypot(dx, dy) < 7) return;
+        const axisRatio = swipedOpenRef.current ? 0.8 : 1.15;
+        if (Math.abs(dx) >= Math.abs(dy) * axisRatio) {
+          // 未展开时右滑不抢手势；已展开时允许极顺滑地右滑关闭
           if (!swipedOpenRef.current && dx > 0) {
             locked = "vertical";
             return;
@@ -173,7 +176,16 @@ export function NoteListCard({
       locked = "none";
       if (!wasHorizontal) return;
 
-      const shouldOpen = currentOffset <= -52;
+      const delta = currentOffset - baseOffset;
+      const elapsed = Math.max(1, performance.now() - startTime);
+      const velocity = Math.abs(delta) / elapsed;
+      const wasOpen = baseOffset < 0;
+
+      // 方向感知 + 轻滑速度感知：左滑展开利落，右滑收起轻轻一拨立刻归位不碍手
+      const shouldOpen = wasOpen
+        ? !(delta >= 26 || (delta >= 12 && velocity >= 0.18) || currentOffset > -SWIPE_ACTION_WIDTH + 28)
+        : currentOffset <= -48 || (delta <= -22 && velocity >= 0.25);
+
       setDragOffset(null);
       onSwipeOpenChangeRef.current?.(shouldOpen ? note.id : null);
       window.setTimeout(() => {
@@ -194,6 +206,7 @@ export function NoteListCard({
   }, [swipeEnabled, note.id]);
 
   const translateX = dragOffset !== null ? dragOffset : swipedOpen ? -SWIPE_ACTION_WIDTH : 0;
+  const revealSwipeActions = swipedOpen || (dragOffset !== null && dragOffset < -1);
   const showThumb = Boolean(coverUrl && !thumbFailed);
 
   const cardInner = (
@@ -222,7 +235,7 @@ export function NoteListCard({
               transition:
                 dragOffset !== null
                   ? "none"
-                  : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
               willChange: "transform",
             }
           : undefined
@@ -231,9 +244,13 @@ export function NoteListCard({
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
       } ${
         isSelected
-          ? "bg-bamboo-mist/90 ring-1 ring-bamboo/18 shadow-[0_1px_2px_var(--color-shadow)]"
+          ? swipeEnabled
+            ? "bg-bamboo-mist ring-1 ring-bamboo/20 shadow-[0_1px_2px_var(--color-shadow)]"
+            : "bg-bamboo-mist/90 ring-1 ring-bamboo/18 shadow-[0_1px_2px_var(--color-shadow)]"
           : isHovered
-            ? "bg-paper-warm/85"
+            ? swipeEnabled
+              ? "bg-paper-warm"
+              : "bg-paper-warm/85"
             : swipeEnabled
               ? "bg-paper"
               : "bg-transparent hover:bg-paper-warm/65"
@@ -331,8 +348,14 @@ export function NoteListCard({
   return (
     <div className="relative overflow-hidden rounded-xl">
       <div
-        className="absolute inset-y-0 right-0 flex items-stretch gap-1 pl-2 pr-1 py-0.5"
-        style={{ width: `${SWIPE_ACTION_WIDTH}px` }}
+        aria-hidden={!revealSwipeActions}
+        className="absolute inset-y-0 right-0 flex items-stretch gap-1 pl-2 pr-1 py-0.5 transition-opacity duration-120"
+        style={{
+          width: `${SWIPE_ACTION_WIDTH}px`,
+          opacity: revealSwipeActions ? 1 : 0,
+          visibility: revealSwipeActions ? "visible" : "hidden",
+          pointerEvents: swipedOpen ? "auto" : "none",
+        }}
       >
         <button
           type="button"

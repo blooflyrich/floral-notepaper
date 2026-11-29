@@ -200,7 +200,12 @@ impl SyncRuntime {
 
     /// 手动触发一轮同步并**返回真实结果**（前端据此显示成功/失败，不再是空转）。
     pub async fn trigger(&self) -> crate::sync::model::SyncResult {
-        self.engine.run_round().await
+        let _ = self.app.emit("sync-started", ());
+        let result = self.engine.run_round().await;
+        let _ = self
+            .app
+            .emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
+        result
     }
 
     /// 本地笔记发生变更时调用：总开关开启则去抖后自动触发一轮同步。
@@ -414,6 +419,7 @@ impl SyncRuntime {
 /// 在 Tokio 运行时中跑一轮主动同步（所有触发入口共用）。
 fn spawn_round(engine: Arc<Engine>, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let _ = app.emit("sync-started", ());
         let result = engine.run_round().await;
         let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
     });
@@ -533,9 +539,14 @@ fn spawn_accept_loop(
             let paired_slot = Arc::new(std::sync::Mutex::new(None));
             let mut secure =
                 MultiKeySecureChannel::wrap_tagged(channel, tagged_keys, Some(paired_slot.clone()));
+            let _ = app.emit("sync-started", ());
             let result = engine
                 .serve_incoming_checked(&mut secure, &expected_peer, Some(paired_slot.clone()))
                 .await;
+            let _ = app.emit(
+                "sync-progress",
+                serde_json::to_string(&result).unwrap_or_default(),
+            );
 
             // 若本轮通过 6 位配对码成功信任了新设备，立即消费该配对码并通知前端刷新
             if paired_slot.lock().ok().and_then(|g| g.clone()).is_some() {

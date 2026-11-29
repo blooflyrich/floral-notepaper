@@ -2,6 +2,10 @@ export type ViewMode = "edit" | "split" | "preview";
 
 export type ThemeOption = "light" | "dark" | "system";
 
+export type PaperThemeId = "xuan" | "frost" | "bamboo-mist" | "parchment-dark" | "pine-ink";
+
+export type ReadingWidth = "comfortable" | "full";
+
 export type TileColorMode = "system" | "custom";
 export type BackgroundFit = "cover" | "contain" | "repeat";
 
@@ -17,6 +21,8 @@ export interface AppConfig {
   tileColor: string;
   tileColorMode: TileColorMode;
   theme: ThemeOption;
+  paperTheme?: PaperThemeId;
+  readingWidth?: ReadingWidth;
   fontSize: number;
   surfaceFontSize: number;
   tabIndentSize: number;

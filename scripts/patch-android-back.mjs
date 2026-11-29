@@ -869,6 +869,30 @@ class FloatingBubbleBridge(
   fun openQuickScreenshotSettings() {
     FloralAccessibilityService.openAccessibilitySettings(activity)
   }
+
+  @JavascriptInterface
+  fun setPaperTheme(
+    paper: String,
+    paperWarm: String,
+    paperDeep: String,
+    ink: String,
+    inkSoft: String,
+    accent: String,
+    accentMist: String,
+    isDark: Boolean,
+  ) {
+    FloatingBubbleStore.saveThemePalette(
+      activity,
+      paper,
+      paperWarm,
+      paperDeep,
+      ink,
+      inkSoft,
+      accent,
+      accentMist,
+      isDark,
+    )
+  }
 }
 
 class MainActivity : TauriActivity() {
@@ -1417,6 +1441,7 @@ data class FloatingLocalNote(
   val updatedAt: String,
   val kind: String,
   val fileName: String,
+  val pinned: Boolean = false,
 )
 
 data class FloatingLoadedNoteBody(
@@ -1466,10 +1491,11 @@ object FloatingLocalNoteReader {
             updatedAt = obj.optString("updatedAt", ""),
             kind = obj.optString("kind", "markdown").ifBlank { "markdown" },
             fileName = obj.optString("fileName", ""),
+            pinned = obj.optBoolean("pinned", false),
           )
         )
       }
-      out.sortByDescending { it.updatedAt }
+      out.sortWith(compareByDescending<FloatingLocalNote> { it.pinned }.thenByDescending { it.updatedAt })
       out
     } catch (_: Throwable) {
       emptyList()
@@ -1612,6 +1638,17 @@ private class SwipeableFooterLayout(
   }
 }
 
+data class FloatingThemePalette(
+  val paper: Int,
+  val paperWarm: Int,
+  val paperDeep: Int,
+  val ink: Int,
+  val inkSoft: Int,
+  val accent: Int,
+  val accentMist: Int,
+  val isDark: Boolean,
+)
+
 object FloatingBubbleStore {
   private const val PREFS = "floral_floating_bubble"
   private const val KEY_ENABLED = "enabled"
@@ -1621,6 +1658,61 @@ object FloatingBubbleStore {
   private const val KEY_CARD_W = "card_w"
   private const val KEY_CARD_H = "card_h"
   private const val KEY_PENDING = "pending_quick_notes"
+  private const val KEY_TH_PAPER = "th_paper"
+  private const val KEY_TH_WARM = "th_warm"
+  private const val KEY_TH_DEEP = "th_deep"
+  private const val KEY_TH_INK = "th_ink"
+  private const val KEY_TH_INK_SOFT = "th_ink_soft"
+  private const val KEY_TH_ACCENT = "th_accent"
+  private const val KEY_TH_MIST = "th_mist"
+  private const val KEY_TH_DARK = "th_dark"
+
+  private fun parseHex(hex: String?, fallback: Int): Int {
+    val raw = hex?.trim().orEmpty()
+    if (raw.isEmpty()) return fallback
+    return try {
+      Color.parseColor(raw)
+    } catch (_: Throwable) {
+      fallback
+    }
+  }
+
+  fun saveThemePalette(
+    context: Context,
+    paper: String,
+    paperWarm: String,
+    paperDeep: String,
+    ink: String,
+    inkSoft: String,
+    accent: String,
+    accentMist: String,
+    isDark: Boolean,
+  ) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putString(KEY_TH_PAPER, paper)
+      .putString(KEY_TH_WARM, paperWarm)
+      .putString(KEY_TH_DEEP, paperDeep)
+      .putString(KEY_TH_INK, ink)
+      .putString(KEY_TH_INK_SOFT, inkSoft)
+      .putString(KEY_TH_ACCENT, accent)
+      .putString(KEY_TH_MIST, accentMist)
+      .putBoolean(KEY_TH_DARK, isDark)
+      .apply()
+  }
+
+  fun loadThemePalette(context: Context): FloatingThemePalette {
+    val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    return FloatingThemePalette(
+      paper = parseHex(sp.getString(KEY_TH_PAPER, null), Color.parseColor("#FAF7F0")),
+      paperWarm = parseHex(sp.getString(KEY_TH_WARM, null), Color.parseColor("#F1ECE0")),
+      paperDeep = parseHex(sp.getString(KEY_TH_DEEP, null), Color.parseColor("#E2DAC7")),
+      ink = parseHex(sp.getString(KEY_TH_INK, null), Color.parseColor("#1A1A18")),
+      inkSoft = parseHex(sp.getString(KEY_TH_INK_SOFT, null), Color.parseColor("#3D3D38")),
+      accent = parseHex(sp.getString(KEY_TH_ACCENT, null), Color.parseColor("#2D5A3D")),
+      accentMist = parseHex(sp.getString(KEY_TH_MIST, null), Color.parseColor("#E3EEE7")),
+      isDark = sp.getBoolean(KEY_TH_DARK, false),
+    )
+  }
 
   fun isEnabled(context: Context): Boolean =
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
@@ -2596,11 +2688,15 @@ class FloatingBubbleService : Service() {
       softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
     }
 
+    val th = FloatingBubbleStore.loadThemePalette(this)
+    val cardBgColor = (th.paper and 0x00FFFFFF) or 0xFA000000.toInt()
+    val hintColor = if (th.isDark) Color.parseColor("#8A857C") else Color.parseColor("#A4A298")
+
     val cardFrame = FrameLayout(this).apply {
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#FAFAF7F0"))
+        setColor(cardBgColor)
         cornerRadius = dp(18f).toFloat()
-        setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#E2DAC7"))
+        setStroke(dp(1f).coerceAtLeast(1), th.paperDeep)
       }
       elevation = dp(14f).toFloat()
       clipToOutline = true
@@ -2619,7 +2715,7 @@ class FloatingBubbleService : Service() {
       gravity = Gravity.CENTER_VERTICAL
       setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#F1ECE0"))
+        setColor(th.paperWarm)
         cornerRadii = floatArrayOf(
           dp(18f).toFloat(), dp(18f).toFloat(),
           dp(18f).toFloat(), dp(18f).toFloat(),
@@ -2630,12 +2726,12 @@ class FloatingBubbleService : Service() {
 
     val backNotesBtn = TextView(this).apply {
       text = "‹ 笔记"
-      setTextColor(Color.parseColor("#2D5A3D"))
+      setTextColor(th.accent)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       typeface = Typeface.DEFAULT_BOLD
       setPadding(dp(8f), dp(4f), dp(9f), dp(4f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#E3EEE7"))
+        setColor(th.accentMist)
         cornerRadius = dp(8f).toFloat()
       }
       setOnClickListener { switchCardPage(PAGE_LIST) }
@@ -2650,7 +2746,7 @@ class FloatingBubbleService : Service() {
 
     val hTitle = TextView(this).apply {
       text = "花笺悬浮窗"
-      setTextColor(Color.parseColor("#3D3D38"))
+      setTextColor(th.inkSoft)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.DEFAULT_BOLD
       isSingleLine = true
@@ -2660,13 +2756,13 @@ class FloatingBubbleService : Service() {
 
     fun makeHeaderBtn(label: String, highlight: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
       text = label
-      setTextColor(if (highlight) Color.WHITE else Color.parseColor("#5C5B54"))
+      setTextColor(if (highlight) Color.WHITE else th.inkSoft)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
       typeface = if (highlight) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
       gravity = Gravity.CENTER
       setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
       background = GradientDrawable().apply {
-        setColor(if (highlight) Color.parseColor("#2D5A3D") else Color.parseColor("#E6E0D0"))
+        setColor(if (highlight) th.accent else th.paperDeep)
         cornerRadius = dp(8f).toFloat()
       }
       setOnClickListener { onClick() }
@@ -2801,7 +2897,7 @@ class FloatingBubbleService : Service() {
     })
 
     editorPage.addView(mediaBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    editorPage.addView(View(this).apply { setBackgroundColor(Color.parseColor("#EAE3D3")) },
+    editorPage.addView(View(this).apply { setBackgroundColor(th.paperDeep) },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f).coerceAtLeast(1)))
 
     // 3. 主体编辑区（weight=1f 随悬浮窗高度自由拉伸）
@@ -2813,8 +2909,8 @@ class FloatingBubbleService : Service() {
     val titleEdit = EditText(this).apply {
       hint = "标题（可选，默认取首行）"
       setText(draftTitle)
-      setTextColor(Color.parseColor("#1A1A18"))
-      setHintTextColor(Color.parseColor("#A4A298"))
+      setTextColor(th.ink)
+      setHintTextColor(hintColor)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
       typeface = Typeface.DEFAULT_BOLD
       isSingleLine = true
@@ -2824,7 +2920,7 @@ class FloatingBubbleService : Service() {
     cardTitleInput = titleEdit
     contentBox.addView(titleEdit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-    contentBox.addView(View(this).apply { setBackgroundColor(Color.parseColor("#EFE9DB")) },
+    contentBox.addView(View(this).apply { setBackgroundColor(th.paperDeep) },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f).coerceAtLeast(1)))
 
     // 打开含图片/录音的已有笔记时展示无损只读摘要卡，下方输入直接追加到笔记末尾
@@ -2833,17 +2929,17 @@ class FloatingBubbleService : Service() {
       visibility = View.GONE
       setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#F2ECE0"))
+        setColor(th.paperWarm)
         cornerRadius = dp(10f).toFloat()
       }
     }
     val previewMeta = TextView(this).apply {
-      setTextColor(Color.parseColor("#2D5A3D"))
+      setTextColor(th.accent)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
       typeface = Typeface.DEFAULT_BOLD
     }
     val previewBody = TextView(this).apply {
-      setTextColor(Color.parseColor("#6B6A62"))
+      setTextColor(th.inkSoft)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
       maxLines = 3
       setPadding(0, dp(3f), 0, 0)
@@ -2863,8 +2959,8 @@ class FloatingBubbleService : Service() {
     val bodyEdit = EditText(this).apply {
       hint = "随手记录想法，不打断当前页面…"
       setText(draftBody)
-      setTextColor(Color.parseColor("#2E2E2A"))
-      setHintTextColor(Color.parseColor("#A4A298"))
+      setTextColor(th.inkSoft)
+      setHintTextColor(hintColor)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       gravity = Gravity.TOP or Gravity.START
       inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -2966,12 +3062,12 @@ class FloatingBubbleService : Service() {
 
     footerRow.addView(TextView(this).apply {
       text = "📸 截屏插图"
-      setTextColor(Color.parseColor("#2D5A3D"))
+      setTextColor(th.accent)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       typeface = Typeface.DEFAULT_BOLD
       setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#E6F0EA"))
+        setColor(th.accentMist)
         cornerRadius = dp(99f).toFloat()
       }
       setOnClickListener { triggerScreenshotCapture(fromCard = true) }
@@ -2981,7 +3077,7 @@ class FloatingBubbleService : Service() {
 
     footerRow.addView(TextView(this).apply {
       text = "清空"
-      setTextColor(Color.parseColor("#8A8A80"))
+      setTextColor(hintColor)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       setPadding(dp(8f), dp(7f), dp(8f), dp(7f))
       setOnClickListener {
@@ -3005,7 +3101,7 @@ class FloatingBubbleService : Service() {
       typeface = Typeface.DEFAULT_BOLD
       setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#2D5A3D"))
+        setColor(th.accent)
         cornerRadius = dp(99f).toFloat()
       }
       setOnClickListener { saveFloatingDraftInPlace() }
@@ -3039,13 +3135,13 @@ class FloatingBubbleService : Service() {
     val searchBox = EditText(this).apply {
       hint = "🔍 搜索其他笔记标题或内容…"
       setText(listSearchQuery)
-      setTextColor(Color.parseColor("#1A1A18"))
-      setHintTextColor(Color.parseColor("#9C9A90"))
+      setTextColor(th.ink)
+      setHintTextColor(hintColor)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
       isSingleLine = true
       setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#EFEAE0"))
+        setColor(th.paperWarm)
         cornerRadius = dp(10f).toFloat()
       }
       addTextChangedListener(object : TextWatcher {
@@ -3318,15 +3414,18 @@ class FloatingBubbleService : Service() {
       })
       return
     }
+    val th = FloatingBubbleStore.loadThemePalette(this)
+    val itemBg = if (th.isDark) th.paperWarm else Color.WHITE
+    val subColor = if (th.isDark) Color.parseColor("#9B958C") else Color.parseColor("#75736A")
     for (note in filtered) {
       val isSelected = note.id == editingNoteId
       val row = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
         background = GradientDrawable().apply {
-          setColor(if (isSelected) Color.parseColor("#E6F0EA") else Color.parseColor("#FFFFFF"))
+          setColor(if (isSelected) th.accentMist else itemBg)
           cornerRadius = dp(11f).toFloat()
-          setStroke(dp(1f).coerceAtLeast(1), if (isSelected) Color.parseColor("#9CC2AA") else Color.parseColor("#ECE6D8"))
+          setStroke(dp(1f).coerceAtLeast(1), if (isSelected) th.accent else th.paperDeep)
         }
         setOnClickListener { openExistingNoteInCard(note) }
       }
@@ -3334,9 +3433,10 @@ class FloatingBubbleService : Service() {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
       }
+      val baseTitle = note.title.ifBlank { note.preview.take(18).ifBlank { "无标题笔记" } }
       topRow.addView(TextView(this).apply {
-        text = note.title.ifBlank { note.preview.take(18).ifBlank { "无标题笔记" } }
-        setTextColor(Color.parseColor("#1A1A18"))
+        text = if (note.pinned) "📌 $baseTitle" else baseTitle
+        setTextColor(th.ink)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         typeface = Typeface.DEFAULT_BOLD
         isSingleLine = true
@@ -3345,7 +3445,7 @@ class FloatingBubbleService : Service() {
       if (shortTime.isNotEmpty()) {
         topRow.addView(TextView(this).apply {
           text = shortTime
-          setTextColor(Color.parseColor("#9E9C92"))
+          setTextColor(subColor)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
           setPadding(dp(6f), 0, 0, 0)
         })
@@ -3355,7 +3455,7 @@ class FloatingBubbleService : Service() {
       if (note.category.isNotBlank()) {
         row.addView(TextView(this).apply {
           text = "📁 \${note.category}"
-          setTextColor(Color.parseColor("#2D5A3D"))
+          setTextColor(th.accent)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
           setPadding(0, dp(2f), 0, 0)
           isSingleLine = true
@@ -3365,7 +3465,7 @@ class FloatingBubbleService : Service() {
       if (previewLine.isNotEmpty()) {
         row.addView(TextView(this).apply {
           text = previewLine
-          setTextColor(Color.parseColor("#75736A"))
+          setTextColor(subColor)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
           maxLines = 2
           setPadding(0, dp(3f), 0, 0)

@@ -17,6 +17,8 @@ import {
 import type {
   AppConfig,
   BackgroundFit,
+  PaperThemeId,
+  ReadingWidth,
   ThemeOption,
   TileColorMode,
   ViewMode,
@@ -29,7 +31,12 @@ import {
 } from "../features/settings/shortcutRecorder";
 import { useShortcutRecorder } from "../features/settings/useShortcutRecorder";
 import { DEFAULT_TILE_COLOR, normalizeTileColor } from "../features/settings/tileColor";
-import { applyTheme, watchSystemTheme } from "../features/settings/theme";
+import {
+  PAPER_THEMES,
+  applyTheme,
+  normalizePaperTheme,
+  watchSystemTheme,
+} from "../features/settings/theme";
 import { LOCALE_OPTIONS } from "../locales/locale-whitelist";
 import { SlidingButtonGroup } from "./SlidingButtonGroup";
 
@@ -177,7 +184,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
       </div>
 
       <div className="flex-1 overflow-y-auto scrollbar-hidden px-4 py-4 space-y-5">
-        <section className="space-y-2">
+        <section className="space-y-2.5">
           <label className="block text-[11px] font-body text-ink-faint">
             {t("settings.theme.label", { defaultValue: "主题" })}
           </label>
@@ -185,12 +192,95 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             options={themeOptions}
             value={config.theme}
             onChange={(v: ThemeOption) => {
+              const currentPaper = normalizePaperTheme(config.paperTheme);
               setConfigValue("theme", v);
-              applyTheme(v);
-              watchSystemTheme(v);
+              applyTheme(v, currentPaper);
+              watchSystemTheme(v, currentPaper);
             }}
           />
+          <div className="pt-1 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-body text-ink-faint">
+                {t("settings.paperTheme.label", { defaultValue: "东方纸色" })}
+              </span>
+              <span className="text-[10px] font-body text-ink-ghost">
+                {capabilities.mobile
+                  ? "同步联动悬浮窗"
+                  : "同步联动桌面便签"}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {PAPER_THEMES.map((palette) => {
+                const activePaper = normalizePaperTheme(config.paperTheme);
+                const isSelected = activePaper === palette.id;
+                return (
+                  <button
+                    key={palette.id}
+                    type="button"
+                    onClick={() => {
+                      const nextMode: ThemeOption = palette.mode;
+                      onChange({
+                        ...config,
+                        theme: nextMode,
+                        paperTheme: palette.id as PaperThemeId,
+                      });
+                      applyTheme(nextMode, palette.id);
+                      watchSystemTheme(nextMode, palette.id);
+                    }}
+                    title={`${palette.name} · ${palette.subtitle}`}
+                    className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-xl border transition-all cursor-pointer ${
+                      isSelected
+                        ? "border-bamboo bg-bamboo-mist/70 shadow-xs"
+                        : "border-paper-deep/45 bg-paper-warm/40 hover:border-bamboo/35"
+                    }`}
+                  >
+                    <span
+                      className="w-6 h-6 rounded-full flex items-center justify-center border shadow-xs relative overflow-hidden"
+                      style={{
+                        backgroundColor: palette.paper,
+                        borderColor: palette.paperDeep,
+                      }}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full"
+                        style={{ backgroundColor: palette.accent }}
+                      />
+                    </span>
+                    <span
+                      className={`text-[10px] font-body leading-none ${
+                        isSelected ? "text-bamboo font-medium" : "text-ink-soft"
+                      }`}
+                    >
+                      {palette.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </section>
+
+        {capabilities.desktopFeatures && (
+          <section className="space-y-2">
+            <label className="block text-[11px] font-body text-ink-faint">
+              {t("settings.readingWidth.label", { defaultValue: "正文阅读版心" })}
+            </label>
+            <SlidingButtonGroup
+              options={[
+                {
+                  value: "comfortable" as ReadingWidth,
+                  label: t("settings.readingWidth.comfortable", { defaultValue: "黄金版心" }),
+                },
+                {
+                  value: "full" as ReadingWidth,
+                  label: t("settings.readingWidth.full", { defaultValue: "铺满窗口" }),
+                },
+              ]}
+              value={(config.readingWidth ?? "comfortable") as ReadingWidth}
+              onChange={(v: ReadingWidth) => setConfigValue("readingWidth", v)}
+            />
+          </section>
+        )}
 
         {/* 数据目录 / 迁移文件夹是 Windows 桌面逻辑；Android 固定用应用私有目录。 */}
         {capabilities.desktopFeatures && (

@@ -22,8 +22,8 @@ function App() {
     getConfig()
       .then((config) => {
         const theme = (config.theme || "system") as ThemeOption;
-        applyTheme(theme);
-        cleanup = watchSystemTheme(theme);
+        applyTheme(theme, config.paperTheme);
+        cleanup = watchSystemTheme(theme, config.paperTheme);
         document.documentElement.style.setProperty(
           "--tab-indent-size",
           String(config.tabIndentSize ?? 2),
@@ -38,9 +38,9 @@ function App() {
     let themeCleanup = () => {};
     const unlisten = listen<AppConfig>("config-changed", (event) => {
       const theme = (event.payload.theme || "system") as ThemeOption;
-      applyTheme(theme);
+      applyTheme(theme, event.payload.paperTheme);
       themeCleanup();
-      themeCleanup = watchSystemTheme(theme);
+      themeCleanup = watchSystemTheme(theme, event.payload.paperTheme);
       document.documentElement.style.setProperty(
         "--tab-indent-size",
         String(event.payload.tabIndentSize ?? 2),

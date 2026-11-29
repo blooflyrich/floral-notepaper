@@ -25,6 +25,16 @@ interface NativeFloatingBridge {
   shareBackupFile?: (filePath: string) => boolean;
   isQuickScreenshotReady?: () => boolean;
   openQuickScreenshotSettings?: () => void;
+  setPaperTheme?: (
+    paper: string,
+    paperWarm: string,
+    paperDeep: string,
+    ink: string,
+    inkSoft: string,
+    accent: string,
+    accentMist: string,
+    isDark: boolean,
+  ) => void;
 }
 
 function getBridge(): NativeFloatingBridge | null {
@@ -86,6 +96,35 @@ export function openQuickScreenshotSettings(): void {
     getBridge()?.openQuickScreenshotSettings?.();
   } catch {
     // 忽略异常
+  }
+}
+
+export interface FloatingCardThemePalette {
+  paper: string;
+  paperWarm: string;
+  paperDeep: string;
+  ink: string;
+  inkSoft: string;
+  accent: string;
+  accentMist: string;
+  isDark: boolean;
+}
+
+/** v1.7.0：将当前东方纸色主题同步到 Android 原生悬浮窗（桌面端静默无操作）。 */
+export function syncFloatingCardTheme(palette: FloatingCardThemePalette): void {
+  try {
+    getBridge()?.setPaperTheme?.(
+      palette.paper,
+      palette.paperWarm,
+      palette.paperDeep,
+      palette.ink,
+      palette.inkSoft,
+      palette.accent,
+      palette.accentMist,
+      palette.isDark,
+    );
+  } catch {
+    // 忽略旧端无此方法的异常
   }
 }
 

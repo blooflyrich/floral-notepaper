@@ -26,8 +26,20 @@ export function normalizeTileColor(value: string | null | undefined): string {
   return DEFAULT_TILE_COLOR;
 }
 
+const PAPER_TILE_COLORS: Record<string, string> = {
+  xuan: "#f6f3ec",
+  frost: "#f6f8fb",
+  "bamboo-mist": "#eef4ef",
+  "parchment-dark": "#25211c",
+  "pine-ink": "#191b1d",
+};
+
 export function resolveSystemTileColor(): string {
   if (typeof document === "undefined") return SYSTEM_TILE_COLOR_LIGHT;
+  const paperTheme = document.documentElement.getAttribute("data-paper-theme");
+  if (paperTheme && paperTheme in PAPER_TILE_COLORS) {
+    return PAPER_TILE_COLORS[paperTheme];
+  }
   const theme = document.documentElement.getAttribute("data-theme");
   return theme === "dark" ? SYSTEM_TILE_COLOR_DARK : SYSTEM_TILE_COLOR_LIGHT;
 }

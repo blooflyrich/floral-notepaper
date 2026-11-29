@@ -32,7 +32,10 @@ import {
   normalizeViewMode,
   saveConfig,
 } from "../features/settings/api";
-import type { AppConfig, ViewMode } from "../features/settings/types";
+import type { AppConfig, PaperThemeId, ReadingWidth, ViewMode } from "../features/settings/types";
+import { applyTheme, getPaperThemeMeta, watchSystemTheme } from "../features/settings/theme";
+import { exportFullBackup, formatByteSize } from "../features/backup/api";
+import { CommandPalette } from "./CommandPalette";
 import { normalizeTileColor } from "../features/settings/tileColor";
 import { getUpdateStatus, reportInstallPreparation } from "../features/update/api";
 import {
@@ -110,7 +113,14 @@ import {
   saveOriginal,
 } from "../features/imageEditor/api";
 import "../features/imageEditor/ImageEditor.css";
-import { logError } from "../features/sync/api";
+import {
+  describeSyncResult,
+  getSyncSettings,
+  getTrustedDevices,
+  logError,
+  triggerSync,
+  type SyncResult,
+} from "../features/sync/api";
 import {
   getRuntimeCapabilities,
   useRuntimeCapabilities,
@@ -485,6 +495,24 @@ export function MainWindow({
   const [mobilePreviewCapsuleHidden, setMobilePreviewCapsuleHidden] = useState(false);
   const lastPreviewScrollTopRef = useRef(0);
   const mobileFabMenuRef = useRef<HTMLDivElement>(null);
+  /** v1.7.0：PC 端 Ctrl+K 全局全文快搜与命令面板。 */
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  /** v1.7.0：顶栏静默同步呼吸微灯状态与浮窗。 */
+  const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
+  const syncPopoverRef = useRef<HTMLDivElement>(null);
+  const [syncStatus, setSyncStatus] = useState<{
+    enabled: boolean;
+    syncing: boolean;
+    trustedCount: number;
+    lastResult: SyncResult | null;
+    lastAt: number | null;
+  }>({
+    enabled: true,
+    syncing: false,
+    trustedCount: 0,
+    lastResult: null,
+    lastAt: null,
+  });
   const [title, setTitle] = useState("");
   /** v1.2.8：当前笔记类型。plain 走富文本编辑器，图片内联显示。 */
   const [noteKind, setNoteKind] = useState<NoteKind>("markdown");
@@ -1477,6 +1505,13 @@ export function MainWindow({
       ) {
         setMobileFabMenuOpen(false);
       }
+      if (
+        !event ||
+        !syncPopoverRef.current ||
+        !syncPopoverRef.current.contains(event.target as Node)
+      ) {
+        setSyncPopoverOpen(false);
+      }
     }
 
     function handleKeyDown(event: KeyboardEvent) {
@@ -1634,15 +1669,68 @@ export function MainWindow({
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key === "s") {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         void saveCurrentNote(true);
+        return;
+      }
+      if (!isMobile && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCommandPaletteOpen((open) => !open);
       }
     }
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [saveCurrentNote]);
+  }, [isMobile, saveCurrentNote]);
+
+  /** v1.7.0：顶栏静默同步呼吸微灯——监听同步启动、结果与信任设备变化。 */
+  useEffect(() => {
+    let active = true;
+    const refreshSyncMeta = () => {
+      void Promise.all([getSyncSettings(), getTrustedDevices()])
+        .then(([settings, devices]) => {
+          if (!active) return;
+          setSyncStatus((prev) => ({
+            ...prev,
+            enabled: settings.enabled,
+            trustedCount: devices.length,
+          }));
+        })
+        .catch(() => undefined);
+    };
+    refreshSyncMeta();
+
+    const unlistenStart = listen("sync-started", () => {
+      if (!active) return;
+      setSyncStatus((prev) => ({ ...prev, syncing: true }));
+    });
+    const unlistenProgress = listen<string>("sync-progress", (event) => {
+      if (!active) return;
+      let parsed: SyncResult | null = null;
+      try {
+        parsed = JSON.parse(event.payload) as SyncResult;
+      } catch {
+        parsed = null;
+      }
+      setSyncStatus((prev) => ({
+        ...prev,
+        syncing: false,
+        lastResult: parsed ?? prev.lastResult,
+        lastAt: Date.now(),
+      }));
+    });
+    const unlistenPeers = listen("sync-peers-changed", () => {
+      refreshSyncMeta();
+    });
+
+    return () => {
+      active = false;
+      void unlistenStart.then((fn) => fn());
+      void unlistenProgress.then((fn) => fn());
+      void unlistenPeers.then((fn) => fn());
+    };
+  }, []);
 
   useEffect(() => {
     if (!selectedId || saveState !== "dirty") return undefined;
@@ -2130,6 +2218,8 @@ export function MainWindow({
   backHandlerRef.current = () => {
     if (imageEditSession) { setImageEditSession(null); return true; }
     if (lightboxSession) { setLightboxSession(null); return true; }
+    if (commandPaletteOpen) { setCommandPaletteOpen(false); return true; }
+    if (syncPopoverOpen) { setSyncPopoverOpen(false); return true; }
     if (mobileMoveCategoryNoteId) { setMobileMoveCategoryNoteId(null); return true; }
     if (mobileFabMenuOpen) { setMobileFabMenuOpen(false); return true; }
     if (swipedNoteId) { setSwipedNoteId(null); return true; }
@@ -2271,6 +2361,79 @@ export function MainWindow({
     },
     [persistSettings],
   );
+
+  const handleQuickTriggerSync = useCallback(async () => {
+    setSyncStatus((prev) => ({ ...prev, syncing: true }));
+    try {
+      const result = await triggerSync();
+      setSyncStatus((prev) => ({
+        ...prev,
+        syncing: false,
+        lastResult: result,
+        lastAt: Date.now(),
+      }));
+      showToast(describeSyncResult(result), result.status === "failed" ? "error" : "info");
+    } catch (error) {
+      setSyncStatus((prev) => ({ ...prev, syncing: false }));
+      showToast(getErrorMessage(error), "error");
+    }
+  }, []);
+
+  const handleQuickSelectPaperTheme = useCallback(
+    (paperTheme: PaperThemeId) => {
+      const meta = getPaperThemeMeta(paperTheme);
+      applyTheme(meta.mode, paperTheme);
+      watchSystemTheme(meta.mode, paperTheme);
+      if (settingsConfig) {
+        handleSettingsChange({
+          ...settingsConfig,
+          theme: meta.mode,
+          paperTheme,
+        });
+      } else {
+        void getConfig()
+          .then((cfg) =>
+            handleSettingsChange({
+              ...cfg,
+              theme: meta.mode,
+              paperTheme,
+            }),
+          )
+          .catch(() => undefined);
+      }
+      showToast(`已切换纸色：${meta.name}（${meta.subtitle}）`, "info");
+    },
+    [handleSettingsChange, settingsConfig],
+  );
+
+  const handleToggleReadingWidth = useCallback(() => {
+    const current: ReadingWidth =
+      settingsConfig?.readingWidth === "full" ? "full" : "comfortable";
+    const next: ReadingWidth = current === "comfortable" ? "full" : "comfortable";
+    if (settingsConfig) {
+      handleSettingsChange({ ...settingsConfig, readingWidth: next });
+    } else {
+      void getConfig()
+        .then((cfg) => handleSettingsChange({ ...cfg, readingWidth: next }))
+        .catch(() => undefined);
+    }
+    showToast(next === "comfortable" ? "已开启黄金阅读版心（760px 居中）" : "已切换为铺满窗口", "info");
+  }, [handleSettingsChange, settingsConfig]);
+
+  const handleQuickExportBackup = useCallback(async () => {
+    try {
+      const res = await exportFullBackup(isMobile);
+      if (!res) return;
+      showToast(`备份完成（共 ${res.fileCount} 个文件，${formatByteSize(res.archiveBytes)}）`, "info");
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, [isMobile]);
+
+  const useGoldenMeasure =
+    !isMobile &&
+    renderMode !== "split" &&
+    (settingsConfig?.readingWidth ?? "comfortable") === "comfortable";
 
   const handleCloseSettings = useCallback(() => {
     setSettingsOpen(false);
@@ -3327,7 +3490,7 @@ export function MainWindow({
       <div className="relative noise-bg bg-cloud overflow-hidden flex flex-col flex-1">
         <BackgroundLayer config={settingsConfig} />
         <div
-          className={`floral-titlebar relative z-10 flex items-center justify-between h-11 bg-paper/55 backdrop-blur-[1px] border-b border-paper-deep/30 shrink-0 select-none cursor-default ${
+          className={`floral-titlebar relative z-20 flex items-center justify-between h-11 bg-paper/55 backdrop-blur-[1px] border-b border-paper-deep/30 shrink-0 select-none cursor-default ${
             isMacOS ? "pl-20 pr-5" : "pl-5 pr-0"
           }`}
           onMouseDown={handleTitleBarMouseDown}
@@ -3381,6 +3544,109 @@ export function MainWindow({
             ) : null}
           </div>
           <div className="flex items-center">
+            <div ref={syncPopoverRef} className="relative flex items-center">
+              <button
+                type="button"
+                onClick={() => setSyncPopoverOpen((open) => !open)}
+                className="w-8 h-11 flex items-center justify-center hover:bg-paper-warm transition-colors cursor-pointer"
+                title={
+                  syncStatus.syncing
+                    ? "局域网同步中…"
+                    : !syncStatus.enabled
+                      ? "局域网同步已关闭"
+                      : syncStatus.lastResult
+                        ? describeSyncResult(syncStatus.lastResult)
+                        : syncStatus.trustedCount > 0
+                          ? `局域网同步就绪（已配对 ${syncStatus.trustedCount} 台设备）`
+                          : "局域网同步待配对"
+                }
+                aria-label="同步状态"
+              >
+                <span
+                  className={`w-[6.5px] h-[6.5px] rounded-full transition-colors ${
+                    syncStatus.syncing
+                      ? "bg-bamboo animate-sync-breathe"
+                      : !syncStatus.enabled
+                        ? "bg-amber-500/70"
+                        : syncStatus.lastResult?.status === "failed" ||
+                            syncStatus.lastResult?.status === "aborted"
+                          ? "bg-red-400/85"
+                          : syncStatus.trustedCount > 0
+                            ? "bg-bamboo/65"
+                            : "bg-ink-ghost/55"
+                  }`}
+                />
+              </button>
+              {syncPopoverOpen && (
+                <div
+                  className="animate-menu-enter absolute right-0 top-full mt-1.5 z-50 w-64 rounded-xl bg-paper/96 backdrop-blur-md border border-paper-deep/65 shadow-[0_12px_32px_rgba(0,0,0,0.16)] p-3 space-y-2.5"
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          syncStatus.syncing
+                            ? "bg-bamboo animate-sync-breathe"
+                            : !syncStatus.enabled
+                              ? "bg-amber-500"
+                              : syncStatus.lastResult?.status === "failed"
+                                ? "bg-red-400"
+                                : syncStatus.trustedCount > 0
+                                  ? "bg-bamboo"
+                                  : "bg-ink-ghost"
+                        }`}
+                      />
+                      <span className="text-[12px] font-display font-medium text-ink truncate">
+                        {syncStatus.syncing
+                          ? "局域网同步中…"
+                          : !syncStatus.enabled
+                            ? "同步已关闭"
+                            : syncStatus.trustedCount > 0
+                              ? `已配对 ${syncStatus.trustedCount} 台设备`
+                              : "局域网同步待配对"}
+                      </span>
+                    </div>
+                    {syncStatus.lastAt && (
+                      <span className="text-[10px] font-mono text-ink-ghost tabular-nums shrink-0">
+                        {new Date(syncStatus.lastAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-ink-faint leading-relaxed">
+                    {syncStatus.lastResult
+                      ? describeSyncResult(syncStatus.lastResult)
+                      : syncStatus.enabled
+                        ? "同一 WiFi 下后台自动静默同步，无需云端与账号。"
+                        : "可在设置中重新开启局域网同步。"}
+                  </p>
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={syncStatus.syncing || !syncStatus.enabled}
+                      onClick={() => void handleQuickTriggerSync()}
+                      className="flex-1 h-7 rounded-lg bg-bamboo text-cloud text-[11px] font-medium hover:bg-bamboo-light transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      {syncStatus.syncing ? "同步中…" : "立即同步"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSyncPopoverOpen(false);
+                        void handleOpenSettings();
+                      }}
+                      className="h-7 px-2.5 rounded-lg border border-paper-deep/60 text-[11px] text-ink-soft hover:text-bamboo hover:border-bamboo/40 transition-colors cursor-pointer"
+                    >
+                      设置
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             {isMobile && mobilePane === "list" && (
               <button
                 type="button"
@@ -3635,7 +3901,7 @@ export function MainWindow({
                       placeholder={t("main.sidebar.searchPlaceholder", { defaultValue: "搜索笔记…" })}
                       className="flex-1 text-[12px] font-body text-ink placeholder:text-ink-ghost/60 bg-transparent"
                     />
-                    {searchQuery && (
+                    {searchQuery ? (
                       <button
                         onClick={() => setSearchQuery("")}
                         className="text-ink-ghost hover:text-ink-faint transition-colors cursor-pointer"
@@ -3652,6 +3918,15 @@ export function MainWindow({
                         >
                           <path d="M18 6L6 18M6 6l12 12" />
                         </svg>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCommandPaletteOpen(true)}
+                        className="px-1.5 py-[1px] rounded bg-paper-deep/55 text-[9.5px] font-mono text-ink-faint hover:text-bamboo hover:bg-bamboo-mist transition-colors cursor-pointer shrink-0"
+                        title="打开全局快搜与命令面板（Ctrl+K）"
+                      >
+                        {isMacOS ? "⌘K" : "Ctrl K"}
                       </button>
                     )}
                   </div>
@@ -4289,7 +4564,19 @@ export function MainWindow({
 
           {/* v1.3.1：min-h-0 让 flex 子项能收缩，否则长正文会把整列撑开，overflow 不生效。 */}
           <div ref={editorPaneRef} className="floral-editor-pane relative flex-1 flex flex-col min-w-0 min-h-0">
-            <div className="floral-editor-toolbar flex items-center justify-between gap-2 px-3 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20 overflow-x-auto">
+            <div
+              className="floral-editor-toolbar flex items-center justify-between gap-2 px-3 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20 overflow-x-auto"
+              data-scroll-hidden={
+                isMobile &&
+                mobilePane === "editor" &&
+                !isPlainNote &&
+                renderMode === "preview" &&
+                !deleteConfirm &&
+                mobilePreviewCapsuleHidden
+                  ? "true"
+                  : undefined
+              }
+            >
               <div className="flex items-center gap-1 shrink-0">
                 {/* v1.3.9：移动端顶栏（floral-titlebar）左上角已有返回列表按钮，
                     此处仅桌面端显示侧栏折叠按钮与分隔线，避免手机端左上角出现两个重复回退箭头。 */}
@@ -4492,6 +4779,50 @@ export function MainWindow({
                     <span>收起悬浮球</span>
                   </button>
                 )}
+                {!isMobile && renderMode !== "split" && (
+                  <button
+                    type="button"
+                    onClick={handleToggleReadingWidth}
+                    className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer shrink-0 ${
+                      useGoldenMeasure
+                        ? "text-bamboo bg-bamboo-mist/60 hover:bg-bamboo-mist"
+                        : "text-ink-ghost hover:text-ink-soft hover:bg-paper-warm"
+                    }`}
+                    title={
+                      useGoldenMeasure
+                        ? "当前：黄金阅读版心（点击铺满窗口）"
+                        : "当前：铺满窗口（点击切换黄金阅读版心）"
+                    }
+                    aria-label="切换阅读版心"
+                  >
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      {useGoldenMeasure ? (
+                        <>
+                          <line x1="6" y1="5" x2="6" y2="19" />
+                          <line x1="18" y1="5" x2="18" y2="19" />
+                          <line x1="9.5" y1="9" x2="14.5" y2="9" />
+                          <line x1="9.5" y1="12" x2="14.5" y2="12" />
+                          <line x1="9.5" y1="15" x2="13" y2="15" />
+                        </>
+                      ) : (
+                        <>
+                          <line x1="3" y1="6" x2="21" y2="6" />
+                          <line x1="3" y1="12" x2="21" y2="12" />
+                          <line x1="3" y1="18" x2="17" y2="18" />
+                        </>
+                      )}
+                    </svg>
+                  </button>
+                )}
                 {!(isMobile && isPlainNote) && (
                   <SlidingButtonGroup
                     options={isMobile ? mobileViewModeOptions : viewModeOptions}
@@ -4507,68 +4838,70 @@ export function MainWindow({
               key={noteTransitionKey}
               className="animate-note-enter px-6 pt-4 pb-2 shrink-0 border-b border-paper-deep/15"
             >
-              <input
-                type="text"
-                value={title}
-                onChange={(event) => {
-                  setTitle(event.target.value);
-                  markDirty();
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    if (isPlainNote) richEditorRef.current?.focus();
-                    else contentRef.current?.focus();
-                  }
-                }}
-                placeholder={t("common.untitledNote", { defaultValue: "无标题笔记" })}
-                disabled={!selectedId}
-                className="w-full text-[20px] font-display font-bold text-ink placeholder:text-ink-ghost/50 tracking-wide disabled:opacity-60"
-              />
-              <div className="floral-note-meta flex items-center gap-3 mt-1.5">
-                <span className="text-[10px] text-ink-ghost font-mono tabular-nums truncate max-w-[200px]">
-                  {selectedExternalFile
-                    ? t("main.externalFile.label", {
-                        path: selectedExternalFile.filePath,
-                        defaultValue: "外部文件 · {{path}}",
-                      })
-                    : selectedNote
-                      ? `${formatShortDate(selectedNote.updatedAt)} ${formatTime(selectedNote.updatedAt)}`
-                      : "--"}
-                </span>
-                <span className="text-[10px] text-ink-ghost/40">·</span>
-                <span className="text-[10px] text-ink-ghost font-mono tabular-nums">
-                  {t("common.wordCount", { count: charCount, defaultValue: "{{count}} 字" })}
-                </span>
-                <span className="text-[10px] text-ink-ghost/40">·</span>
-                <span
-                  key={saveState}
-                  className={`text-[10px] font-mono tabular-nums animate-status-fade ${
-                    saveState === "error"
-                      ? "text-red-400"
-                      : saveState === "dirty"
-                        ? "text-amber-500/70"
-                        : "text-bamboo/60"
-                  }`}
-                >
-                  {saveStateLabel[saveState]}
-                </span>
-                {selectedNote?.pinned && !isExternal && (
-                  <>
-                    <span className="text-[10px] text-ink-ghost/40">·</span>
-                    <button
-                      type="button"
-                      onClick={() => void handleTogglePin(selectedNote.id)}
-                      className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/80 text-bamboo text-[10px] font-body cursor-pointer hover:bg-bamboo/15 transition-colors"
-                      title={t("noteMenu.unpin", { defaultValue: "取消置顶" })}
-                    >
-                      <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" className="-rotate-12">
-                        <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
-                      </svg>
-                      <span>{t("main.pinned.badge", { defaultValue: "已置顶" })}</span>
-                    </button>
-                  </>
-                )}
+              <div className={useGoldenMeasure ? "max-w-[760px] mx-auto w-full" : "w-full"}>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(event) => {
+                    setTitle(event.target.value);
+                    markDirty();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      if (isPlainNote) richEditorRef.current?.focus();
+                      else contentRef.current?.focus();
+                    }
+                  }}
+                  placeholder={t("common.untitledNote", { defaultValue: "无标题笔记" })}
+                  disabled={!selectedId}
+                  className="w-full text-[21px] font-serif font-bold text-ink placeholder:text-ink-ghost/50 tracking-wide disabled:opacity-60"
+                />
+                <div className="floral-note-meta flex items-center gap-3 mt-1.5">
+                  <span className="text-[10px] text-ink-ghost font-mono tabular-nums truncate max-w-[200px]">
+                    {selectedExternalFile
+                      ? t("main.externalFile.label", {
+                          path: selectedExternalFile.filePath,
+                          defaultValue: "外部文件 · {{path}}",
+                        })
+                      : selectedNote
+                        ? `${formatShortDate(selectedNote.updatedAt)} ${formatTime(selectedNote.updatedAt)}`
+                        : "--"}
+                  </span>
+                  <span className="text-[10px] text-ink-ghost/40">·</span>
+                  <span className="text-[10px] text-ink-ghost font-mono tabular-nums">
+                    {t("common.wordCount", { count: charCount, defaultValue: "{{count}} 字" })}
+                  </span>
+                  <span className="text-[10px] text-ink-ghost/40">·</span>
+                  <span
+                    key={saveState}
+                    className={`text-[10px] font-mono tabular-nums animate-status-fade ${
+                      saveState === "error"
+                        ? "text-red-400"
+                        : saveState === "dirty"
+                          ? "text-amber-500/70"
+                          : "text-bamboo/60"
+                    }`}
+                  >
+                    {saveStateLabel[saveState]}
+                  </span>
+                  {selectedNote?.pinned && !isExternal && (
+                    <>
+                      <span className="text-[10px] text-ink-ghost/40">·</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePin(selectedNote.id)}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/80 text-bamboo text-[10px] font-body cursor-pointer hover:bg-bamboo/15 transition-colors"
+                        title={t("noteMenu.unpin", { defaultValue: "取消置顶" })}
+                      >
+                        <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" className="-rotate-12">
+                          <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
+                        </svg>
+                        <span>{t("main.pinned.badge", { defaultValue: "已置顶" })}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -4771,6 +5104,7 @@ export function MainWindow({
                               : "overflow-hidden"
                           }`}
                         >
+                        <div className={useGoldenMeasure ? "max-w-[760px] mx-auto w-full h-full" : "w-full h-full"}>
                         {isPlainNote ? (
                           <RichTextEditor
                             key={selectedId ?? "empty"}
@@ -4849,6 +5183,7 @@ export function MainWindow({
                           />
                         )}
                         </div>
+                        </div>
                         {/* v1.3.4：遮罩 portal 到 body 才能覆盖「列表页 → 编辑器」
                             的整个视口。v1.3.2/1.3.3 挂在编辑器 pane 内，列表页时
                             根本不在渲染树，切换瞬间会露出上一篇笔记的内容 0.几秒。 */}
@@ -4868,26 +5203,46 @@ export function MainWindow({
 
                   {!isPlainNote && renderMode === "split" && (
                     <div
-                      className={`w-1.5 shrink-0 cursor-col-resize group relative flex items-center justify-center ${isResizingSplit ? "bg-bamboo/30" : "hover:bg-bamboo/20"} transition-colors`}
+                      className={`w-2.5 shrink-0 cursor-col-resize group relative flex items-center justify-center transition-colors ${
+                        isResizingSplit ? "bg-bamboo/18" : "hover:bg-bamboo/10"
+                      }`}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         setIsResizingSplit(true);
                       }}
                     >
+                      {/* 常驻清晰的宣纸/竹青中缝界线，分栏左右边界一目了然 */}
                       <div
-                        className={`absolute inset-y-0 -left-1.5 -right-1.5 ${isResizingSplit ? "" : "group-hover:bg-bamboo/5"}`}
+                        className={`w-px h-full transition-colors duration-150 ${
+                          isResizingSplit
+                            ? "bg-bamboo/75"
+                            : "bg-paper-deep group-hover:bg-bamboo/60"
+                        }`}
                       />
-                      {/* 拖拽手柄指示器 */}
-                      <div className="relative z-10 flex flex-col gap-[3px] opacity-0 group-hover:opacity-100 transition-opacity">
-                        <div className="w-[3px] h-[3px] rounded-full bg-ink-ghost/60" />
-                        <div className="w-[3px] h-[3px] rounded-full bg-ink-ghost/60" />
-                        <div className="w-[3px] h-[3px] rounded-full bg-ink-ghost/60" />
+                      <div
+                        className={`absolute inset-y-0 -left-1 -right-1 ${isResizingSplit ? "" : "group-hover:bg-bamboo/5"}`}
+                      />
+                      {/* 常驻轻柔拖拽圆点指示器 */}
+                      <div
+                        className={`absolute z-10 flex flex-col gap-[3px] px-[2px] py-1.5 rounded-full bg-paper/90 border border-paper-deep/70 transition-all duration-150 ${
+                          isResizingSplit
+                            ? "opacity-100 border-bamboo/50"
+                            : "opacity-65 group-hover:opacity-100 group-hover:border-bamboo/45"
+                        }`}
+                      >
+                        <div className={`w-[3px] h-[3px] rounded-full ${isResizingSplit ? "bg-bamboo" : "bg-ink-faint/70 group-hover:bg-bamboo"}`} />
+                        <div className={`w-[3px] h-[3px] rounded-full ${isResizingSplit ? "bg-bamboo" : "bg-ink-faint/70 group-hover:bg-bamboo"}`} />
+                        <div className={`w-[3px] h-[3px] rounded-full ${isResizingSplit ? "bg-bamboo" : "bg-ink-faint/70 group-hover:bg-bamboo"}`} />
                       </div>
                     </div>
                   )}
 
                   {!isPlainNote && (renderMode === "preview" || renderMode === "split") && (
-                    <div className="flex flex-col min-h-0 min-w-0 flex-1">
+                    <div
+                      className={`flex flex-col min-h-0 min-w-0 flex-1 ${
+                        renderMode === "split" ? "bg-paper/35" : ""
+                      }`}
+                    >
                       {renderMode === "split" && (
                         <div className="px-4 pt-2.5 pb-1 shrink-0">
                           <span className="text-[10px] text-ink-ghost/60 font-mono tracking-widest uppercase">
@@ -4904,6 +5259,7 @@ export function MainWindow({
                           renderMode === "preview" ? "pt-3" : "pt-1"
                         }`}
                       >
+                        <div className={useGoldenMeasure ? "max-w-[760px] mx-auto w-full" : "w-full"}>
                         <MarkdownPreview
                           content={deferredContent}
                           onContentChange={
@@ -4935,6 +5291,7 @@ export function MainWindow({
                             }
                           }}
                         />
+                        </div>
                       </div>
                     </div>
                   )}
@@ -5387,6 +5744,27 @@ export function MainWindow({
           </div>,
           document.body,
         )}
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        notes={notes}
+        selectedId={selectedId}
+        imageBaseDir={imageBaseDir ?? undefined}
+        paperTheme={settingsConfig?.paperTheme}
+        readingWidth={settingsConfig?.readingWidth ?? "comfortable"}
+        t={t}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectNote={(id) => void handleSelectNote(id)}
+        onNewNote={(kind) => void handleNewNote(kind)}
+        onImportNote={() => void handleImportNote()}
+        onExportBackup={() => void handleQuickExportBackup()}
+        onTriggerSync={() => void handleQuickTriggerSync()}
+        onSelectPaperTheme={handleQuickSelectPaperTheme}
+        onToggleReadingWidth={handleToggleReadingWidth}
+        onOpenCategories={openCategoryBrowser}
+        onOpenTrash={openTrash}
+        onOpenSettings={() => void handleOpenSettings()}
+      />
 
       {lightboxSession && (
         <ImageLightbox

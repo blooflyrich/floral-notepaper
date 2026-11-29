@@ -14,6 +14,18 @@
           t = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         }
         document.documentElement.setAttribute("data-theme", t);
+        var savedPaper = localStorage.getItem("paper-theme");
+        var isDarkPaper = savedPaper === "parchment-dark" || savedPaper === "pine-ink";
+        var isLightPaper = savedPaper === "xuan" || savedPaper === "frost" || savedPaper === "bamboo-mist";
+        var resolvedPaper =
+          t === "dark"
+            ? isDarkPaper
+              ? savedPaper
+              : "pine-ink"
+            : isLightPaper
+              ? savedPaper
+              : "xuan";
+        document.documentElement.setAttribute("data-paper-theme", resolvedPaper);
       })();
     </script>
     <style>

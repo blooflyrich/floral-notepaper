@@ -76,6 +76,83 @@
   --color-danger-bg: rgba(220, 38, 38, 0.15);
 }
 
+/* v1.7.0 五套东方纸色主题：宣纸(默认) / 霜白 / 竹露 / 暖羊皮 / 松烟墨 */
+:root[data-paper-theme="frost"] {
+  --color-paper: #f6f8fb;
+  --color-paper-warm: #edf1f7;
+  --color-paper-deep: #dde4ee;
+  --color-ink: #18202b;
+  --color-ink-soft: #394452;
+  --color-ink-faint: #7d8999;
+  --color-ink-ghost: #adb6c4;
+  --color-bamboo: #2b5b7a;
+  --color-bamboo-light: #3b7499;
+  --color-bamboo-mist: #e4eef5;
+  --color-bamboo-glow: #d2e4f0;
+  --color-stone: #647182;
+  --color-cloud: #ffffff;
+  --color-shadow: rgba(24, 32, 43, 0.06);
+  --color-shadow-deep: rgba(24, 32, 43, 0.12);
+  --color-danger-bg: #fef2f2;
+}
+
+:root[data-paper-theme="bamboo-mist"] {
+  --color-paper: #eef4ef;
+  --color-paper-warm: #e3ede5;
+  --color-paper-deep: #cfe0d3;
+  --color-ink: #1a241d;
+  --color-ink-soft: #384a3d;
+  --color-ink-faint: #748879;
+  --color-ink-ghost: #a4b6a8;
+  --color-bamboo: #24593c;
+  --color-bamboo-light: #31734f;
+  --color-bamboo-mist: #dcebe0;
+  --color-bamboo-glow: #c8e0cf;
+  --color-stone: #5c7061;
+  --color-cloud: #f8fcf9;
+  --color-shadow: rgba(26, 36, 29, 0.06);
+  --color-shadow-deep: rgba(26, 36, 29, 0.12);
+  --color-danger-bg: #fef2f2;
+}
+
+:root[data-paper-theme="parchment-dark"] {
+  --color-paper: #25211c;
+  --color-paper-warm: #302b24;
+  --color-paper-deep: #423b32;
+  --color-ink: #ece5d8;
+  --color-ink-soft: #c2b9aa;
+  --color-ink-faint: #9a9184;
+  --color-ink-ghost: #756d62;
+  --color-bamboo: #68b584;
+  --color-bamboo-light: #7cc998;
+  --color-bamboo-mist: #223328;
+  --color-bamboo-glow: #2b4233;
+  --color-stone: #8f8679;
+  --color-cloud: #1e1b17;
+  --color-shadow: rgba(0, 0, 0, 0.34);
+  --color-shadow-deep: rgba(0, 0, 0, 0.52);
+  --color-danger-bg: rgba(220, 38, 38, 0.16);
+}
+
+:root[data-paper-theme="pine-ink"] {
+  --color-paper: #191b1d;
+  --color-paper-warm: #222528;
+  --color-paper-deep: #32363b;
+  --color-ink: #e5e7eb;
+  --color-ink-soft: #b4b9c0;
+  --color-ink-faint: #888f99;
+  --color-ink-ghost: #646b75;
+  --color-bamboo: #4faa70;
+  --color-bamboo-light: #62c285;
+  --color-bamboo-mist: #192c21;
+  --color-bamboo-glow: #213a2b;
+  --color-stone: #838a94;
+  --color-cloud: #131517;
+  --color-shadow: rgba(0, 0, 0, 0.4);
+  --color-shadow-deep: rgba(0, 0, 0, 0.6);
+  --color-danger-bg: rgba(220, 38, 38, 0.18);
+}
+
 /* Theme transition — applied briefly during theme switch for a uniform crossfade */
 html.theme-transition,
 html.theme-transition *,
@@ -995,4 +1072,61 @@ input::placeholder {
 
 .animate-sheet-up {
   animation: floral-sheet-up 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* v1.7.0：移动端预览向下滚动时工具栏丝滑隐退，多留出约 15% 阅读视野 */
+.floral-mobile .floral-editor-toolbar {
+  max-height: 48px;
+  transition:
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    border-color 180ms ease;
+}
+.floral-mobile .floral-editor-toolbar[data-scroll-hidden="true"] {
+  max-height: 0 !important;
+  height: 0 !important;
+  opacity: 0;
+  border-bottom-color: transparent !important;
+  overflow: hidden !important;
+  pointer-events: none;
+}
+
+/* v1.7.0：顶栏静默同步呼吸微灯 */
+@keyframes sync-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-bamboo) 55%, transparent);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.18);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--color-bamboo) 0%, transparent);
+    opacity: 0.72;
+  }
+}
+.animate-sync-breathe {
+  animation: sync-breathe 1.6s ease-in-out infinite;
+}
+
+/* v1.7.0：Markdown 待办复选框柔和勾选划线微动画 */
+.markdown-selectable li:has(> input[type="checkbox"]),
+.markdown-selectable li:has(> p > input[type="checkbox"]) {
+  list-style: none;
+  transition:
+    opacity 200ms ease,
+    color 200ms ease;
+}
+.markdown-selectable li:has(> input[type="checkbox"]:checked),
+.markdown-selectable li:has(> p > input[type="checkbox"]:checked) {
+  opacity: 0.56;
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--color-bamboo) 55%, transparent);
+}
+.markdown-selectable li input[type="checkbox"] {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.markdown-selectable li input[type="checkbox"]:active {
+  transform: scale(0.86);
 }

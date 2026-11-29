@@ -62,8 +62,9 @@ function dataUrlToImageFile(dataUrl: string, idx: number): File | null {
 /**
  * 统一从剪贴板 / 拖拽 DataTransfer 中提取图片文件：
  * 1. 优先读取 `items`（兼容标准桌面与浏览器）；
- * 2. 补充读取 `files`（部分 Android 输入法与 WebView 只填 `files` 或省略 MIME type）；
- * 3. 回退解析 `text/html` 中的 `<img src="data:image/...">`，避免复制图文时把图片丢掉。
+ * 2. 仅当 `items` 未产出图片时，回退读取 `files`（避免 Chromium / WebView2 同时在
+ *    `items` 与 `files` 里给出不同 `lastModified` 的同一份剪贴板截图，导致一次粘贴出两张图）；
+ * 3. 若仍无图片，回退解析 `text/html` 中的 `<img src="data:image/...">`。
  */
 export function extractClipboardImageFiles(dataTransfer: DataTransfer | null): File[] {
   if (!dataTransfer) return [];
@@ -74,7 +75,8 @@ export function extractClipboardImageFiles(dataTransfer: DataTransfer | null): F
     if (!file) return;
     const ext = inferImageExtension(file);
     if (!ext) return;
-    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
+    // 不纳入 lastModified：Chromium 对剪贴板动态生成的 File 每次访问都会刷新时间戳
+    const key = `${file.name}:${file.size}:${file.type.toLowerCase()}`;
     if (seen.has(key)) return;
     seen.add(key);
     files.push(file);
@@ -88,7 +90,7 @@ export function extractClipboardImageFiles(dataTransfer: DataTransfer | null): F
       }
     }
   }
-  if (dataTransfer.files) {
+  if (files.length === 0 && dataTransfer.files) {
     for (let i = 0; i < dataTransfer.files.length; i += 1) {
       pushUnique(dataTransfer.files[i] ?? null);
     }
