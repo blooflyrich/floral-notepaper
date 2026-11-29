@@ -47,6 +47,7 @@ export function ImageLightbox({
   const [dismissOffsetY, setDismissOffsetY] = useState(0);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
   const offsetRef = useRef(offset);
@@ -54,6 +55,7 @@ export function ImageLightbox({
   const indexRef = useRef(index);
   indexRef.current = index;
   const lastTapRef = useRef(0);
+  const dragMovedRef = useRef(false);
   const dragRef = useRef<{
     active: boolean;
     startX: number;
@@ -61,6 +63,17 @@ export function ImageLightbox({
     origX: number;
     origY: number;
   }>({ active: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+
+  const isPointInsideImage = useCallback((clientX: number, clientY: number) => {
+    const rect = imgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    return (
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }, []);
 
   const currentRawSrc = safeImages[index] ?? "";
   const resolvedSrc = useMemo(
@@ -226,7 +239,7 @@ export function ImageLightbox({
       }
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       const dx = lastX - startX;
       const dy = lastY - startY;
 
@@ -257,13 +270,24 @@ export function ImageLightbox({
         mode = "none";
         return;
       }
-      if (!moved && mode !== "pan") {
-        const now = performance.now();
-        if (now - lastTapRef.current < 280) {
+      if (!moved) {
+        // v1.9.1：移动端单点非图片区域的深色背景即刻快捷退出；点在图片本体上保留双击 2.5× 缩放
+        const target = e.target as HTMLElement | null;
+        if (!target?.closest("button") && !isPointInsideImage(startX, startY)) {
+          e.preventDefault();
           lastTapRef.current = 0;
-          toggleDoubleZoom();
-        } else {
-          lastTapRef.current = now;
+          mode = "none";
+          onClose();
+          return;
+        }
+        if (mode !== "pan") {
+          const now = performance.now();
+          if (now - lastTapRef.current < 280) {
+            lastTapRef.current = 0;
+            toggleDoubleZoom();
+          } else {
+            lastTapRef.current = now;
+          }
         }
       }
       mode = "none";
@@ -271,7 +295,7 @@ export function ImageLightbox({
 
     stage.addEventListener("touchstart", onTouchStart, { passive: true });
     stage.addEventListener("touchmove", onTouchMove, { passive: false });
-    stage.addEventListener("touchend", onTouchEnd, { passive: true });
+    stage.addEventListener("touchend", onTouchEnd, { passive: false });
     stage.addEventListener("touchcancel", onTouchEnd, { passive: true });
     return () => {
       stage.removeEventListener("touchstart", onTouchStart);
@@ -279,7 +303,7 @@ export function ImageLightbox({
       stage.removeEventListener("touchend", onTouchEnd);
       stage.removeEventListener("touchcancel", onTouchEnd);
     };
-  }, [safeImages.length, goTo, onClose, resetZoom, toggleDoubleZoom]);
+  }, [safeImages.length, goTo, onClose, resetZoom, toggleDoubleZoom, isPointInsideImage]);
 
   if (!currentRawSrc) return null;
 
@@ -292,6 +316,19 @@ export function ImageLightbox({
       role="dialog"
       aria-modal="true"
       aria-label="查看图片"
+      onClick={(e) => {
+        if (dragMovedRef.current) {
+          dragMovedRef.current = false;
+          return;
+        }
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("button, .floral-lightbox-bar, .floral-lightbox-pill")) {
+          return;
+        }
+        if (!isPointInsideImage(e.clientX, e.clientY)) {
+          onClose();
+        }
+      }}
     >
       <div className="floral-lightbox-topbar">
         <div className="flex items-center gap-2">
@@ -329,19 +366,15 @@ export function ImageLightbox({
         ref={stageRef}
         className="floral-lightbox-stage"
         style={{ cursor: scale > 1.04 ? "grab" : "zoom-in" }}
-        onClick={(e) => {
-          if (e.target === e.currentTarget && scale <= 1.04 && !isMobile) {
-            onClose();
-          }
-        }}
-        onDoubleClick={() => {
-          if (!isMobile) toggleDoubleZoom();
+        onDoubleClick={(e) => {
+          if (!isMobile && isPointInsideImage(e.clientX, e.clientY)) toggleDoubleZoom();
         }}
         onWheel={(e) => {
           e.preventDefault();
           stepZoom(e.deltaY < 0 ? 0.25 : -0.25);
         }}
         onMouseDown={(e) => {
+          dragMovedRef.current = false;
           if (scale <= 1.04 || e.button !== 0) return;
           e.preventDefault();
           setAnimateTransform(false);
@@ -357,6 +390,7 @@ export function ImageLightbox({
           if (!dragRef.current.active) return;
           const dx = e.clientX - dragRef.current.startX;
           const dy = e.clientY - dragRef.current.startY;
+          if (Math.hypot(dx, dy) > 5) dragMovedRef.current = true;
           setOffset({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
         }}
         onMouseUp={() => {
@@ -383,6 +417,7 @@ export function ImageLightbox({
         )}
 
         <img
+          ref={imgRef}
           src={resolvedSrc}
           alt=""
           draggable={false}

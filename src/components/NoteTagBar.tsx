@@ -125,7 +125,7 @@ export function NoteTagBar({
         <span
           key={tag}
           style={getTagStyleVars(tag)}
-          className="floral-tag-pill group inline-flex items-center gap-1 h-[22px] pl-2 pr-1 rounded-full text-[10.5px] font-body transition-all duration-150"
+          className="floral-tag-pill group inline-flex items-center gap-1 h-[24px] pl-2.5 pr-1 rounded-full text-[11px] font-body transition-all duration-150"
         >
           <button
             type="button"
@@ -139,14 +139,17 @@ export function NoteTagBar({
           {!disabled && (
             <button
               type="button"
-              onClick={() => removeTag(tag)}
+              onClick={(e) => {
+                e.stopPropagation();
+                removeTag(tag);
+              }}
               aria-label={`移除标签 ${tag}`}
               title={`移除 #${tag}`}
-              className="w-3.5 h-3.5 rounded-full inline-flex items-center justify-center opacity-55 hover:opacity-100 hover:bg-black/10 transition-all cursor-pointer"
+              className="w-[18px] h-[18px] rounded-full inline-flex items-center justify-center opacity-65 hover:opacity-100 hover:bg-black/10 active:scale-90 transition-all cursor-pointer shrink-0"
             >
               <svg
-                width="8"
-                height="8"
+                width="9"
+                height="9"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"

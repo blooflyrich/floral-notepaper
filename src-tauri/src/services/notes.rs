@@ -151,6 +151,9 @@ pub struct NoteMetadata {
     /// v1.9.0 印签（标签）：支持显式增删与正文 `#标签` 自动解析，随 LWW 跨端同步。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// v1.9.1：标记该笔记已完成标签初始化或人工编辑；一旦置 true，清空全部标签也不会再被旧文 `#标签` 自动复活。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tags_initialized: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -867,15 +870,16 @@ impl NoteStore {
                     .note_path_in_category(&note.file_name, &note.category)
                     .exists()
         });
-        // v1.6.0 / v1.9.0：对存量旧 metadata.json 自动补齐首图封面与正文 `#标签` 索引。
+        // v1.6.0 / v1.9.1：对存量旧 metadata.json 自动补齐首图封面与未初始化笔记的正文 `#标签` 索引。
         for note in &mut metadata {
-            if note.cover_image.is_none() || note.tags.is_empty() {
+            let needs_tags = !note.tags_initialized && note.tags.is_empty();
+            if note.cover_image.is_none() || needs_tags {
                 let path = self.note_path_in_category(&note.file_name, &note.category);
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if note.cover_image.is_none() {
                         note.cover_image = extract_cover_image(&raw);
                     }
-                    if note.tags.is_empty() {
+                    if needs_tags {
                         let inline = extract_inline_tags(&raw);
                         if !inline.is_empty() {
                             note.tags = inline;
@@ -911,6 +915,7 @@ impl NoteStore {
     }
 
     /// v1.9.0 更新笔记印签（标签）：规范化去重并推进元数据 LWW 时钟，自动跨端同步。
+    /// v1.9.1：显式标记 `tags_initialized = true`，即使用户将标签清空为 `[]` 也会落盘并阻止旧文 `#标签` 复活。
     pub fn set_tags(&self, id: &str, tags: Vec<String>) -> Result<NoteMetadata, AppError> {
         self.ensure_storage()?;
         let mut metadata_file = self.load_metadata()?;
@@ -920,10 +925,11 @@ impl NoteStore {
             .find(|note| note.id == id)
             .ok_or_else(|| AppError::note_not_found(id))?;
         let normalized = normalize_tags(tags);
-        if note.tags != normalized {
+        if note.tags != normalized || !note.tags_initialized {
             let now_ms = Utc::now().timestamp_millis();
             let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
             note.tags = normalized;
+            note.tags_initialized = true;
             note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
             let updated = note.clone();
             self.save_metadata(&metadata_file)?;
@@ -989,7 +995,7 @@ impl NoteStore {
         let content = fs::read_to_string(
             self.note_path_in_category(&metadata.file_name, &metadata.category),
         )?;
-        let tags = if metadata.tags.is_empty() {
+        let tags = if !metadata.tags_initialized && metadata.tags.is_empty() {
             extract_inline_tags(&content)
         } else {
             metadata.tags
@@ -1035,6 +1041,7 @@ impl NoteStore {
             pinned: false,
             cover_image: extract_cover_image(&request.content),
             tags: inline_tags.clone(),
+            tags_initialized: true,
         };
 
         fs::write(&note_path, &request.content)?;
@@ -1094,6 +1101,7 @@ impl NoteStore {
         note.preview = preview(&request.content);
         note.cover_image = extract_cover_image(&request.content);
         note.tags = merge_manual_and_inline_tags(&note.tags, &prev_inline_tags, &next_inline_tags);
+        note.tags_initialized = true;
         // 旧前端不传 kind（空串），此时保持原类型，避免把普通笔记降级成 Markdown。
         if !request.kind.is_empty() {
             note.kind = normalize_kind(&request.kind);
@@ -1442,14 +1450,11 @@ impl NoteStore {
                     note.pinned = m.pinned;
                     dirty_metadata = true;
                 }
-                // v1.9.0：印签（标签）随字段级 LWW 一起同步；兼容旧版无 tags 字段时从正文补齐 `#标签`。
-                let synced_tags = if m.tags.is_empty() {
-                    extract_inline_tags(content)
-                } else {
-                    normalize_tags(m.tags.clone())
-                };
-                if note.tags != synced_tags {
+                // v1.9.1：印签（标签）随字段级 LWW 完整同步，尊重显式清空（不再把空集合重新复活为正文旧标签）。
+                let synced_tags = normalize_tags(m.tags.clone());
+                if note.tags != synced_tags || !note.tags_initialized {
                     note.tags = synced_tags;
+                    note.tags_initialized = true;
                     dirty_metadata = true;
                 }
                 // v1.3.0：分类跨端同步。只改 metadata 不搬文件会让下一篇正文
@@ -1511,9 +1516,9 @@ impl NoteStore {
                 pinned: winner.map(|m| m.pinned).unwrap_or(false),
                 cover_image: extract_cover_image(content),
                 tags: winner
-                    .filter(|m| !m.tags.is_empty())
                     .map(|m| normalize_tags(m.tags.clone()))
                     .unwrap_or_else(|| extract_inline_tags(content)),
+                tags_initialized: true,
             });
             dirty_metadata = true;
             self.note_path_in_category(&file_name, &category)
@@ -2625,6 +2630,7 @@ impl NoteStore {
                 pinned: false,
                 cover_image: extract_cover_image(&content),
                 tags: extract_inline_tags(&content),
+                tags_initialized: true,
             });
         }
         Ok(())
@@ -3035,7 +3041,9 @@ pub(crate) fn extract_inline_tags(content: &str) -> Vec<String> {
         }
         let candidate: String = chars[i + 1..j].iter().collect();
         let trimmed = candidate.trim_matches('/');
-        if !trimmed.is_empty() && !is_hex_color_like(trimmed) {
+        // 跳过纯数字序号（如 `(#4)`、`#1`、`#42`）与十六进制色值（如 `#f6f3ec`）
+        let all_ascii_digits = trimmed.chars().all(|c| c.is_ascii_digit());
+        if !trimmed.is_empty() && !all_ascii_digits && !is_hex_color_like(trimmed) {
             found.push(trimmed.to_string());
         }
         i = j;
@@ -3044,21 +3052,28 @@ pub(crate) fn extract_inline_tags(content: &str) -> Vec<String> {
     normalize_tags(found)
 }
 
-/// 合并已有显式标签与正文 `#标签` 的增量变化：
-/// 保留用户手动贴上的标签，同时把正文中新增或删除的 `#标签` 同步反映到元数据中。
+/// 合并已有显式标签与正文 `#标签` 的增量变化（真差分）：
+/// 仅移除正文中新删掉的 `#标签`、仅追加正文中新写入的 `#标签`；
+/// 用户曾主动点 × 删除过的标签即使仍留在正文中也绝不再复活。
 fn merge_manual_and_inline_tags(
     current: &[String],
     prev_inline: &[String],
     next_inline: &[String],
 ) -> Vec<String> {
-    let prev_inline_keys: BTreeSet<String> =
-        prev_inline.iter().map(|t| t.to_lowercase()).collect();
+    let prev_keys: BTreeSet<String> = prev_inline.iter().map(|t| t.to_lowercase()).collect();
+    let next_keys: BTreeSet<String> = next_inline.iter().map(|t| t.to_lowercase()).collect();
+    let removed_keys: BTreeSet<String> = prev_keys.difference(&next_keys).cloned().collect();
+
     let mut merged: Vec<String> = current
         .iter()
-        .filter(|t| !prev_inline_keys.contains(&t.to_lowercase()))
+        .filter(|t| !removed_keys.contains(&t.to_lowercase()))
         .cloned()
         .collect();
-    merged.extend(next_inline.iter().cloned());
+    for tag in next_inline {
+        if !prev_keys.contains(&tag.to_lowercase()) {
+            merged.push(tag.clone());
+        }
+    }
     normalize_tags(merged)
 }
 
@@ -4660,6 +4675,7 @@ mod tests {
                     pinned: false,
                     cover_image: None,
                     tags: Vec::new(),
+                    tags_initialized: false,
                 },
                 NoteMetadata {
                     id: id.into(),
@@ -4675,6 +4691,7 @@ mod tests {
                     pinned: false,
                     cover_image: None,
                     tags: Vec::new(),
+                    tags_initialized: false,
                 },
             ],
         };
@@ -4710,7 +4727,7 @@ mod tests {
         let content = "\
 # 一级标题
 ## 二级标题
-今日复盘 #交易/早盘 与 #灵感，忽略颜色 #f6f3ec 和 #fff，
+今日复盘 #交易/早盘 与 #灵感，忽略纯数字序号（#4）与 #12、颜色 #f6f3ec 和 #fff，
 跳过链接 https://example.com/page#anchor 和行内 `#代码标签`
 <span style=\"color:#191b1d\">富文本里的 #摘录</span>
 ```
@@ -4721,7 +4738,7 @@ mod tests {
     }
 
     #[test]
-    fn set_tags_and_update_note_preserve_manual_tags_and_sync_inline_tags() {
+    fn set_tags_and_update_note_preserve_manual_tags_and_never_resurrect_deleted_inline_tags() {
         let store = test_store("tags-manual-and-inline");
         let created = store
             .create_note(SaveNoteRequest {
@@ -4733,19 +4750,19 @@ mod tests {
             .expect("create note");
         assert_eq!(created.tags, vec!["早盘"]);
 
-        // 手动再贴一个显式标签「核心」
+        // 手动再贴一个显式标签「核心」，同时把正文的「早盘」删掉
         let updated_meta = store
-            .set_tags(&created.id, vec!["#核心".into(), "早盘".into(), "核心".into()])
+            .set_tags(&created.id, vec!["#核心".into(), "核心".into()])
             .expect("set tags");
-        assert_eq!(updated_meta.tags, vec!["核心", "早盘"]);
+        assert_eq!(updated_meta.tags, vec!["核心"]);
 
-        // 修改正文，把 #早盘 换成 #午盘，手动标签「核心」必须保留
+        // 修改正文（#早盘 仍在正文里），刚被手动删掉的「早盘」绝不可复活，新增 #午盘 正常识别
         let saved = store
             .update_note(
                 &created.id,
                 SaveNoteRequest {
                     title: "复盘笔记".into(),
-                    content: "今天看盘 #午盘".into(),
+                    content: "今天看盘 #早盘 下午加了 #午盘".into(),
                     category: String::new(),
                     kind: "markdown".into(),
                 },
@@ -4753,7 +4770,14 @@ mod tests {
             .expect("update note");
         assert_eq!(saved.tags, vec!["核心", "午盘"]);
 
-        // 搜索 #核心 应命中该笔记
+        // 清空全部标签后，list_notes / get_note 均保持空列表，不复活任何正文标签
+        let cleared = store.set_tags(&created.id, Vec::new()).expect("clear tags");
+        assert!(cleared.tags.is_empty());
+        assert!(store.list_notes().unwrap()[0].tags.is_empty());
+        assert!(store.read_note(&created.id).unwrap().tags.is_empty());
+
+        // 重新贴「核心」并验证全文检索命中 #核心
+        store.set_tags(&created.id, vec!["核心".into()]).expect("re-tag");
         let hits = store.search_notes("#核心").expect("search by tag");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, created.id);
