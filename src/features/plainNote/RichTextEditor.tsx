@@ -4,6 +4,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -21,7 +22,29 @@ import {
   undoRichHistory,
   type RichHistoryState,
 } from "./history";
+import {
+  PLAIN_SLASH_COMMANDS,
+  detectSlashTrigger,
+  filterSlashCommands,
+  type PlainSlashAction,
+  type SlashCommandItem,
+} from "../editor/slashCommands";
+import {
+  SelectionFormatBar,
+  SlashCommandPopup,
+  type SelectionFormatAction,
+} from "../../components/EditorAssistOverlays";
 import "./RichTextEditor.css";
+
+const PLAIN_SELECTION_ACTIONS: readonly SelectionFormatAction[] = [
+  { id: "bold", label: "B", title: "加粗", className: "font-bold" },
+  { id: "italic", label: "I", title: "斜体", className: "italic" },
+  { id: "underline", label: "U", title: "下划线", className: "underline" },
+  { id: "strikeThrough", label: "S", title: "删除线", className: "line-through" },
+  { id: "h2", label: "H", title: "标题", className: "font-bold" },
+  { id: "quote", label: "❝", title: "引用" },
+  { id: "clear", label: "清", title: "清除格式", className: "text-[10.5px]" },
+];
 
 export interface RichTextEditorHandle {
   /** 在当前光标处插入一段 HTML（图片 / 录音），自动转换为可显示的 asset URL。 */
@@ -240,6 +263,10 @@ interface RichTextEditorProps {
   onImagePreview?: (storedSrc: string) => void;
   /** 粘贴或拖入图片文件时交由外部落盘为独立图片，避免把巨型 base64 塞进正文。 */
   onPasteFiles?: (files: File[]) => void;
+  /** v1.8.0：斜杠命令触发插图/贴图/录音回调。 */
+  onPickImages?: () => void;
+  onPasteClipboardImage?: () => void;
+  onToggleRecording?: () => void;
   /** 正文写入 DOM 完成首帧后触发，用于撤掉切换遮罩（不再等大图解码）。 */
   onContentReady?: () => void;
   placeholder?: string;
@@ -267,6 +294,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       onImageClick,
       onImagePreview,
       onPasteFiles,
+      onPickImages,
+      onPasteClipboardImage,
+      onToggleRecording,
       onContentReady,
       placeholder,
     },
@@ -278,6 +308,97 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     const mediaCountRef = useRef<number>(0);
     const contentReadyRef = useRef(onContentReady);
     contentReadyRef.current = onContentReady;
+
+    const [selectionBarRect, setSelectionBarRect] = useState<{
+      left: number;
+      top: number;
+      bottom: number;
+    } | null>(null);
+    const [slashMenu, setSlashMenu] = useState<{
+      node: Text;
+      start: number;
+      end: number;
+      query: string;
+      anchor: { left: number; top: number; height: number };
+    } | null>(null);
+    const [slashIndex, setSlashIndex] = useState(0);
+
+    const slashItems = useMemo(
+      () => (slashMenu ? filterSlashCommands(PLAIN_SLASH_COMMANDS, slashMenu.query) : []),
+      [slashMenu],
+    );
+
+    const updateSelectionBar = useCallback(() => {
+      if (disabled) {
+        setSelectionBarRect(null);
+        return;
+      }
+      const root = divRef.current;
+      const sel = window.getSelection();
+      if (!root || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+        setSelectionBarRect(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!root.contains(range.commonAncestorContainer) || !sel.toString().trim()) {
+        setSelectionBarRect(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setSelectionBarRect(null);
+        return;
+      }
+      setSelectionBarRect({
+        left: rect.left + rect.width / 2,
+        top: rect.top,
+        bottom: rect.bottom,
+      });
+    }, [disabled]);
+
+    useEffect(() => {
+      const onSelChange = () => updateSelectionBar();
+      document.addEventListener("selectionchange", onSelChange);
+      return () => document.removeEventListener("selectionchange", onSelChange);
+    }, [updateSelectionBar]);
+
+    const detectPlainSlash = useCallback(() => {
+      if (disabled) {
+        setSlashMenu(null);
+        return;
+      }
+      const root = divRef.current;
+      const sel = window.getSelection();
+      if (!root || !sel || sel.rangeCount === 0 || !sel.isCollapsed) {
+        setSlashMenu(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!root.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) {
+        setSlashMenu(null);
+        return;
+      }
+      const textNode = range.startContainer as Text;
+      const trigger = detectSlashTrigger(textNode.data, range.startOffset);
+      if (!trigger) {
+        setSlashMenu(null);
+        return;
+      }
+      const caretRect = range.getBoundingClientRect();
+      const rootRect = root.getBoundingClientRect();
+      setSlashMenu({
+        node: textNode,
+        start: trigger.start,
+        end: trigger.end,
+        query: trigger.query,
+        anchor: {
+          left: caretRect.width || caretRect.left ? caretRect.left : rootRect.left + 12,
+          top: caretRect.height || caretRect.top ? caretRect.top : rootRect.top + 12,
+          height: caretRect.height || 22,
+        },
+      });
+      setSlashIndex(0);
+    }, [disabled]);
 
     const selectedMediaRef = useRef<RichMediaElement | null>(null);
     const [selectedMediaOverlay, setSelectedMediaOverlay] = useState<{
@@ -609,10 +730,67 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             // 一旦图片或录音数量变化（如浏览器原生 Backspace/剪切删图），禁止与先前打字合并，
             // 强制独占一步撤销记录，确保按撤销键可 100% 恢复被删图片。
             readBack({ coalesce: !mediaChanged, recordHistory: true });
+            detectPlainSlash();
           }}
-          onBlur={() => readBack({ coalesce: false, recordHistory: false })}
+          onBlur={() => {
+            setSelectionBarRect(null);
+            setSlashMenu(null);
+            readBack({ coalesce: false, recordHistory: false });
+          }}
           onKeyDown={(event) => {
             if (disabled) return;
+            if (slashMenu && slashItems.length > 0) {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setSlashIndex((i) => (i + 1) % slashItems.length);
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
+                return;
+              }
+              if (event.key === "Enter" || event.key === "Tab") {
+                event.preventDefault();
+                const chosen = slashItems[slashIndex] ?? slashItems[0];
+                if (chosen) {
+                  const target = slashMenu;
+                  setSlashMenu(null);
+                  try {
+                    const delRange = document.createRange();
+                    delRange.setStart(target.node, target.start);
+                    delRange.setEnd(target.node, Math.min(target.end, target.node.data.length));
+                    const sel = window.getSelection();
+                    sel?.removeAllRanges();
+                    sel?.addRange(delRange);
+                    delRange.deleteContents();
+                  } catch {
+                    // 忽略节点已失效
+                  }
+                  const runPlainAction = (id: PlainSlashAction) => {
+                    if (id === "image") { onPickImages?.(); return; }
+                    if (id === "pasteImage") { onPasteClipboardImage?.(); return; }
+                    if (id === "audio") { onToggleRecording?.(); return; }
+                    try {
+                      if (id === "h2") document.execCommand("formatBlock", false, "h2");
+                      else if (id === "quote") document.execCommand("formatBlock", false, "blockquote");
+                      else if (id === "ul") document.execCommand("insertUnorderedList", false, "");
+                      else if (id === "hr") document.execCommand("insertHorizontalRule", false, "");
+                    } catch {
+                      // 忽略不支持命令
+                    }
+                    readBack({ coalesce: false, recordHistory: true });
+                  };
+                  runPlainAction(chosen.id);
+                }
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setSlashMenu(null);
+                return;
+              }
+            }
             const mod = event.ctrlKey || event.metaKey;
             if (mod && !event.altKey) {
               const lower = event.key.toLowerCase();
@@ -768,6 +946,60 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             if (imageFiles.length > 0) {
               onPasteFiles(imageFiles);
             }
+          }}
+        />
+        <SelectionFormatBar
+          rect={selectedMediaOverlay || slashMenu ? null : selectionBarRect}
+          actions={PLAIN_SELECTION_ACTIONS}
+          onAction={(actionId) => {
+            divRef.current?.focus();
+            try {
+              if (actionId === "h2") document.execCommand("formatBlock", false, "h2");
+              else if (actionId === "quote") document.execCommand("formatBlock", false, "blockquote");
+              else if (actionId === "clear") document.execCommand("removeFormat", false, "");
+              else document.execCommand(actionId, false, "");
+            } catch {
+              // 忽略个别 WebView 不支持的命令
+            }
+            readBack({ coalesce: false, recordHistory: true });
+            updateSelectionBar();
+          }}
+        />
+        <SlashCommandPopup<PlainSlashAction>
+          anchor={slashMenu ? slashMenu.anchor : null}
+          items={slashItems}
+          activeIndex={slashIndex}
+          onActiveIndexChange={setSlashIndex}
+          onClose={() => setSlashMenu(null)}
+          onSelect={(item: SlashCommandItem<PlainSlashAction>) => {
+            const target = slashMenu;
+            setSlashMenu(null);
+            divRef.current?.focus();
+            if (target) {
+              try {
+                const delRange = document.createRange();
+                delRange.setStart(target.node, target.start);
+                delRange.setEnd(target.node, Math.min(target.end, target.node.data.length));
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(delRange);
+                delRange.deleteContents();
+              } catch {
+                // 忽略节点已失效
+              }
+            }
+            if (item.id === "image") { onPickImages?.(); return; }
+            if (item.id === "pasteImage") { onPasteClipboardImage?.(); return; }
+            if (item.id === "audio") { onToggleRecording?.(); return; }
+            try {
+              if (item.id === "h2") document.execCommand("formatBlock", false, "h2");
+              else if (item.id === "quote") document.execCommand("formatBlock", false, "blockquote");
+              else if (item.id === "ul") document.execCommand("insertUnorderedList", false, "");
+              else if (item.id === "hr") document.execCommand("insertHorizontalRule", false, "");
+            } catch {
+              // 忽略不支持命令
+            }
+            readBack({ coalesce: false, recordHistory: true });
           }}
         />
         {selectedMediaOverlay

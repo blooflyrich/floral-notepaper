@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "floral-notepaper"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

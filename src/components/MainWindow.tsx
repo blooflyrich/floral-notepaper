@@ -36,6 +36,31 @@ import type { AppConfig, PaperThemeId, ReadingWidth, ViewMode } from "../feature
 import { applyTheme, getPaperThemeMeta, watchSystemTheme } from "../features/settings/theme";
 import { exportFullBackup, formatByteSize } from "../features/backup/api";
 import { CommandPalette } from "./CommandPalette";
+import { NoteCardWall } from "./NoteCardWall";
+import { PosterExportModal } from "./PosterExportModal";
+import {
+  SelectionFormatBar,
+  SlashCommandPopup,
+  type SelectionFormatAction,
+} from "./EditorAssistOverlays";
+import {
+  MARKDOWN_SLASH_COMMANDS,
+  detectSlashTrigger,
+  filterSlashCommands,
+  measureTextareaCaret,
+  type MarkdownSlashAction,
+  type SlashCommandItem,
+} from "../features/editor/slashCommands";
+import type { PosterNoteInput } from "../features/poster/posterRenderer";
+
+const MARKDOWN_SELECTION_ACTIONS: readonly SelectionFormatAction[] = [
+  { id: "bold", label: "B", title: "粗体", className: "font-bold" },
+  { id: "italic", label: "I", title: "斜体", className: "italic" },
+  { id: "heading", label: "H", title: "标题", className: "font-bold" },
+  { id: "code", label: "<>", title: "行内代码", className: "font-mono text-[10px]" },
+  { id: "quote", label: "❝", title: "引用" },
+  { id: "inlineMath", label: "∑", title: "行内公式", className: "font-mono text-[11px]" },
+];
 import { normalizeTileColor } from "../features/settings/tileColor";
 import { getUpdateStatus, reportInstallPreparation } from "../features/update/api";
 import {
@@ -497,6 +522,33 @@ export function MainWindow({
   const mobileFabMenuRef = useRef<HTMLDivElement>(null);
   /** v1.7.0：PC 端 Ctrl+K 全局全文快搜与命令面板。 */
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  /** v1.8.0：列表视图 ↔ 双列图文卡片墙视图切换。 */
+  const [listLayout, setListLayout] = useState<"list" | "wall">(() => {
+    try {
+      return localStorage.getItem("floral-list-layout") === "wall" ? "wall" : "list";
+    } catch {
+      return "list";
+    }
+  });
+  /** v1.8.0：锤子风格「花笺长图」海报预览与导出弹窗。 */
+  const [posterNote, setPosterNote] = useState<PosterNoteInput | null>(null);
+  /** v1.8.0：Markdown 编辑器选中文字浮动格式条与 `/` 斜杠命令菜单。 */
+  const [mdSelectionBarRect, setMdSelectionBarRect] = useState<{
+    left: number;
+    top: number;
+    bottom: number;
+  } | null>(null);
+  const [mdSlashMenu, setMdSlashMenu] = useState<{
+    start: number;
+    end: number;
+    query: string;
+    anchor: { left: number; top: number; height: number };
+  } | null>(null);
+  const [mdSlashIndex, setMdSlashIndex] = useState(0);
+  const mdSlashItems = useMemo(
+    () => (mdSlashMenu ? filterSlashCommands(MARKDOWN_SLASH_COMMANDS, mdSlashMenu.query) : []),
+    [mdSlashMenu],
+  );
   /** v1.7.0：顶栏静默同步呼吸微灯状态与浮窗。 */
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
   const syncPopoverRef = useRef<HTMLDivElement>(null);
@@ -1945,6 +1997,173 @@ export function MainWindow({
     };
   }, [isMobile, mobilePane, noteKind, isExternal, renderMode, returnToMobileList]);
 
+  /**
+   * v1.8.0（响应 11.29f #4）：移动端普通笔记与 Markdown 编辑模式下，支持「双指左滑（兼容右滑）返回列表」。
+   * 双指手势完全不与单指选字、落光标、滚动冲突，沿用 1:1 跟手 GPU 滑出与底层列表缩放动画。
+   */
+  useEffect(() => {
+    const needsTwoFingerSwipe =
+      isMobile &&
+      mobilePane === "editor" &&
+      !isExternal &&
+      (noteKind === "plain" || renderMode === "edit");
+    if (!needsTwoFingerSwipe) return;
+
+    const editorPane = editorPaneRef.current;
+    if (!editorPane) return;
+
+    let active = false;
+    let animating = false;
+    let locked: "none" | "horizontal" | "vertical" = "none";
+    let startMidX = 0;
+    let startMidY = 0;
+    let startDist = 0;
+    let lastMidX = 0;
+    let startTime = 0;
+    let finishTimer: number | null = null;
+
+    const clearStyles = () => {
+      const root = mobileRootRef.current;
+      const sidebar = sidebarRef.current;
+      root?.removeAttribute("data-swiping-back");
+      editorPane.style.transition = "";
+      editorPane.style.transform = "";
+      editorPane.style.opacity = "";
+      if (sidebar) {
+        sidebar.style.transition = "";
+        sidebar.style.transform = "";
+        sidebar.style.opacity = "";
+      }
+    };
+
+    const onTouchStart = (event: globalThis.TouchEvent) => {
+      if (animating || event.touches.length !== 2) return;
+      const t0 = event.touches[0];
+      const t1 = event.touches[1];
+      active = true;
+      locked = "none";
+      startMidX = (t0.clientX + t1.clientX) / 2;
+      startMidY = (t0.clientY + t1.clientY) / 2;
+      startDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+      lastMidX = startMidX;
+      startTime = performance.now();
+    };
+
+    const onTouchMove = (event: globalThis.TouchEvent) => {
+      if (!active || animating) return;
+      if (event.touches.length !== 2) return;
+      const t0 = event.touches[0];
+      const t1 = event.touches[1];
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+      const dx = midX - startMidX;
+      const dy = midY - startMidY;
+
+      if (locked === "none") {
+        // 明显双指缩放手势则不抢占
+        if (Math.abs(dist - startDist) > 48) {
+          locked = "vertical";
+          return;
+        }
+        if (Math.hypot(dx, dy) < 8) return;
+        if (Math.abs(dx) >= Math.abs(dy) * 1.05) {
+          locked = "horizontal";
+          mobileRootRef.current?.setAttribute("data-swiping-back", "true");
+          (document.activeElement as HTMLElement | null)?.blur?.();
+        } else {
+          locked = "vertical";
+          return;
+        }
+      }
+
+      if (locked !== "horizontal") return;
+      event.preventDefault();
+      lastMidX = midX;
+
+      const width = editorPane.offsetWidth || window.innerWidth || 390;
+      const progress = Math.min(1, Math.abs(dx) / width);
+      editorPane.style.transition = "none";
+      editorPane.style.transform = `translate3d(${dx}px, 0, 0)`;
+      editorPane.style.opacity = String(1 - 0.08 * progress);
+
+      const sidebar = sidebarRef.current;
+      if (sidebar) {
+        sidebar.style.transition = "none";
+        sidebar.style.transform = `scale(${0.965 + 0.035 * progress})`;
+        sidebar.style.opacity = String(0.72 + 0.28 * progress);
+      }
+    };
+
+    const finishSwipe = (event: globalThis.TouchEvent) => {
+      if (!active) return;
+      // 只要双指中任意一根抬起就立刻结算，手感最跟手
+      if (event.touches.length >= 2) return;
+      const wasHorizontal = locked === "horizontal";
+      active = false;
+      locked = "none";
+      if (!wasHorizontal) return;
+
+      const dx = lastMidX - startMidX;
+      const elapsed = Math.max(1, performance.now() - startTime);
+      const velocity = Math.abs(dx) / elapsed;
+      const shouldReturn = Math.abs(dx) >= 48 || (Math.abs(dx) >= 22 && velocity >= 0.24);
+
+      const sidebar = sidebarRef.current;
+      animating = true;
+
+      if (shouldReturn) {
+        const sign = dx < 0 ? -1 : 1;
+        editorPane.style.transition =
+          "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
+        editorPane.style.transform = `translate3d(${sign * 100}%, 0, 0)`;
+        editorPane.style.opacity = "0.9";
+        if (sidebar) {
+          sidebar.style.transition =
+            "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
+          sidebar.style.transform = "scale(1)";
+          sidebar.style.opacity = "1";
+        }
+        finishTimer = window.setTimeout(() => {
+          finishTimer = null;
+          animating = false;
+          clearStyles();
+          returnToMobileList();
+        }, 195);
+      } else {
+        editorPane.style.transition =
+          "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
+        editorPane.style.transform = "translate3d(0, 0, 0)";
+        editorPane.style.opacity = "1";
+        if (sidebar) {
+          sidebar.style.transition =
+            "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
+          sidebar.style.transform = "scale(0.965)";
+          sidebar.style.opacity = "0.72";
+        }
+        finishTimer = window.setTimeout(() => {
+          finishTimer = null;
+          animating = false;
+          clearStyles();
+        }, 205);
+      }
+    };
+
+    editorPane.addEventListener("touchstart", onTouchStart, { passive: true });
+    editorPane.addEventListener("touchmove", onTouchMove, { passive: false });
+    editorPane.addEventListener("touchend", finishSwipe, { passive: true });
+    editorPane.addEventListener("touchcancel", finishSwipe, { passive: true });
+
+    return () => {
+      if (finishTimer !== null) window.clearTimeout(finishTimer);
+      editorPane.removeEventListener("touchstart", onTouchStart);
+      editorPane.removeEventListener("touchmove", onTouchMove);
+      editorPane.removeEventListener("touchend", finishSwipe);
+      editorPane.removeEventListener("touchcancel", finishSwipe);
+      clearStyles();
+    };
+  }, [isMobile, mobilePane, noteKind, isExternal, renderMode, returnToMobileList]);
+
   const handleNewNote = async (kind: NoteKind = "markdown", targetCategory?: string) => {
     setSwipedNoteId(null);
     setMobileFabMenuOpen(false);
@@ -2217,8 +2436,10 @@ export function MainWindow({
   const backHandlerRef = useRef<() => boolean>(() => false);
   backHandlerRef.current = () => {
     if (imageEditSession) { setImageEditSession(null); return true; }
+    if (posterNote) { setPosterNote(null); return true; }
     if (lightboxSession) { setLightboxSession(null); return true; }
     if (commandPaletteOpen) { setCommandPaletteOpen(false); return true; }
+    if (mdSlashMenu) { setMdSlashMenu(null); return true; }
     if (syncPopoverOpen) { setSyncPopoverOpen(false); return true; }
     if (mobileMoveCategoryNoteId) { setMobileMoveCategoryNoteId(null); return true; }
     if (mobileFabMenuOpen) { setMobileFabMenuOpen(false); return true; }
@@ -2419,6 +2640,50 @@ export function MainWindow({
     }
     showToast(next === "comfortable" ? "已开启黄金阅读版心（760px 居中）" : "已切换为铺满窗口", "info");
   }, [handleSettingsChange, settingsConfig]);
+
+  const toggleListLayout = useCallback(() => {
+    setListLayout((prev) => {
+      const next = prev === "list" ? "wall" : "list";
+      try {
+        localStorage.setItem("floral-list-layout", next);
+      } catch {
+        // 忽略受限环境
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenPosterForNote = useCallback(
+    async (noteMeta?: NoteMetadata | null) => {
+      const targetId = noteMeta?.id ?? selectedIdRef.current;
+      if (!targetId) return;
+      if (targetId === selectedIdRef.current) {
+        setPosterNote({
+          title: titleValueRef.current,
+          content: contentValueRef.current,
+          kind: noteKindRef.current === "plain" ? "plain" : "markdown",
+          category: selectedNoteRef.current?.category ?? "",
+          updatedAt: selectedNoteRef.current?.updatedAt,
+          wordCount: countNoteChars(contentValueRef.current),
+        });
+        return;
+      }
+      try {
+        const full = await getNote(targetId);
+        setPosterNote({
+          title: full.title,
+          content: full.content,
+          kind: full.kind === "plain" ? "plain" : "markdown",
+          category: full.category,
+          updatedAt: full.updatedAt,
+          wordCount: full.wordCount,
+        });
+      } catch (error) {
+        showToast(getErrorMessage(error), "error");
+      }
+    },
+    [],
+  );
 
   const handleQuickExportBackup = useCallback(async () => {
     try {
@@ -2658,6 +2923,12 @@ export function MainWindow({
     if (action === "pin") {
       setNoteMenuClosing(true);
       void handleTogglePin(note.id);
+      return;
+    }
+
+    if (action === "poster") {
+      setNoteMenuClosing(true);
+      void handleOpenPosterForNote(note);
       return;
     }
 
@@ -3094,6 +3365,102 @@ export function MainWindow({
       showToast(getErrorMessage(error), "error");
     }
   }, [isExternal, processImageFiles, t]);
+
+  const updateMarkdownSelectionBar = useCallback(() => {
+    const textarea = contentRef.current;
+    if (!textarea || isPlainNote || !selectedId) {
+      setMdSelectionBarRect(null);
+      return;
+    }
+    const { selectionStart: start, selectionEnd: end } = textarea;
+    if (end <= start || !textarea.value.slice(start, end).trim()) {
+      setMdSelectionBarRect(null);
+      return;
+    }
+    const startCoords = measureTextareaCaret(textarea, start);
+    const endCoords = measureTextareaCaret(textarea, end);
+    const left =
+      Math.abs(startCoords.top - endCoords.top) < startCoords.height
+        ? (startCoords.left + endCoords.left) / 2
+        : startCoords.left + 48;
+    setMdSelectionBarRect({
+      left,
+      top: Math.min(startCoords.top, endCoords.top),
+      bottom: Math.max(startCoords.top, endCoords.top) + startCoords.height,
+    });
+  }, [isPlainNote, selectedId]);
+
+  const applyMarkdownSlashCommand = useCallback(
+    (item: SlashCommandItem<MarkdownSlashAction>) => {
+      const textarea = contentRef.current;
+      const trigger = mdSlashMenu;
+      setMdSlashMenu(null);
+      if (!textarea || !trigger) return;
+
+      const value = textarea.value;
+      const before = value.slice(0, trigger.start);
+      const after = value.slice(trigger.end);
+
+      const replaceWith = (snippet: string, caretOffsetInSnippet?: number) => {
+        const nextVal = before + snippet + after;
+        const caret = before.length + (caretOffsetInSnippet ?? snippet.length);
+        markdownHistoryRef.current = pushRichHistory(markdownHistoryRef.current, nextVal, {
+          coalesce: false,
+        });
+        contentValueRef.current = nextVal;
+        setContent(nextVal);
+        markDirty();
+        requestAnimationFrame(() => {
+          textarea.focus();
+          textarea.setSelectionRange(caret, caret);
+        });
+      };
+
+      if (item.id === "image") {
+        replaceWith("");
+        handlePickImages();
+        return;
+      }
+      if (item.id === "pasteImage") {
+        replaceWith("");
+        void handlePasteClipboardImage();
+        return;
+      }
+      if (item.id === "audio") {
+        replaceWith("");
+        void handleToggleRecording();
+        return;
+      }
+      if (item.id === "todo") {
+        replaceWith("- [ ] ");
+        return;
+      }
+      if (item.id === "tip") {
+        replaceWith("> [!TIP]\n> ");
+        return;
+      }
+      if (item.id === "warning") {
+        replaceWith("> [!WARNING]\n> ");
+        return;
+      }
+      if (item.id === "table") {
+        replaceWith("| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n", 2);
+        return;
+      }
+      if (item.id === "code") {
+        replaceWith("```\n\n```", 4);
+        return;
+      }
+      if (item.id === "math") {
+        replaceWith("$$\n\n$$", 3);
+        return;
+      }
+      if (item.id === "hr") {
+        replaceWith("\n---\n");
+      }
+    },
+    [handlePasteClipboardImage, handlePickImages, handleToggleRecording, markDirty, mdSlashMenu],
+  );
 
   const handleCleanUnusedImages = async () => {
     if (!selectedId || isExternal) return;
@@ -3579,7 +3946,16 @@ export function MainWindow({
               </button>
               {syncPopoverOpen && (
                 <div
-                  className="animate-menu-enter absolute right-0 top-full mt-1.5 z-50 w-64 rounded-xl bg-paper/96 backdrop-blur-md border border-paper-deep/65 shadow-[0_12px_32px_rgba(0,0,0,0.16)] p-3 space-y-2.5"
+                  className={
+                    isMobile
+                      ? "animate-menu-enter fixed left-3 right-3 mx-auto max-w-[340px] z-[9990] rounded-2xl bg-paper/98 backdrop-blur-md border border-paper-deep/70 shadow-[0_14px_36px_rgba(0,0,0,0.2)] p-3.5 space-y-2.5"
+                      : "animate-menu-enter absolute right-0 top-full mt-1.5 z-50 w-64 rounded-xl bg-paper/96 backdrop-blur-md border border-paper-deep/65 shadow-[0_12px_32px_rgba(0,0,0,0.16)] p-3 space-y-2.5"
+                  }
+                  style={
+                    isMobile
+                      ? { top: "calc(var(--floral-safe-top, 28px) + 52px)" }
+                      : undefined
+                  }
                   onMouseDown={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -4090,7 +4466,44 @@ export function MainWindow({
                     : ""}
                 </span>
                 <div className="flex items-center gap-1">
-                  {allSidebarCategoryPaths.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleListLayout}
+                    className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                      listLayout === "wall"
+                        ? "text-bamboo bg-bamboo-mist/70"
+                        : "text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50"
+                    }`}
+                    title={listLayout === "wall" ? "切换为目录树清单" : "切换为双列图文卡片墙"}
+                    aria-label={listLayout === "wall" ? "切换为目录树清单" : "切换为双列图文卡片墙"}
+                  >
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      {listLayout === "wall" ? (
+                        <>
+                          <line x1="4" y1="6" x2="20" y2="6" />
+                          <line x1="4" y1="12" x2="20" y2="12" />
+                          <line x1="4" y1="18" x2="20" y2="18" />
+                        </>
+                      ) : (
+                        <>
+                          <rect x="3" y="3" width="7.5" height="9" rx="1.5" />
+                          <rect x="13.5" y="3" width="7.5" height="6" rx="1.5" />
+                          <rect x="3" y="15" width="7.5" height="6" rx="1.5" />
+                          <rect x="13.5" y="12" width="7.5" height="9" rx="1.5" />
+                        </>
+                      )}
+                    </svg>
+                  </button>
+                  {listLayout === "list" && allSidebarCategoryPaths.length > 0 && (
                     <button
                       type="button"
                       onClick={toggleAllCategories}
@@ -4271,6 +4684,20 @@ export function MainWindow({
                     </>
                   )}
 
+                  {listLayout === "wall" ? (
+                    <NoteCardWall
+                      notes={filteredNotes}
+                      selectedId={selectedId}
+                      imageBaseDir={imageBaseDir ?? undefined}
+                      searchQuery={searchQuery}
+                      searchSnippets={searchSnippets}
+                      t={t}
+                      onSelectNote={(id) => void handleSelectNote(id)}
+                      onOpenNoteMenu={handleOpenNoteMenu}
+                      onTogglePin={(id) => void handleTogglePin(id)}
+                    />
+                  ) : (
+                    <>
                   {pinnedFilteredNotes.length > 0 && (
                     <PinnedNotesSection
                       notes={pinnedFilteredNotes}
@@ -4431,6 +4858,8 @@ export function MainWindow({
                         ))}
                       </div>
                     </div>
+                  )}
+                    </>
                   )}
 
                   {!isLoading && filteredNotes.length === 0 && externalFiles.length === 0 && (
@@ -4694,6 +5123,31 @@ export function MainWindow({
                   title={t("common.save", { defaultValue: "保存" })}
                 >
                   {t("common.save", { defaultValue: "保存" })}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleOpenPosterForNote()}
+                  disabled={!selectedId}
+                  className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
+                  title="生成花笺长图海报"
+                  aria-label="生成花笺长图海报"
+                >
+                  <svg
+                    width="13.5"
+                    height="13.5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="4" y="3" width="16" height="18" rx="2.5" />
+                    <line x1="8" y1="8" x2="16" y2="8" />
+                    <line x1="8" y1="12" x2="14" y2="12" />
+                    <path d="M12 16v3m-1.5-1.5L12 19l1.5-1.5" />
+                  </svg>
                 </button>
 
                 {deleteConfirm ? (
@@ -5120,9 +5574,12 @@ export function MainWindow({
                             onImageClick={(src) => void handleImageClick(src)}
                             onImagePreview={(src) => handleOpenImageLightbox(src)}
                             onPasteFiles={(files) => void processImageFiles(files)}
+                            onPickImages={handlePickImages}
+                            onPasteClipboardImage={() => void handlePasteClipboardImage()}
+                            onToggleRecording={() => void handleToggleRecording()}
                             onContentReady={handleContentReady}
                             placeholder={t("main.editor.contentPlaceholder", {
-                              defaultValue: "开始写作……",
+                              defaultValue: "开始写作……（键入 / 可快捷插入）",
                             })}
                           />
                         ) : (
@@ -5141,8 +5598,44 @@ export function MainWindow({
                               );
                               setContent(nextVal);
                               markDirty();
+
+                              const caret = event.target.selectionStart ?? nextVal.length;
+                              const trigger = detectSlashTrigger(nextVal, caret);
+                              if (trigger) {
+                                const anchor = measureTextareaCaret(event.target, trigger.start);
+                                setMdSlashMenu({ ...trigger, anchor });
+                                setMdSlashIndex(0);
+                                setMdSelectionBarRect(null);
+                              } else {
+                                setMdSlashMenu(null);
+                              }
                             }}
                             onKeyDown={(event) => {
+                              if (mdSlashMenu && mdSlashItems.length > 0) {
+                                if (event.key === "ArrowDown") {
+                                  event.preventDefault();
+                                  setMdSlashIndex((i) => (i + 1) % mdSlashItems.length);
+                                  return;
+                                }
+                                if (event.key === "ArrowUp") {
+                                  event.preventDefault();
+                                  setMdSlashIndex(
+                                    (i) => (i - 1 + mdSlashItems.length) % mdSlashItems.length,
+                                  );
+                                  return;
+                                }
+                                if (event.key === "Enter" || event.key === "Tab") {
+                                  event.preventDefault();
+                                  const chosen = mdSlashItems[mdSlashIndex] ?? mdSlashItems[0];
+                                  if (chosen) applyMarkdownSlashCommand(chosen);
+                                  return;
+                                }
+                                if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  setMdSlashMenu(null);
+                                  return;
+                                }
+                              }
                               const mod = event.ctrlKey || event.metaKey;
                               if (!mod || event.altKey) return;
                               const lower = event.key.toLowerCase();
@@ -5166,17 +5659,26 @@ export function MainWindow({
                                 }
                               }
                             }}
+                            onSelect={updateMarkdownSelectionBar}
+                            onMouseUp={updateMarkdownSelectionBar}
+                            onKeyUp={updateMarkdownSelectionBar}
+                            onBlur={() => {
+                              setMdSelectionBarRect(null);
+                            }}
                             onPaste={imagePasteHandler}
                             onDrop={imageDropHandler}
                             onDragOver={imageDragOverHandler}
-                            onScroll={handleEditorScroll}
+                            onScroll={() => {
+                              setMdSelectionBarRect(null);
+                              handleEditorScroll();
+                            }}
                             className="w-full h-full leading-[1.9] text-ink-soft font-body placeholder:text-ink-ghost/40"
                             style={{
                               fontSize: `${settingsConfig?.fontSize ?? 14}px`,
                               tabSize: `var(--tab-indent-size, 2)`,
                             }}
                             placeholder={t("main.editor.contentPlaceholder", {
-                              defaultValue: "开始写作……",
+                              defaultValue: "开始写作……（键入 / 可快捷插入）",
                             })}
                             spellCheck={false}
                             disabled={!selectedId}
@@ -5745,6 +6247,26 @@ export function MainWindow({
           document.body,
         )}
 
+      <SelectionFormatBar
+        rect={!isPlainNote && !mdSlashMenu ? mdSelectionBarRect : null}
+        actions={MARKDOWN_SELECTION_ACTIONS}
+        onAction={(actionId) => {
+          if (contentRef.current) {
+            applyFormat(contentRef.current, actionId as FormatAction, t, setContent, markDirty);
+            setMdSelectionBarRect(null);
+          }
+        }}
+      />
+
+      <SlashCommandPopup<MarkdownSlashAction>
+        anchor={!isPlainNote && mdSlashMenu ? mdSlashMenu.anchor : null}
+        items={mdSlashItems}
+        activeIndex={mdSlashIndex}
+        onActiveIndexChange={setMdSlashIndex}
+        onClose={() => setMdSlashMenu(null)}
+        onSelect={applyMarkdownSlashCommand}
+      />
+
       <CommandPalette
         open={commandPaletteOpen}
         notes={notes}
@@ -5758,12 +6280,20 @@ export function MainWindow({
         onNewNote={(kind) => void handleNewNote(kind)}
         onImportNote={() => void handleImportNote()}
         onExportBackup={() => void handleQuickExportBackup()}
+        onExportPoster={selectedId ? () => void handleOpenPosterForNote() : undefined}
         onTriggerSync={() => void handleQuickTriggerSync()}
         onSelectPaperTheme={handleQuickSelectPaperTheme}
         onToggleReadingWidth={handleToggleReadingWidth}
         onOpenCategories={openCategoryBrowser}
         onOpenTrash={openTrash}
         onOpenSettings={() => void handleOpenSettings()}
+      />
+
+      <PosterExportModal
+        note={posterNote}
+        initialPaperTheme={settingsConfig?.paperTheme}
+        isMobile={isMobile}
+        onClose={() => setPosterNote(null)}
       />
 
       {lightboxSession && (

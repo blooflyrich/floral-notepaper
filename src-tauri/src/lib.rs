@@ -266,6 +266,46 @@ fn backup_export(
     Ok(result)
 }
 
+/// v1.8.0：导出「花笺长图」高清 PNG 海报。
+/// - 桌面端传入系统保存对话框选定的路径；
+/// - Android 端传入 `None`，自动写到 `app_cache_dir/posters/花笺长图-YYYYMMDD-HHmmss.png` 并由原生分享面板保存/分享。
+#[tauri::command]
+fn poster_export_png(
+    app: AppHandle,
+    png_base64: String,
+    target_path: Option<String>,
+) -> Result<String, AppError> {
+    use base64::Engine as _;
+    let stripped = png_base64
+        .trim()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(png_base64.trim());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(stripped)
+        .map_err(|e| AppError {
+            code: "invalidPosterData".into(),
+            message: format!("长图编码解析失败: {e}"),
+            details: Default::default(),
+        })?;
+    let store = default_store()?;
+    let dest = match target_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(custom) => PathBuf::from(custom),
+        None => {
+            let base = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| store.data_dir().to_path_buf());
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            base.join("posters").join(format!("花笺长图-{stamp}.png"))
+        }
+    };
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&dest, &bytes)?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 fn read_external_file(path: String) -> Result<String, AppError> {
     std::fs::read_to_string(&path).map_err(|e| AppError {
@@ -955,6 +995,7 @@ pub fn run() {
             notes_import_markdown,
             notes_export_markdown,
             backup_export,
+            poster_export_png,
             notes_move_category,
             notes_toggle_pin,
             read_external_file,
@@ -1171,6 +1212,7 @@ pub fn run() {
             notes_import_markdown,
             notes_export_markdown,
             backup_export,
+            poster_export_png,
             notes_move_category,
             notes_toggle_pin,
             read_external_file,

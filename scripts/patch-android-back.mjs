@@ -863,6 +863,9 @@ class FloatingBubbleBridge(
   fun shareBackupFile(filePath: String): Boolean = activity.shareBackupZipFile(filePath)
 
   @JavascriptInterface
+  fun sharePosterImage(filePath: String): Boolean = activity.sharePosterImageFile(filePath)
+
+  @JavascriptInterface
   fun isQuickScreenshotReady(): Boolean = FloralAccessibilityService.isReady()
 
   @JavascriptInterface
@@ -1043,6 +1046,30 @@ class MainActivity : TauriActivity() {
       } catch (err: Throwable) {
         NativeDiagLogger.error(this, TAG, "shareBackupZipFile failed", err)
         Toast.makeText(this, "备份已生成，调起系统分享失败", Toast.LENGTH_SHORT).show()
+      }
+    }
+    return true
+  }
+
+  fun sharePosterImageFile(filePath: String): Boolean {
+    val file = File(filePath)
+    if (!file.exists()) {
+      NativeDiagLogger.error(this, TAG, "sharePosterImageFile missing file: $filePath")
+      return false
+    }
+    ui.post {
+      try {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+          type = "image/png"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, file.name)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(sendIntent, "保存或分享花笺长图"))
+      } catch (err: Throwable) {
+        NativeDiagLogger.error(this, TAG, "sharePosterImageFile failed", err)
+        Toast.makeText(this, "长图已生成，调起系统分享失败", Toast.LENGTH_SHORT).show()
       }
     }
     return true
@@ -2304,13 +2331,15 @@ class FloatingBubbleService : Service() {
       }
     }
 
+    val th = FloatingBubbleStore.loadThemePalette(this)
+    val menuBgColor = (th.paper and 0x00FFFFFF) or 0xF7000000.toInt()
     val menuCard = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#F7FAF7F0"))
+        setColor(menuBgColor)
         cornerRadius = dp(16f).toFloat()
-        setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#DFD8C6"))
+        setStroke(dp(1f).coerceAtLeast(1), th.paperDeep)
       }
       elevation = dp(12f).toFloat()
       alpha = 0f
@@ -2324,7 +2353,7 @@ class FloatingBubbleService : Service() {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12f), dp(10f), dp(14f), dp(10f))
         background = GradientDrawable().apply {
-          setColor(if (highlight) Color.parseColor("#2D5A3D") else Color.parseColor("#F1ECE0"))
+          setColor(if (highlight) th.accent else th.paperWarm)
           cornerRadius = dp(11f).toFloat()
         }
         addView(TextView(context).apply {
@@ -2333,7 +2362,7 @@ class FloatingBubbleService : Service() {
         })
         addView(TextView(context).apply {
           text = label
-          setTextColor(if (highlight) Color.WHITE else Color.parseColor("#2E312D"))
+          setTextColor(if (highlight) Color.WHITE else th.ink)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
           typeface = Typeface.DEFAULT_BOLD
           setPadding(dp(7f), 0, 0, 0)
@@ -2638,11 +2667,12 @@ class FloatingBubbleService : Service() {
       timer.visibility = View.VISIBLE
       timer.setTextColor(Color.parseColor("#D93829"))
     } else {
+      val th = FloatingBubbleStore.loadThemePalette(this)
       box.background = GradientDrawable().apply {
         setColor(Color.TRANSPARENT)
         cornerRadius = dp(8f).toFloat()
       }
-      icon.activeColor = Color.parseColor("#6E6C64")
+      icon.activeColor = th.inkSoft
       timer.visibility = View.GONE
       timer.text = ""
     }
@@ -2827,7 +2857,7 @@ class FloatingBubbleService : Service() {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       setPadding(dp(10f), dp(5f), dp(10f), dp(4f))
-      setBackgroundColor(Color.parseColor("#F6F2E8"))
+      setBackgroundColor(th.paperWarm)
     }
 
     fun addToolbarIconBtn(iconType: Int, desc: String, onClick: () -> Unit): LinearLayout {
@@ -2842,7 +2872,9 @@ class FloatingBubbleService : Service() {
         }
         setOnClickListener { onClick() }
       }
-      val icon = ToolbarIconView(this, iconType)
+      val icon = ToolbarIconView(this, iconType).apply {
+        activeColor = th.inkSoft
+      }
       container.addView(icon, LinearLayout.LayoutParams(dp(24f), dp(24f)))
       mediaBar.addView(
         container,
@@ -2874,7 +2906,9 @@ class FloatingBubbleService : Service() {
       setPadding(dp(6f), dp(4f), dp(8f), dp(4f))
       setOnClickListener { toggleVoiceRecording() }
     }
-    val micIcon = ToolbarIconView(this, ToolbarIconView.ICON_MIC)
+    val micIcon = ToolbarIconView(this, ToolbarIconView.ICON_MIC).apply {
+      activeColor = th.inkSoft
+    }
     val micTimer = TextView(this).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
       typeface = Typeface.MONOSPACE
@@ -2892,7 +2926,7 @@ class FloatingBubbleService : Service() {
     mediaBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
     mediaBar.addView(TextView(this).apply {
       text = "右下角拖大小"
-      setTextColor(Color.parseColor("#ABA69A"))
+      setTextColor(hintColor)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
     })
 
@@ -2977,14 +3011,14 @@ class FloatingBubbleService : Service() {
       visibility = if (showShotGuide) View.VISIBLE else View.GONE
       setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#EEF5F0"))
+        setColor(th.accentMist)
         cornerRadius = dp(10f).toFloat()
-        setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#CFE2D5"))
+        setStroke(dp(1f).coerceAtLeast(1), th.paperDeep)
       }
     }
     shotGuide.addView(TextView(this).apply {
       text = "免弹窗不黑屏截屏（兼容三星 S24U）：开启「花笺快捷截屏」一次授权即可永久一键截屏，也可直接贴系统刚截的图。"
-      setTextColor(Color.parseColor("#355942"))
+      setTextColor(th.inkSoft)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
     })
     val guideBtns = LinearLayout(this).apply {
@@ -2993,12 +3027,12 @@ class FloatingBubbleService : Service() {
     }
     fun makeGuidePill(label: String, primary: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
       text = label
-      setTextColor(if (primary) Color.WHITE else Color.parseColor("#2D5A3D"))
+      setTextColor(if (primary) Color.WHITE else th.accent)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
       typeface = Typeface.DEFAULT_BOLD
       setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
       background = GradientDrawable().apply {
-        setColor(if (primary) Color.parseColor("#2D5A3D") else Color.parseColor("#DCECE2"))
+        setColor(if (primary) th.accent else th.paperWarm)
         cornerRadius = dp(99f).toFloat()
       }
       setOnClickListener { onClick() }

@@ -23,6 +23,7 @@ interface NativeFloatingBridge {
   takePendingQuickNotes?: () => string;
   readClipboardImage?: () => string | null;
   shareBackupFile?: (filePath: string) => boolean;
+  sharePosterImage?: (filePath: string) => boolean;
   isQuickScreenshotReady?: () => boolean;
   openQuickScreenshotSettings?: () => void;
   setPaperTheme?: (
@@ -229,6 +230,14 @@ export async function readClipboardImageFiles(): Promise<File[]> {
 export function shareNativeBackupFile(filePath: string): boolean {
   try {
     return Boolean(getBridge()?.shareBackupFile?.(filePath));
+  } catch {
+    return false;
+  }
+}
+
+export function shareNativePosterImage(filePath: string): boolean {
+  try {
+    return Boolean(getBridge()?.sharePosterImage?.(filePath));
   } catch {
     return false;
   }

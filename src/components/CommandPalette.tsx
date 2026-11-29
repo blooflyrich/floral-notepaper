@@ -38,6 +38,7 @@ interface CommandPaletteProps {
   onNewNote: (kind: "markdown" | "plain") => void;
   onImportNote: () => void;
   onExportBackup: () => void;
+  onExportPoster?: () => void;
   onTriggerSync: () => void;
   onSelectPaperTheme: (themeId: PaperThemeId) => void;
   onToggleReadingWidth: () => void;
@@ -89,6 +90,7 @@ export function CommandPalette({
   onNewNote,
   onImportNote,
   onExportBackup,
+  onExportPoster,
   onTriggerSync,
   onSelectPaperTheme,
   onToggleReadingWidth,
@@ -194,6 +196,17 @@ export function CommandPalette({
         keywords: "backup zip export 备份 导出",
         onRun: onExportBackup,
       },
+      ...(onExportPoster
+        ? [
+            {
+              id: "cmd-poster",
+              label: "生成当前笔记长图海报",
+              hint: "花笺纸墨排版 · 高清 PNG 保存或复制",
+              keywords: "poster share image png 长图 海报 分享 图片",
+              onRun: onExportPoster,
+            },
+          ]
+        : []),
       {
         id: "cmd-categories",
         label: "打开分类浏览",
@@ -217,6 +230,7 @@ export function CommandPalette({
   }, [
     activePaper,
     onExportBackup,
+    onExportPoster,
     onImportNote,
     onNewNote,
     onOpenCategories,
