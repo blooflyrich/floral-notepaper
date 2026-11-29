@@ -193,7 +193,7 @@ pub fn self_heal(
             doc.rev += 1;
             fixes.push(format!("{id}: 墓碑与现存文件矛盾，已撤销墓碑"));
         }
-        if doc.base_hash.is_empty() {
+        if !doc.deleted && doc.base_hash.is_empty() && !doc.content_hash.is_empty() {
             doc.base_hash = doc.content_hash.clone();
             fixes.push(format!("{id}: base_hash 缺失，已用 content_hash 回填"));
         }
@@ -240,9 +240,16 @@ pub fn diff_states(local: &SyncState, remote: &SyncState) -> StateDiff {
             (Some(_), None) => diff.to_push.push(id.to_string()),
             (None, Some(_)) => diff.to_pull.push(id.to_string()),
             (Some(l), Some(r)) => {
-                // 正文、版本、元数据时钟都一致才算收敛；只改标题也会通过
-                // meta_updated_at 进入 needs_merge，走字段级 LWW 同步过去。
-                if l.rev == r.rev
+                // v1.5.5 墓碑优先且两端均已删除时直接判一致：
+                // 避免「一端彻底删除（墓碑）、另一端仍有更高 rev 活副本」时被 rev 大小误判为拉取复活，
+                // 也避免两端都是墓碑时反复互推。
+                if l.deleted && r.deleted {
+                    diff.in_sync.push(id.to_string());
+                } else if l.deleted && !r.deleted {
+                    diff.to_push.push(id.to_string());
+                } else if !l.deleted && r.deleted {
+                    diff.to_pull.push(id.to_string());
+                } else if l.rev == r.rev
                     && l.content_hash == r.content_hash
                     && l.meta_updated_at == r.meta_updated_at
                     && l.meta_category_hash == r.meta_category_hash
@@ -494,5 +501,27 @@ mod tests {
         // 连续两轮都没有交换时计数归零，下一次真分叉从 0 重新计。
         prune_merge_streak(&mut state, &BTreeSet::new());
         assert!(state.merge_streak.is_empty());
+    }
+
+    #[test]
+    fn diff_states_tombstone_always_beats_higher_rev_and_two_tombstones_are_in_sync() {
+        let mut local = SyncState::new("dev-a".into());
+        let mut remote = SyncState::new("dev-b".into());
+
+        // 本地已彻底删除（rev=2 墓碑），对端仍是 rev=10 的旧活副本：必须推送墓碑而不是拉取复活
+        mark_deleted(&mut local, "purged-a", 2000, 500, "");
+        for i in 0..10 {
+            apply_local_change(&mut remote, "purged-a", &format!("h{i}"), 1000 + i);
+        }
+
+        // 两端都已是墓碑，即使 rev 不同也应判为 in_sync，不再重复传输
+        mark_deleted(&mut local, "both-gone", 2000, 500, "");
+        mark_deleted(&mut remote, "both-gone", 2000, 500, "");
+        remote.docs.get_mut("both-gone").unwrap().rev = 9;
+
+        let diff = diff_states(&local, &remote);
+        assert!(diff.to_push.contains(&"purged-a".to_string()));
+        assert!(!diff.to_pull.contains(&"purged-a".to_string()));
+        assert!(diff.in_sync.contains(&"both-gone".to_string()));
     }
 }

@@ -186,10 +186,13 @@ impl SyncDataStore for FsSyncStore {
 
     async fn delete_note(&self, doc_id: &str) -> Result<(), SyncError> {
         let name = Self::safe_name(doc_id)?;
-        self.note_store
+        let removed = self
+            .note_store
             .sync_delete(name)
             .map_err(|e| SyncError::new("data", e.message))?;
-        self.notify_ui();
+        if removed {
+            self.notify_ui();
+        }
         Ok(())
     }
 

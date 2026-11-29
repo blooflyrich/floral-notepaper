@@ -1515,11 +1515,12 @@ impl NoteStore {
             .collect())
     }
 
-    /// 同步侧物理删除：不进回收站（删除由墓碑机制负责传播），同时移除元数据。
-    pub(crate) fn sync_delete(&self, id: &str) -> Result<(), AppError> {
+    /// 同步侧物理删除：不进回收站（删除由墓碑机制负责传播），同时移除元数据与图片目录。
+    /// 返回 `Ok(true)` 表示本机确实移除了该笔记，`Ok(false)` 表示本机原本就已不存在。
+    pub(crate) fn sync_delete(&self, id: &str) -> Result<bool, AppError> {
         let mut metadata_file = self.load_metadata()?;
         let Some(index) = metadata_file.notes.iter().position(|n| n.id == id) else {
-            return Ok(());
+            return Ok(false);
         };
         let note = metadata_file.notes.remove(index);
         let path = self.note_path_in_category(&note.file_name, &note.category);
@@ -1527,7 +1528,8 @@ impl NoteStore {
             fs::remove_file(&path)?;
         }
         self.save_metadata(&metadata_file)?;
-        Ok(())
+        let _ = self.delete_note_images(id);
+        Ok(true)
     }
 
     // ===== 数据层附件能力（attachments/ 独立文件 + content hash 判重）=====

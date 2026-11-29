@@ -164,7 +164,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             self.diag.log(SyncPhase::Connect, "info", "未发现对端，本轮结束（离线可用）");
             return SyncResult::NoPeer;
         }
-        let candidate_peers: Vec<Peer> = if let Some(pairings) = &self.pairings {
+        let mut candidate_peers: Vec<Peer> = if let Some(pairings) = &self.pairings {
             non_self_peers
                 .into_iter()
                 .filter(|p| pairings.is_trusted(&p.device_id))
@@ -172,37 +172,139 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         } else {
             non_self_peers
         };
-        let peer = match select_peer(candidate_peers, &local_id) {
-            Some(p) => p,
-            None => {
-                self.diag.log(
-                    SyncPhase::Connect,
-                    "info",
-                    "发现局域网设备但均未配对，已拦截（请在设置中用 6 位配对码完成首次配对）",
-                );
-                return SyncResult::NotTrusted {
-                    reason: "发现局域网设备但尚未配对，请在设置中使用 6 位配对码完成首次配对".into(),
+        candidate_peers.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        let mut seen_peer_ids = BTreeSet::new();
+        candidate_peers.retain(|p| seen_peer_ids.insert(p.device_id.clone()));
+
+        if candidate_peers.is_empty() {
+            self.diag.log(
+                SyncPhase::Connect,
+                "info",
+                "发现局域网设备但均未配对，已拦截（请在设置中用 6 位配对码完成首次配对）",
+            );
+            return SyncResult::NotTrusted {
+                reason: "发现局域网设备但尚未配对，请在设置中使用 6 位配对码完成首次配对".into(),
+            };
+        }
+
+        // 单对端保持原有精确返回语义（兼容全部单测与双设备场景）。
+        if candidate_peers.len() == 1 {
+            let peer = &candidate_peers[0];
+            self.diag.log(
+                SyncPhase::Connect,
+                "info",
+                format!("发现已配对设备 {} ({})", peer.device_id, peer.addr()),
+            );
+            let mut channel = match tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                self.transport.connect(peer),
+            )
+            .await
+            {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => return self.fail(SyncPhase::Connect, &e),
+                Err(_) => {
+                    return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "连接对端超时"))
+                }
+            };
+            return self.run_protocol_initiator(&mut *channel, peer, local).await;
+        }
+
+        // v1.5.5 多设备网格同步：局域网存在 2 台以上在线已配对设备时，依次与每台对端同步，
+        // 避免只连 device_id 最小的单节点而导致其他设备延迟拿到墓碑/改动。
+        let mut total_pushed = 0usize;
+        let mut total_pulled = 0usize;
+        let mut total_merged = 0usize;
+        let mut total_conflicts = 0usize;
+        let mut total_att_pulled = 0usize;
+        let mut total_att_pushed = 0usize;
+        let mut any_completed = false;
+        let mut last_non_ok: Option<SyncResult> = None;
+
+        for (idx, peer) in candidate_peers.iter().enumerate() {
+            let round_local = if idx == 0 {
+                local.clone()
+            } else {
+                let mut reloaded = match self.data.load_state().await {
+                    Ok(s) => s,
+                    Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
                 };
+                let ids = match self.data.disk_doc_ids().await {
+                    Ok(ids) => ids,
+                    Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
+                };
+                let extra_fixes = self_heal(&mut reloaded, &ids, self.data.now_ms());
+                if !extra_fixes.is_empty() {
+                    let _ = self.data.save_state(&reloaded).await;
+                }
+                reloaded
+            };
+
+            self.diag.log(
+                SyncPhase::Connect,
+                "info",
+                format!(
+                    "发现已配对设备 ({}/{}) {} ({})",
+                    idx + 1,
+                    candidate_peers.len(),
+                    peer.device_id,
+                    peer.addr()
+                ),
+            );
+            let mut channel = match tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                self.transport.connect(peer),
+            )
+            .await
+            {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
+                    last_non_ok = Some(self.fail(SyncPhase::Connect, &e));
+                    continue;
+                }
+                Err(_) => {
+                    last_non_ok = Some(self.fail(
+                        SyncPhase::Connect,
+                        &SyncError::new("timeout", "连接对端超时"),
+                    ));
+                    continue;
+                }
+            };
+            match self.run_protocol_initiator(&mut *channel, peer, round_local).await {
+                SyncResult::Completed {
+                    pushed,
+                    pulled,
+                    merged,
+                    conflicts,
+                    attachments_pulled,
+                    attachments_pushed,
+                } => {
+                    any_completed = true;
+                    total_pushed += pushed;
+                    total_pulled += pulled;
+                    total_merged += merged;
+                    total_conflicts += conflicts;
+                    total_att_pulled += attachments_pulled;
+                    total_att_pushed += attachments_pushed;
+                }
+                other => {
+                    last_non_ok = Some(other);
+                }
             }
-        };
-        self.diag.log(
-            SyncPhase::Connect,
-            "info",
-            format!("发现已配对设备 {} ({})", peer.device_id, peer.addr()),
-        );
+        }
 
-        let mut channel = match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            self.transport.connect(&peer),
-        )
-        .await
-        {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => return self.fail(SyncPhase::Connect, &e),
-            Err(_) => return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "连接对端超时")),
-        };
-
-        self.run_protocol_initiator(&mut *channel, &peer, local).await
+        if any_completed {
+            SyncResult::Completed {
+                pushed: total_pushed,
+                pulled: total_pulled,
+                merged: total_merged,
+                conflicts: total_conflicts,
+                attachments_pulled: total_att_pulled,
+                attachments_pushed: total_att_pushed,
+            }
+        } else {
+            last_non_ok.unwrap_or(SyncResult::NoPeer)
+        }
     }
 
     /// 在外部已建立的加密通道上执行完整主动端同步协议（用于首次 6 位配对码握手后立即完成首轮同步）。
@@ -536,6 +638,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             }
 
             // 墓碑优先：任一端删除就删除，两端写入完全相同的墓碑状态。
+            // v1.5.5 关键修复：严禁把 `deleted_clock` 覆盖为单文档编辑计数 `rev`（如 2），
+            // 否则当轮 `purge_safe_tombstones` 拿水位（如 10700）与 2 比较会当场清空墓碑，
+            // 导致第 3 台或稍后上线的设备把已清空的回收站笔记全部推送复活！
             if lo.filter(|p| p.deleted).is_some() || hi.filter(|p| p.deleted).is_some() {
                 let rev = lo
                     .map(|p| p.rev)
@@ -545,6 +650,19 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     .map(|p| p.updated_at)
                     .unwrap_or(0)
                     .max(hi.map(|p| p.updated_at).unwrap_or(0));
+                let max_wm = new_state
+                    .watermarks
+                    .values()
+                    .copied()
+                    .chain(remote_state.watermarks.values().copied())
+                    .max()
+                    .unwrap_or(0);
+                let deleted_clock = lo
+                    .and_then(|p| p.deleted_clock)
+                    .max(hi.and_then(|p| p.deleted_clock))
+                    .unwrap_or(0)
+                    .max(max_wm.saturating_add(2));
+                let deleted_at = if stamp > 0 { stamp } else { self.data.now_ms() };
                 if let Err(e) = self.data.delete_note(doc_id).await {
                     return Err(self.fail(SyncPhase::Commit, &e));
                 }
@@ -555,11 +673,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                         rev: rev.saturating_add(1),
                         device_id: lo_id.to_string(),
                         content_hash: String::new(),
-                        updated_at: stamp,
+                        updated_at: deleted_at,
                         base_hash: String::new(),
                         deleted: true,
-                        deleted_at: Some(stamp),
-                        deleted_clock: Some(rev),
+                        deleted_at: Some(deleted_at),
+                        deleted_clock: Some(deleted_clock),
                         meta_updated_at: 0,
                         meta_category_hash: 0,
                     },
@@ -759,7 +877,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         if let Some(clock) = remote_state.watermarks.get(peer_id).copied() {
             crate::data::tombstone::advance_watermark(&mut new_state, peer_id, clock);
         }
-        let purged = crate::data::tombstone::purge_safe_tombstones(&mut new_state);
+        let purged = crate::data::tombstone::purge_expired_safe_tombstones(
+            &mut new_state,
+            self.data.now_ms(),
+            crate::data::tombstone::TOMBSTONE_MIN_RETENTION_MS,
+        );
         if !purged.is_empty() {
             self.diag.log(
                 SyncPhase::Cleanup,
@@ -1358,6 +1480,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
 }
 
 /// 从发现结果中选一个对端：排除自己，按稳定 key 排序取第一个，保证两端选同一方向。
+#[cfg(test)]
 fn select_peer(mut peers: Vec<Peer>, local_id: &str) -> Option<Peer> {
     peers.retain(|p| p.device_id != local_id);
     peers.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));

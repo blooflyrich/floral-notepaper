@@ -100,6 +100,14 @@ fn notify_sync_of_local_change(app: &AppHandle) {
 /// 显式记录本地删除墓碑：同步层据此把删除传播到对端。
 /// 不依赖「文件消失」反推删除，避免并发写入或迁移场景下的误删扩散。
 fn record_local_deletion(store: &crate::services::notes::NoteStore, id: &str) {
+    record_local_deletions(store, &[id.to_string()]);
+}
+
+/// 批量原子写入删除墓碑：一次读写 `sync/state.json`，避免清空回收站时多次写盘与后台同步竞态。
+fn record_local_deletions(store: &crate::services::notes::NoteStore, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
     use crate::data::state::{mark_deleted, SyncStateStore};
     let state_store = SyncStateStore::new(store.data_dir().join("sync").join("state.json"));
     let Ok(mut state) = state_store.load_or_init() else {
@@ -109,9 +117,11 @@ fn record_local_deletion(store: &crate::services::notes::NoteStore, id: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    // +2 留出一轮完整同步窗口，避免墓碑在本轮 watermark 推进时被立即清理。
+    // +2 留出一轮完整同步窗口，配合 30 天墓碑最小保留期彻底杜绝多端复活。
     let clock = state.watermarks.values().copied().max().unwrap_or(0) + 2;
-    mark_deleted(&mut state, id, now, clock, "");
+    for id in ids {
+        mark_deleted(&mut state, id, now, clock, "");
+    }
     let _ = state_store.save(&state);
 }
 
@@ -173,10 +183,8 @@ fn notes_purge(app: AppHandle, id: String) -> Result<(), AppError> {
 fn notes_purge_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
     let store = default_store()?;
     let purged = store.delete_notes_batch(&ids)?;
-    for id in &purged {
-        record_local_deletion(&store, id);
-    }
     if !purged.is_empty() {
+        record_local_deletions(&store, &purged);
         let _ = app.emit("notes-changed", ());
         notify_sync_of_local_change(&app);
     }
@@ -187,10 +195,8 @@ fn notes_purge_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError
 fn notes_trash_empty(app: AppHandle) -> Result<usize, AppError> {
     let store = default_store()?;
     let purged = store.empty_trash()?;
-    for id in &purged {
-        record_local_deletion(&store, id);
-    }
     if !purged.is_empty() {
+        record_local_deletions(&store, &purged);
         let _ = app.emit("notes-changed", ());
         notify_sync_of_local_change(&app);
     }
