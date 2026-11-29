@@ -8,7 +8,7 @@ import {
   Suspense,
   lazy,
 } from "react";
-import type { MouseEvent, ChangeEvent, TouchEvent } from "react";
+import type { MouseEvent, ChangeEvent } from "react";
 import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -445,16 +445,10 @@ export function MainWindow({
   /** v1.5.3：Rust 全文检索结果（匹配标题/分类/文件名/完整正文并带上下文摘要）。 */
   const [fullTextHits, setFullTextHits] = useState<NoteSearchHit[] | null>(null);
   const searchSeqRef = useRef(0);
-  /** v1.5.3：移动端预览界面左右滑动返回手势状态与轻提示方向。 */
-  const [previewSwipeHint, setPreviewSwipeHint] = useState<null | "left" | "right">(null);
-  const previewSwipeRef = useRef<{
-    startX: number;
-    startY: number;
-    lastX: number;
-    lastY: number;
-    active: boolean;
-    canceled: boolean;
-  }>({ startX: 0, startY: 0, lastX: 0, lastY: 0, active: false, canceled: false });
+  /** v1.5.4：移动端预览页 1:1 跟手滑动返回所需的 DOM 引用（零文字浮层、纯 GPU 动画）。 */
+  const mobileRootRef = useRef<HTMLDivElement>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const editorPaneRef = useRef<HTMLDivElement>(null);
   const [viewMode, setViewMode] = useState<ViewMode>(
     normalizeViewMode(initialConfig?.defaultViewMode ?? "split"),
   );
@@ -1638,83 +1632,181 @@ export function MainWindow({
     setMobilePane("list");
   }, [saveCurrentNote, resetMobileViewModeToDefault]);
 
-  const handlePreviewTouchStart = useCallback(
-    (event: TouchEvent<HTMLDivElement>) => {
-      if (!isMobile || renderMode !== "preview" || event.touches.length !== 1) return;
+  /**
+   * v1.5.4：移动端 Markdown 预览页丝滑跟手滑动返回（左滑为主、兼容右滑）。
+   * 直接操作 GPU transform，不触发每帧 React 重渲染，无任何文字浮层；
+   * 拖动时底层笔记列表平滑显现缩放，松手达到距离或速度阈值后 190ms 丝滑滑出返回列表。
+   */
+  useEffect(() => {
+    if (!isMobile || mobilePane !== "editor" || noteKind === "plain" || isExternal || renderMode !== "preview") {
+      return;
+    }
+    const editorPane = editorPaneRef.current;
+    if (!editorPane) return;
+
+    let active = false;
+    let animating = false;
+    let locked: "none" | "horizontal" | "vertical" = "none";
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let startTime = 0;
+    let finishTimer: number | null = null;
+
+    const clearStyles = () => {
+      const root = mobileRootRef.current;
+      const sidebar = sidebarRef.current;
+      root?.removeAttribute("data-swiping-back");
+      editorPane.style.transition = "";
+      editorPane.style.transform = "";
+      editorPane.style.opacity = "";
+      if (sidebar) {
+        sidebar.style.transition = "";
+        sidebar.style.transform = "";
+        sidebar.style.opacity = "";
+      }
+    };
+
+    const onTouchStart = (event: globalThis.TouchEvent) => {
+      if (animating || event.touches.length !== 1) return;
       const selection = window.getSelection?.()?.toString();
       if (selection && selection.length > 0) return;
-      // 避开可横向滚动区域（代码块、表格、公式）与交互控件，防止误触发返回。
+
       let el = event.target as HTMLElement | null;
-      const root = previewScrollRef.current;
-      while (el && el !== root) {
+      while (el && el !== editorPane) {
         const tag = el.tagName;
-        if (tag === "AUDIO" || tag === "INPUT" || tag === "BUTTON" || tag === "A") return;
+        if (
+          tag === "AUDIO" ||
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "BUTTON" ||
+          tag === "A" ||
+          el.classList.contains("floral-editor-toolbar")
+        ) {
+          return;
+        }
         if (el.scrollWidth > el.clientWidth + 6) return;
         el = el.parentElement;
       }
-      const touch = event.touches[0];
-      previewSwipeRef.current = {
-        startX: touch.clientX,
-        startY: touch.clientY,
-        lastX: touch.clientX,
-        lastY: touch.clientY,
-        active: true,
-        canceled: false,
-      };
-      setPreviewSwipeHint(null);
-    },
-    [isMobile, renderMode],
-  );
 
-  const handlePreviewTouchMove = useCallback(
-    (event: TouchEvent<HTMLDivElement>) => {
-      const state = previewSwipeRef.current;
-      if (!state.active || state.canceled) return;
+      const touch = event.touches[0];
+      active = true;
+      locked = "none";
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastX = touch.clientX;
+      startTime = performance.now();
+    };
+
+    const onTouchMove = (event: globalThis.TouchEvent) => {
+      if (!active || animating) return;
       if (event.touches.length !== 1) {
-        state.canceled = true;
-        setPreviewSwipeHint(null);
+        if (locked === "horizontal") {
+          clearStyles();
+        }
+        active = false;
+        locked = "none";
         return;
       }
       const touch = event.touches[0];
-      state.lastX = touch.clientX;
-      state.lastY = touch.clientY;
-      const dx = touch.clientX - state.startX;
-      const dy = touch.clientY - state.startY;
-      const absX = Math.abs(dx);
-      const absY = Math.abs(dy);
-      if (absY > 36 && absY > absX) {
-        state.canceled = true;
-        setPreviewSwipeHint(null);
-        return;
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+
+      if (locked === "none") {
+        if (Math.hypot(dx, dy) < 8) return;
+        if (Math.abs(dx) >= Math.abs(dy) * 1.15) {
+          locked = "horizontal";
+          mobileRootRef.current?.setAttribute("data-swiping-back", "true");
+        } else {
+          locked = "vertical";
+          return;
+        }
       }
-      if (absX >= 28 && absX > absY * 1.35) {
-        setPreviewSwipeHint(dx < 0 ? "left" : "right");
+
+      if (locked !== "horizontal") return;
+      event.preventDefault();
+      lastX = touch.clientX;
+
+      const width = editorPane.offsetWidth || window.innerWidth || 390;
+      const progress = Math.min(1, Math.abs(dx) / width);
+      editorPane.style.transition = "none";
+      editorPane.style.transform = `translate3d(${dx}px, 0, 0)`;
+      editorPane.style.opacity = String(1 - 0.08 * progress);
+
+      const sidebar = sidebarRef.current;
+      if (sidebar) {
+        sidebar.style.transition = "none";
+        sidebar.style.transform = `scale(${0.965 + 0.035 * progress})`;
+        sidebar.style.opacity = String(0.72 + 0.28 * progress);
+      }
+    };
+
+    const finishSwipe = () => {
+      if (!active) return;
+      const wasHorizontal = locked === "horizontal";
+      active = false;
+      locked = "none";
+      if (!wasHorizontal) return;
+
+      const dx = lastX - startX;
+      const elapsed = Math.max(1, performance.now() - startTime);
+      const velocity = Math.abs(dx) / elapsed;
+      const shouldReturn = Math.abs(dx) >= 56 || (Math.abs(dx) >= 24 && velocity >= 0.3);
+
+      const sidebar = sidebarRef.current;
+      animating = true;
+
+      if (shouldReturn) {
+        const sign = dx < 0 ? -1 : 1;
+        editorPane.style.transition =
+          "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
+        editorPane.style.transform = `translate3d(${sign * 100}%, 0, 0)`;
+        editorPane.style.opacity = "0.9";
+        if (sidebar) {
+          sidebar.style.transition =
+            "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
+          sidebar.style.transform = "scale(1)";
+          sidebar.style.opacity = "1";
+        }
+        finishTimer = window.setTimeout(() => {
+          finishTimer = null;
+          animating = false;
+          clearStyles();
+          returnToMobileList();
+        }, 195);
       } else {
-        setPreviewSwipeHint(null);
+        editorPane.style.transition =
+          "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
+        editorPane.style.transform = "translate3d(0, 0, 0)";
+        editorPane.style.opacity = "1";
+        if (sidebar) {
+          sidebar.style.transition =
+            "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
+          sidebar.style.transform = "scale(0.965)";
+          sidebar.style.opacity = "0.72";
+        }
+        finishTimer = window.setTimeout(() => {
+          finishTimer = null;
+          animating = false;
+          clearStyles();
+        }, 205);
       }
-    },
-    [],
-  );
+    };
 
-  const handlePreviewTouchEnd = useCallback(() => {
-    const state = previewSwipeRef.current;
-    previewSwipeRef.current.active = false;
-    setPreviewSwipeHint(null);
-    if (!state.active || state.canceled) return;
-    const dx = state.lastX - state.startX;
-    const dy = state.lastY - state.startY;
-    const absX = Math.abs(dx);
-    const absY = Math.abs(dy);
-    if (absX >= 64 && absX > absY * 1.4 && absY < 64) {
-      returnToMobileList();
-    }
-  }, [returnToMobileList]);
+    editorPane.addEventListener("touchstart", onTouchStart, { passive: true });
+    editorPane.addEventListener("touchmove", onTouchMove, { passive: false });
+    editorPane.addEventListener("touchend", finishSwipe, { passive: true });
+    editorPane.addEventListener("touchcancel", finishSwipe, { passive: true });
 
-  const handlePreviewTouchCancel = useCallback(() => {
-    previewSwipeRef.current.active = false;
-    previewSwipeRef.current.canceled = true;
-    setPreviewSwipeHint(null);
-  }, []);
+    return () => {
+      if (finishTimer !== null) window.clearTimeout(finishTimer);
+      editorPane.removeEventListener("touchstart", onTouchStart);
+      editorPane.removeEventListener("touchmove", onTouchMove);
+      editorPane.removeEventListener("touchend", finishSwipe);
+      editorPane.removeEventListener("touchcancel", finishSwipe);
+      clearStyles();
+    };
+  }, [isMobile, mobilePane, noteKind, isExternal, renderMode, returnToMobileList]);
 
   const handleNewNote = async (kind: NoteKind = "markdown", targetCategory?: string) => {
     if (isMobile) {
@@ -3110,6 +3202,7 @@ export function MainWindow({
 
   return (
     <div
+      ref={mobileRootRef}
       className={`w-full h-screen flex flex-col ${isMobile ? "floral-mobile" : ""}`}
       data-mobile-pane={isMobile ? mobilePane : undefined}
     >
@@ -3393,6 +3486,7 @@ export function MainWindow({
 
         <div className="floral-main-row relative z-10 flex flex-1 min-h-0">
           <div
+            ref={sidebarRef}
             className="floral-sidebar border-r border-paper-deep/30 bg-paper/40 shrink-0 overflow-hidden transition-[width] duration-[600ms]"
             style={{ width: sidebarCollapsed ? 0 : sidebarWidth }}
           >
@@ -3914,7 +4008,7 @@ export function MainWindow({
           )}
 
           {/* v1.3.1：min-h-0 让 flex 子项能收缩，否则长正文会把整列撑开，overflow 不生效。 */}
-          <div className="floral-editor-pane flex-1 flex flex-col min-w-0 min-h-0">
+          <div ref={editorPaneRef} className="floral-editor-pane flex-1 flex flex-col min-w-0 min-h-0">
             <div className="floral-editor-toolbar flex items-center justify-between gap-2 px-3 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20 overflow-x-auto">
               <div className="flex items-center gap-1 shrink-0">
                 {/* v1.3.9：移动端顶栏（floral-titlebar）左上角已有返回列表按钮，
@@ -4496,7 +4590,7 @@ export function MainWindow({
                   )}
 
                   {!isPlainNote && (renderMode === "preview" || renderMode === "split") && (
-                    <div className="relative flex flex-col min-h-0 min-w-0 flex-1">
+                    <div className="flex flex-col min-h-0 min-w-0 flex-1">
                       {renderMode === "split" && (
                         <div className="px-4 pt-2.5 pb-1 shrink-0">
                           <span className="text-[10px] text-ink-ghost/60 font-mono tracking-widest uppercase">
@@ -4504,22 +4598,9 @@ export function MainWindow({
                           </span>
                         </div>
                       )}
-                      {isMobile && renderMode === "preview" && previewSwipeHint && (
-                        <div
-                          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 px-3 py-1.5 rounded-full bg-bamboo/88 text-cloud text-[11.5px] font-body shadow-md transition-opacity ${
-                            previewSwipeHint === "left" ? "right-3" : "left-3"
-                          }`}
-                        >
-                          ‹ {t("main.window.backToNotes", { defaultValue: "返回列表" })}
-                        </div>
-                      )}
                       <div
                         ref={previewScrollRef}
                         onScroll={handlePreviewScroll}
-                        onTouchStart={handlePreviewTouchStart}
-                        onTouchMove={handlePreviewTouchMove}
-                        onTouchEnd={handlePreviewTouchEnd}
-                        onTouchCancel={handlePreviewTouchCancel}
                         className={`flex-1 overflow-y-auto px-6 pb-6 ${
                           renderMode === "preview" ? "pt-3" : "pt-1"
                         }`}
