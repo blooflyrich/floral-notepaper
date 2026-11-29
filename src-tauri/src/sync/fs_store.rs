@@ -445,6 +445,7 @@ mod tests {
             updated_at: 1_700_000_000_000,
             kind: "plain".into(),
             deleted_at: 0,
+            pinned: false,
         };
         store
             .save_note_with_meta("n-empty", "", &meta)

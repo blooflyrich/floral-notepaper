@@ -55,6 +55,7 @@ import {
   CategoryBreadcrumbBar,
   CategoryTreeSection,
   NoteListCard,
+  PinnedNotesSection,
 } from "./CategoryTreeSidebar";
 import { TrashPanel } from "./TrashPanel";
 import {
@@ -80,6 +81,7 @@ import {
   renameCategory,
   saveExternalFile,
   searchNotes,
+  togglePinNote,
   updateNote,
 } from "../features/notes/api";
 import { cleanUnusedImages, saveImageFromPath } from "../features/images/api";
@@ -98,6 +100,7 @@ import {
 import { audioExtensionFromFile, saveAudio, saveAudioFromPath } from "../features/media/audio";
 import { useAudioRecorder } from "../features/media/useAudioRecorder";
 import { ImageEditor } from "../features/imageEditor/ImageEditor";
+import { ImageLightbox } from "../features/imageEditor/ImageLightbox";
 import {
   bytesToDataUrl,
   extensionFromSource,
@@ -118,6 +121,7 @@ import {
   categoryAncestors,
   countNoteChars,
   displayPreview,
+  extractAllImageSrcs,
   filterNotes,
   filterNotesByCategory,
   flattenCategoryTree,
@@ -466,6 +470,21 @@ export function MainWindow({
     hasOriginal: boolean;
     originalBytes?: number[];
   } | null>(null);
+  /** v1.6.0：图片灯箱预览会话，先高清缩放查看，再按需一键进入编辑标注。 */
+  const [lightboxSession, setLightboxSession] = useState<{
+    images: string[];
+    index: number;
+  } | null>(null);
+  /** v1.6.0：移动端列表当前左滑展开的笔记 ID。 */
+  const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
+  /** v1.6.0：移动端底部「移分类」抽屉的目标笔记 ID。 */
+  const [mobileMoveCategoryNoteId, setMobileMoveCategoryNoteId] = useState<string | null>(null);
+  /** v1.6.0：移动端底部悬浮新建胶囊的向上展开菜单。 */
+  const [mobileFabMenuOpen, setMobileFabMenuOpen] = useState(false);
+  /** v1.6.0：移动端预览页底部悬浮工具胶囊（向下滚动时平滑隐退，向上滚动时浮现）。 */
+  const [mobilePreviewCapsuleHidden, setMobilePreviewCapsuleHidden] = useState(false);
+  const lastPreviewScrollTopRef = useRef(0);
+  const mobileFabMenuRef = useRef<HTMLDivElement>(null);
   const [title, setTitle] = useState("");
   /** v1.2.8：当前笔记类型。plain 走富文本编辑器，图片内联显示。 */
   const [noteKind, setNoteKind] = useState<NoteKind>("markdown");
@@ -611,7 +630,14 @@ export function MainWindow({
     () => notes.find((note) => note.id === noteMenu?.noteId) ?? null,
     [noteMenu?.noteId, notes],
   );
-  const noteContextMenuItems = useMemo(() => getNoteContextMenuItems(t), [t]);
+  const mobileMoveCategoryNote = useMemo(
+    () => notes.find((note) => note.id === mobileMoveCategoryNoteId) ?? null,
+    [mobileMoveCategoryNoteId, notes],
+  );
+  const noteContextMenuItems = useMemo(
+    () => getNoteContextMenuItems(t, Boolean(noteMenuTarget?.pinned)),
+    [t, noteMenuTarget?.pinned],
+  );
   const saveStateLabel = useMemo<Record<SaveState, string>>(
     () => ({
       idle: t("main.statusBar.saveState.idle", { defaultValue: "未选择" }),
@@ -804,6 +830,19 @@ export function MainWindow({
     return filterNotesByCategory(filterNotes(notes, trimmed), activeCategory);
   }, [notes, searchQuery, fullTextHits, activeCategory]);
 
+  const pinnedFilteredNotes = useMemo(
+    () =>
+      filteredNotes
+        .filter((note) => Boolean(note.pinned))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [filteredNotes],
+  );
+
+  const unpinnedFilteredNotes = useMemo(
+    () => filteredNotes.filter((note) => !note.pinned),
+    [filteredNotes],
+  );
+
   const fullCategoryTree = useMemo(
     () => buildCategoryTree(notes, categories),
     [notes, categories],
@@ -817,21 +856,21 @@ export function MainWindow({
   const sidebarTree = useMemo(() => {
     const trimmedQuery = searchQuery.trim();
     if (trimmedQuery) {
-      return buildCategoryTree(filteredNotes, []);
+      return buildCategoryTree(unpinnedFilteredNotes, []);
     }
     if (activeCategory) {
       const prefix = `${activeCategory}/`;
       const scopedCategories = categories.filter(
         (cat) => cat === activeCategory || cat.startsWith(prefix),
       );
-      return buildCategoryTree(filteredNotes, scopedCategories);
+      return buildCategoryTree(unpinnedFilteredNotes, scopedCategories);
     }
-    return buildCategoryTree(filteredNotes, categories);
-  }, [filteredNotes, categories, activeCategory, searchQuery]);
+    return buildCategoryTree(unpinnedFilteredNotes, categories);
+  }, [unpinnedFilteredNotes, categories, activeCategory, searchQuery]);
 
   const notesByCategory = useMemo(() => {
     const map = new Map<string, NoteMetadata[]>();
-    for (const note of filteredNotes) {
+    for (const note of unpinnedFilteredNotes) {
       const key = note.category || "";
       const list = map.get(key);
       if (list) list.push(note);
@@ -841,7 +880,7 @@ export function MainWindow({
       list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     }
     return map;
-  }, [filteredNotes]);
+  }, [unpinnedFilteredNotes]);
 
   const uncategorizedNotes = useMemo(() => notesByCategory.get("") ?? [], [notesByCategory]);
 
@@ -923,9 +962,11 @@ export function MainWindow({
     const metadata = metadataFromNote(note);
     setNotes((current) => {
       const rest = current.filter((item) => item.id !== metadata.id);
-      return [metadata, ...rest].sort((left, right) =>
-        right.updatedAt.localeCompare(left.updatedAt),
-      );
+      return [metadata, ...rest].sort((left, right) => {
+        const pinDiff = Number(Boolean(right.pinned)) - Number(Boolean(left.pinned));
+        if (pinDiff !== 0) return pinDiff;
+        return right.updatedAt.localeCompare(left.updatedAt);
+      });
     });
   }, []);
 
@@ -1429,6 +1470,13 @@ export function MainWindow({
       ) {
         setNewNoteMenuOpen(false);
       }
+      if (
+        !event ||
+        !mobileFabMenuRef.current ||
+        !mobileFabMenuRef.current.contains(event.target as Node)
+      ) {
+        setMobileFabMenuOpen(false);
+      }
     }
 
     function handleKeyDown(event: KeyboardEvent) {
@@ -1681,7 +1729,8 @@ export function MainWindow({
           tag === "TEXTAREA" ||
           tag === "BUTTON" ||
           tag === "A" ||
-          el.classList.contains("floral-editor-toolbar")
+          el.classList.contains("floral-editor-toolbar") ||
+          el.classList.contains("floral-floating-capsule")
         ) {
           return;
         }
@@ -1809,6 +1858,8 @@ export function MainWindow({
   }, [isMobile, mobilePane, noteKind, isExternal, renderMode, returnToMobileList]);
 
   const handleNewNote = async (kind: NoteKind = "markdown", targetCategory?: string) => {
+    setSwipedNoteId(null);
+    setMobileFabMenuOpen(false);
     if (isMobile) {
       if (kind === "markdown") setViewMode("edit");
       setMobilePane("editor");
@@ -2078,6 +2129,10 @@ export function MainWindow({
   const backHandlerRef = useRef<() => boolean>(() => false);
   backHandlerRef.current = () => {
     if (imageEditSession) { setImageEditSession(null); return true; }
+    if (lightboxSession) { setLightboxSession(null); return true; }
+    if (mobileMoveCategoryNoteId) { setMobileMoveCategoryNoteId(null); return true; }
+    if (mobileFabMenuOpen) { setMobileFabMenuOpen(false); return true; }
+    if (swipedNoteId) { setSwipedNoteId(null); return true; }
     if (noteMenu) { setNoteMenu(null); return true; }
     if (categoryMenu) { setCategoryMenu(null); return true; }
     if (newNoteMenuOpen) { setNewNoteMenuOpen(false); return true; }
@@ -2255,6 +2310,8 @@ export function MainWindow({
 
   const handleSelectNote = async (id: string) => {
     setNewNoteMenuOpen(false);
+    setMobileFabMenuOpen(false);
+    setSwipedNoteId(null);
     // 仅在 Android 移动端启用全屏切帧挡板与遮罩；桌面端 WebView2 无需遮罩，避免整窗闪烁。
     if (isMobile) {
       resetMobileViewModeToDefault();
@@ -2405,9 +2462,41 @@ export function MainWindow({
     }
   };
 
+  const handleTogglePin = useCallback(
+    async (noteId: string) => {
+      setSwipedNoteId(null);
+      try {
+        const updated = await togglePinNote(noteId);
+        setNotes((current) => {
+          const rest = current.filter((item) => item.id !== updated.id);
+          return [updated, ...rest].sort((left, right) => {
+            const pinDiff = Number(Boolean(right.pinned)) - Number(Boolean(left.pinned));
+            if (pinDiff !== 0) return pinDiff;
+            return right.updatedAt.localeCompare(left.updatedAt);
+          });
+        });
+        showToast(
+          updated.pinned
+            ? t("main.pinned.pinnedToast", { defaultValue: "已置顶笔记" })
+            : t("main.pinned.unpinnedToast", { defaultValue: "已取消置顶" }),
+          "info",
+        );
+      } catch (error) {
+        showToast(getErrorMessage(error), "error");
+      }
+    },
+    [t],
+  );
+
   const handleNoteMenuAction = (action: NoteContextMenuAction) => {
     const note = noteMenuTarget;
     if (!note) return;
+
+    if (action === "pin") {
+      setNoteMenuClosing(true);
+      void handleTogglePin(note.id);
+      return;
+    }
 
     if (action === "export") {
       setNoteMenuClosing(true);
@@ -2426,6 +2515,8 @@ export function MainWindow({
 
   const handleMoveNote = async (noteId: string, targetCategory: string) => {
     setNoteMenuClosing(true);
+    setMobileMoveCategoryNoteId(null);
+    setSwipedNoteId(null);
     try {
       await moveNoteCategory(noteId, targetCategory);
       await refreshNotes();
@@ -2548,6 +2639,18 @@ export function MainWindow({
     if (!selectedIdRef.current) return;
     saveStateRef.current = "dirty";
     setSaveState("dirty");
+  }, []);
+
+  /** v1.6.0：点击图片先打开高清缩放灯箱，支持双指/滚轮缩放与多图切换，再按需一键进标注编辑器。 */
+  const handleOpenImageLightbox = useCallback((clickedSrc: string) => {
+    const extracted = extractAllImageSrcs(contentValueRef.current);
+    const images = extracted.length > 0 ? [...extracted] : [clickedSrc];
+    let index = images.indexOf(clickedSrc);
+    if (index < 0) {
+      images.push(clickedSrc);
+      index = images.length - 1;
+    }
+    setLightboxSession({ images, index });
   }, []);
 
   /** 点击预览中的图片：加载为 dataUrl 并打开编辑画布。 */
@@ -3090,12 +3193,14 @@ export function MainWindow({
     return () => observer.disconnect();
   }, [scheduleScrollMeasurement, viewMode]);
 
-  // Reset preview scroll on note switch
+  // Reset preview scroll & mobile floating capsule on note/mode switch
   useEffect(() => {
     if (previewScrollRef.current) {
       previewScrollRef.current.scrollTop = 0;
     }
-  }, [selectedId]);
+    lastPreviewScrollTopRef.current = 0;
+    setMobilePreviewCapsuleHidden(false);
+  }, [selectedId, mobilePane, renderMode]);
 
   const releaseScrollSourceAfterPaint = useCallback((source: "editor" | "preview") => {
     cancelAnimationFrame(scrollReleaseRafRef.current);
@@ -3139,6 +3244,19 @@ export function MainWindow({
   }, [scheduleSyncedScroll, scrollSyncEnabled, viewMode]);
 
   const handlePreviewScroll = useCallback(() => {
+    if (isMobile && renderMode === "preview" && previewScrollRef.current) {
+      const top = previewScrollRef.current.scrollTop;
+      const delta = top - lastPreviewScrollTopRef.current;
+      if (top < 24) {
+        setMobilePreviewCapsuleHidden(false);
+      } else if (delta > 16) {
+        setMobilePreviewCapsuleHidden(true);
+      } else if (delta < -12) {
+        setMobilePreviewCapsuleHidden(false);
+      }
+      lastPreviewScrollTopRef.current = top;
+    }
+
     if (viewMode !== "split" || !scrollSyncEnabled || !scrollMaps.current) return;
     if (scrollSource.current === "editor") return;
 
@@ -3146,7 +3264,7 @@ export function MainWindow({
     cancelAnimationFrame(scrollReleaseRafRef.current);
     scrollReleaseRafRef.current = 0;
     scheduleSyncedScroll("preview");
-  }, [scheduleSyncedScroll, scrollSyncEnabled, viewMode]);
+  }, [isMobile, renderMode, scheduleSyncedScroll, scrollSyncEnabled, viewMode]);
 
   useEffect(() => cancelScheduledScrollSync, [cancelScheduledScrollSync]);
 
@@ -3491,7 +3609,7 @@ export function MainWindow({
             style={{ width: sidebarCollapsed ? 0 : sidebarWidth }}
           >
             <div
-              className="floral-sidebar-inner flex flex-col h-full"
+              className="floral-sidebar-inner relative flex flex-col h-full"
               style={{ width: `${sidebarWidth}px` }}
             >
               {!isMobile ? (
@@ -3600,6 +3718,7 @@ export function MainWindow({
                 <div className="pt-2 shrink-0" />
               )}
 
+              {!isMobile && (
               <div className="px-3 pb-2 shrink-0 space-y-1">
                 {/* v1.2.8：主按钮保持「一键新建 Markdown 笔记」，旁边箭头展开类型选择。
                     普通笔记用富文本编辑器，图片直接内联显示而不是 ![](images/...) 源码。 */}
@@ -3674,6 +3793,7 @@ export function MainWindow({
                   <span>{t("main.sidebar.importMarkdown", { defaultValue: "导入 Markdown" })}</span>
                 </button>
               </div>
+              )}
 
               <CategoryBreadcrumbBar
                 activeCategory={activeCategory}
@@ -3784,7 +3904,12 @@ export function MainWindow({
                 </div>
               )}
 
-              <div className="flex-1 overflow-y-auto px-2 pb-2">
+              <div
+                className={`flex-1 overflow-y-auto px-2 ${isMobile ? "pb-24" : "pb-2"}`}
+                onScroll={() => {
+                  if (swipedNoteId) setSwipedNoteId(null);
+                }}
+              >
                 <div className="space-y-0.5">
                   {externalFiles.length > 0 && (
                     <>
@@ -3871,6 +3996,33 @@ export function MainWindow({
                     </>
                   )}
 
+                  {pinnedFilteredNotes.length > 0 && (
+                    <PinnedNotesSection
+                      notes={pinnedFilteredNotes}
+                      selectedId={selectedId}
+                      hoveredId={hoveredId}
+                      searchQuery={searchQuery}
+                      searchSnippets={searchSnippets}
+                      imageBaseDir={imageBaseDir ?? undefined}
+                      isMobile={isMobile}
+                      swipedNoteId={swipedNoteId}
+                      onSwipeOpenChange={setSwipedNoteId}
+                      onTogglePin={(id) => void handleTogglePin(id)}
+                      onRequestMoveCategory={(id) => {
+                        setSwipedNoteId(null);
+                        setMobileMoveCategoryNoteId(id);
+                      }}
+                      onRequestDelete={(id) => {
+                        setSwipedNoteId(null);
+                        void handleDeleteNote(id);
+                      }}
+                      t={t}
+                      onSelectNote={(id) => void handleSelectNote(id)}
+                      onOpenNoteMenu={handleOpenNoteMenu}
+                      onHoverNoteChange={setHoveredId}
+                    />
+                  )}
+
                   {sidebarTree.length > 0 && (
                     <div className="mb-2">
                       <CategoryTreeSection
@@ -3889,6 +4041,18 @@ export function MainWindow({
                         isMobile={isMobile}
                         searchQuery={searchQuery}
                         searchSnippets={searchSnippets}
+                        imageBaseDir={imageBaseDir ?? undefined}
+                        swipedNoteId={swipedNoteId}
+                        onSwipeOpenChange={setSwipedNoteId}
+                        onTogglePin={(id) => void handleTogglePin(id)}
+                        onRequestMoveCategory={(id) => {
+                          setSwipedNoteId(null);
+                          setMobileMoveCategoryNoteId(id);
+                        }}
+                        onRequestDelete={(id) => {
+                          setSwipedNoteId(null);
+                          void handleDeleteNote(id);
+                        }}
                         t={t}
                         onToggleCollapse={toggleCategoryCollapse}
                         onToggleFilter={(path) =>
@@ -3971,6 +4135,19 @@ export function MainWindow({
                             showCategoryBadge={false}
                             snippetOverride={searchSnippets.get(note.id)}
                             highlightQuery={searchQuery}
+                            imageBaseDir={imageBaseDir ?? undefined}
+                            isMobile={isMobile}
+                            swipedOpen={swipedNoteId === note.id}
+                            onSwipeOpenChange={setSwipedNoteId}
+                            onTogglePin={(id) => void handleTogglePin(id)}
+                            onRequestMoveCategory={(id) => {
+                              setSwipedNoteId(null);
+                              setMobileMoveCategoryNoteId(id);
+                            }}
+                            onRequestDelete={(id) => {
+                              setSwipedNoteId(null);
+                              void handleDeleteNote(id);
+                            }}
                             t={t}
                             onSelect={(id) => void handleSelectNote(id)}
                             onContextMenu={handleOpenNoteMenu}
@@ -3990,6 +4167,109 @@ export function MainWindow({
                   )}
                 </div>
               </div>
+
+              {isMobile && mobilePane === "list" && (
+                <div
+                  ref={mobileFabMenuRef}
+                  className="floral-floating-capsule absolute right-4 bottom-4 z-25 flex flex-col items-end gap-2"
+                >
+                  {mobileFabMenuOpen && (
+                    <div className="animate-menu-enter w-52 rounded-2xl border border-paper-deep/65 bg-paper/96 backdrop-blur-md shadow-[0_12px_32px_rgba(26,26,24,0.18)] py-1.5 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => void handleNewNote("markdown")}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-bamboo-mist/50 active:bg-bamboo-mist/70 cursor-pointer flex flex-col"
+                      >
+                        <span className="text-[13px] font-medium text-ink-soft">
+                          {t("main.sidebar.kindMarkdown", { defaultValue: "Markdown 笔记" })}
+                        </span>
+                        <span className="text-[10.5px] text-ink-ghost/80 mt-0.5">
+                          {t("main.sidebar.kindMarkdownHint", { defaultValue: "源码编辑，兼容已有笔记" })}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleNewNote("plain")}
+                        className="w-full text-left px-3.5 py-2.5 border-t border-paper-deep/25 hover:bg-bamboo-mist/50 active:bg-bamboo-mist/70 cursor-pointer flex flex-col"
+                      >
+                        <span className="text-[13px] font-medium text-ink-soft">
+                          {t("main.sidebar.kindPlain", { defaultValue: "普通笔记" })}
+                        </span>
+                        <span className="text-[10.5px] text-ink-ghost/80 mt-0.5">
+                          {t("main.sidebar.kindPlainHint", { defaultValue: "记事本式，图片直接显示" })}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileFabMenuOpen(false);
+                          void handleImportNote();
+                        }}
+                        className="w-full text-left px-3.5 py-2.5 border-t border-paper-deep/25 hover:bg-bamboo-mist/50 active:bg-bamboo-mist/70 cursor-pointer flex items-center gap-2 text-[12.5px] text-ink-faint"
+                      >
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M12 3v12" />
+                          <path d="m7 10 5 5 5-5" />
+                          <path d="M5 21h14" />
+                        </svg>
+                        <span>{t("main.sidebar.importMarkdown", { defaultValue: "导入 Markdown" })}</span>
+                      </button>
+                    </div>
+                  )}
+                  <div className="inline-flex items-center rounded-full bg-bamboo text-cloud shadow-[0_8px_24px_rgba(45,90,61,0.34)] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => void handleNewNote("markdown")}
+                      className="h-11 pl-4 pr-3.5 inline-flex items-center gap-1.5 text-[13.5px] font-medium tracking-wide cursor-pointer"
+                      aria-label={t("main.sidebar.newNote", { defaultValue: "新建笔记" })}
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                      >
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
+                      <span>{t("main.mobile.quickWrite", { defaultValue: "记一笔" })}</span>
+                    </button>
+                    <span className="w-px h-5 bg-cloud/25 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => setMobileFabMenuOpen((open) => !open)}
+                      className="w-10 h-11 inline-flex items-center justify-center cursor-pointer"
+                      title={t("main.sidebar.chooseNoteKind", { defaultValue: "选择笔记类型" })}
+                      aria-label={t("main.sidebar.chooseNoteKind", { defaultValue: "选择笔记类型" })}
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className={`transition-transform duration-200 ${mobileFabMenuOpen ? "rotate-180" : ""}`}
+                      >
+                        <polyline points="18 15 12 9 6 15" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -4008,7 +4288,7 @@ export function MainWindow({
           )}
 
           {/* v1.3.1：min-h-0 让 flex 子项能收缩，否则长正文会把整列撑开，overflow 不生效。 */}
-          <div ref={editorPaneRef} className="floral-editor-pane flex-1 flex flex-col min-w-0 min-h-0">
+          <div ref={editorPaneRef} className="floral-editor-pane relative flex-1 flex flex-col min-w-0 min-h-0">
             <div className="floral-editor-toolbar flex items-center justify-between gap-2 px-3 h-10 border-b border-paper-deep/20 shrink-0 bg-paper/20 overflow-x-auto">
               <div className="flex items-center gap-1 shrink-0">
                 {/* v1.3.9：移动端顶栏（floral-titlebar）左上角已有返回列表按钮，
@@ -4273,6 +4553,22 @@ export function MainWindow({
                 >
                   {saveStateLabel[saveState]}
                 </span>
+                {selectedNote?.pinned && !isExternal && (
+                  <>
+                    <span className="text-[10px] text-ink-ghost/40">·</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePin(selectedNote.id)}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/80 text-bamboo text-[10px] font-body cursor-pointer hover:bg-bamboo/15 transition-colors"
+                      title={t("noteMenu.unpin", { defaultValue: "取消置顶" })}
+                    >
+                      <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" className="-rotate-12">
+                        <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
+                      </svg>
+                      <span>{t("main.pinned.badge", { defaultValue: "已置顶" })}</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -4488,6 +4784,7 @@ export function MainWindow({
                             fontSize={settingsConfig?.fontSize ?? 14}
                             disabled={!selectedId}
                             onImageClick={(src) => void handleImageClick(src)}
+                            onImagePreview={(src) => handleOpenImageLightbox(src)}
                             onPasteFiles={(files) => void processImageFiles(files)}
                             onContentReady={handleContentReady}
                             placeholder={t("main.editor.contentPlaceholder", {
@@ -4601,7 +4898,9 @@ export function MainWindow({
                       <div
                         ref={previewScrollRef}
                         onScroll={handlePreviewScroll}
-                        className={`flex-1 overflow-y-auto px-6 pb-6 ${
+                        className={`flex-1 overflow-y-auto px-6 ${
+                          isMobile && renderMode === "preview" ? "pb-24" : "pb-6"
+                        } ${
                           renderMode === "preview" ? "pt-3" : "pt-1"
                         }`}
                       >
@@ -4627,7 +4926,7 @@ export function MainWindow({
                             )
                           }
                           imageBaseDir={imageBaseDir ?? undefined}
-                          onImageClick={(src) => void handleImageClick(src)}
+                          onImageClick={(src) => handleOpenImageLightbox(src)}
                           onContentReady={() => {
                             // 延迟预览追上正文之前不要撤罩，避免露出上一篇的预览帧；
                             // 追上后由共用回调等两个 VSYNC（新帧提交）再撤，不再等大图。
@@ -4642,6 +4941,100 @@ export function MainWindow({
                 </>
               )}
             </div>
+
+            {isMobile &&
+              mobilePane === "editor" &&
+              selectedId &&
+              !isExternal &&
+              !isPlainNote &&
+              renderMode === "preview" && (
+                <div
+                  className={`floral-floating-capsule absolute bottom-4 left-1/2 -translate-x-1/2 z-20 transition-[transform,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    mobilePreviewCapsuleHidden
+                      ? "translate-y-[84px] opacity-0 pointer-events-none"
+                      : "translate-y-0 opacity-100 pointer-events-auto"
+                  }`}
+                >
+                  <div className="inline-flex items-center gap-1 px-1.5 py-1.5 rounded-full bg-paper/92 backdrop-blur-md border border-paper-deep/65 shadow-[0_8px_28px_rgba(26,26,24,0.14)]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewMode("edit");
+                        requestAnimationFrame(() => contentRef.current?.focus());
+                      }}
+                      className="h-9 px-4 rounded-full bg-bamboo text-cloud text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                      <span>{t("settings.defaultView.edit", { defaultValue: "编辑" })}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePin(selectedId)}
+                      className={`h-9 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                        selectedNote?.pinned
+                          ? "bg-bamboo-mist text-bamboo"
+                          : "text-ink-soft hover:bg-paper-warm"
+                      }`}
+                      title={
+                        selectedNote?.pinned
+                          ? t("noteMenu.unpin", { defaultValue: "取消置顶" })
+                          : t("noteMenu.pin", { defaultValue: "置顶笔记" })
+                      }
+                    >
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill={selectedNote?.pinned ? "currentColor" : "none"}
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="-rotate-12"
+                      >
+                        <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
+                      </svg>
+                      <span>
+                        {selectedNote?.pinned
+                          ? t("main.pinned.badge", { defaultValue: "已置顶" })
+                          : t("main.pinned.short", { defaultValue: "置顶" })}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileMoveCategoryNoteId(selectedId)}
+                      className="w-9 h-9 rounded-full text-ink-soft hover:bg-paper-warm inline-flex items-center justify-center cursor-pointer"
+                      title={t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
+                      aria-label={t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              )}
 
             <div className="floral-status-bar flex items-center justify-between gap-3 px-4 h-7 border-t border-paper-deep/20 bg-paper/30 shrink-0 overflow-hidden whitespace-nowrap">
               <div className="flex items-center gap-3 min-w-0 shrink-0">
@@ -4909,6 +5302,108 @@ export function MainWindow({
             </div>
           )}
         </div>
+      )}
+
+      {mobileMoveCategoryNote &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9995] flex flex-col justify-end bg-black/38 backdrop-blur-[2px] animate-fade-in"
+            onClick={() => setMobileMoveCategoryNoteId(null)}
+          >
+            <div
+              className="animate-sheet-up bg-paper rounded-t-2xl border-t border-paper-deep/55 shadow-[0_-12px_36px_rgba(0,0,0,0.2)] max-h-[72vh] flex flex-col overflow-hidden"
+              style={{ paddingBottom: "calc(var(--floral-safe-bottom, 12px) + 12px)" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-center pt-2.5 pb-1 shrink-0">
+                <div className="w-9 h-1 rounded-full bg-ink-ghost/35" />
+              </div>
+              <div className="flex items-center justify-between px-4 pb-2.5 border-b border-paper-deep/30 shrink-0">
+                <div className="min-w-0 pr-3">
+                  <div className="text-[14px] font-display font-semibold text-ink">
+                    {t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
+                  </div>
+                  <div className="text-[11px] text-ink-ghost truncate mt-0.5">
+                    {mobileMoveCategoryNote.title ||
+                      displayPreview(mobileMoveCategoryNote.preview) ||
+                      t("common.untitledNote", { defaultValue: "无标题笔记" })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileMoveCategoryNoteId(null)}
+                  className="px-2.5 h-8 rounded-lg text-[12px] text-ink-faint hover:bg-paper-warm cursor-pointer shrink-0"
+                >
+                  {t("common.cancel", { defaultValue: "取消" })}
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => void handleMoveNote(mobileMoveCategoryNote.id, "")}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-body cursor-pointer ${
+                    !mobileMoveCategoryNote.category
+                      ? "bg-bamboo-mist text-bamboo font-medium"
+                      : "text-ink-soft hover:bg-paper-warm"
+                  }`}
+                >
+                  <span>{t("main.category.uncategorized", { defaultValue: "未分类" })}</span>
+                  {!mobileMoveCategoryNote.category && (
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  )}
+                </button>
+                {flatCategories.map((node) => {
+                  const isCurrent = mobileMoveCategoryNote.category === node.path;
+                  return (
+                    <button
+                      key={node.path}
+                      type="button"
+                      onClick={() => void handleMoveNote(mobileMoveCategoryNote.id, node.path)}
+                      className={`w-full flex items-center justify-between pr-3.5 py-2.5 rounded-xl text-[13px] font-body cursor-pointer ${
+                        isCurrent
+                          ? "bg-bamboo-mist text-bamboo font-medium"
+                          : "text-ink-soft hover:bg-paper-warm"
+                      }`}
+                      style={{ paddingLeft: `${14 + node.depth * 16}px` }}
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        {node.depth > 0 && (
+                          <span className="text-bamboo/40 text-[11px] shrink-0">└</span>
+                        )}
+                        <span className="truncate">{node.name}</span>
+                      </span>
+                      {isCurrent && (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {lightboxSession && (
+        <ImageLightbox
+          images={lightboxSession.images}
+          initialIndex={lightboxSession.index}
+          imageBaseDir={imageBaseDir ?? undefined}
+          isMobile={isMobile}
+          onClose={() => setLightboxSession(null)}
+          onEdit={
+            !isExternal
+              ? (rawSrc) => {
+                  setLightboxSession(null);
+                  void handleImageClick(rawSrc);
+                }
+              : undefined
+          }
+        />
       )}
 
       {imageEditSession && (

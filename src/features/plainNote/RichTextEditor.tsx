@@ -236,6 +236,8 @@ interface RichTextEditorProps {
   fontSize?: number;
   disabled?: boolean;
   onImageClick?: (storedSrc: string) => void;
+  /** 点击悬浮工具栏「查看大图」进入灯箱缩放预览。 */
+  onImagePreview?: (storedSrc: string) => void;
   /** 粘贴或拖入图片文件时交由外部落盘为独立图片，避免把巨型 base64 塞进正文。 */
   onPasteFiles?: (files: File[]) => void;
   /** 正文写入 DOM 完成首帧后触发，用于撤掉切换遮罩（不再等大图解码）。 */
@@ -263,6 +265,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       fontSize = 14,
       disabled,
       onImageClick,
+      onImagePreview,
       onPasteFiles,
       onContentReady,
       placeholder,
@@ -777,6 +780,32 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                 }}
                 onMouseDown={(e) => e.preventDefault()}
               >
+                {selectedMediaOverlay.kind === "image" && onImagePreview ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const src = selectedMediaOverlay.src;
+                      clearSelectedMedia();
+                      if (src) onImagePreview(src);
+                    }}
+                    title="放大查看原图"
+                  >
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <circle cx="11" cy="11" r="7" />
+                      <path d="m21 21-4.35-4.35M11 8v6M8 11h6" />
+                    </svg>
+                    <span>查看大图</span>
+                  </button>
+                ) : null}
                 {selectedMediaOverlay.kind === "image" && onImageClick ? (
                   <button
                     type="button"

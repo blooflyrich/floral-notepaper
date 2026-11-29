@@ -5,6 +5,8 @@ import {
   categoryAncestors,
   countNoteChars,
   displayPreview,
+  extractAllImageSrcs,
+  extractFirstImageSrc,
   filterNotes,
   filterNotesByCategory,
   flattenCategoryTree,
@@ -155,5 +157,17 @@ describe("v1.3.0 多级分类", () => {
       "交易笔记/Brahim/基础课程",
     ]);
     expect(categoryAncestors("")).toEqual([]);
+  });
+
+  it("extracts ordered image sources from both Markdown and HTML notes", () => {
+    const mixed =
+      '前文\n![](images/a/1.png)\n<p>中段</p><img src="asset://x" data-floral-src="images/a/2.jpg"><img src="/attachments/hash.webp">';
+    expect(extractAllImageSrcs(mixed)).toEqual([
+      "images/a/1.png",
+      "images/a/2.jpg",
+      "/attachments/hash.webp",
+    ]);
+    expect(extractFirstImageSrc(mixed)).toBe("images/a/1.png");
+    expect(extractFirstImageSrc("纯文本无图片")).toBeNull();
   });
 });

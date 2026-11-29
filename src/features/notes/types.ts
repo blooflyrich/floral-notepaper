@@ -14,9 +14,13 @@ export interface NoteMetadata {
   kind?: NoteKind;
   /** v1.3.0 回收站：软删除时间（Unix 毫秒）；缺失表示正常笔记。 */
   deletedAt?: number | null;
+  /** v1.6.0 笔记置顶状态（跨端同步）。 */
+  pinned?: boolean;
+  /** v1.6.0 列表首图缩略图引用（如 `images/...` 或 `/attachments/...`）。 */
+  coverImage?: string | null;
 }
 
-export interface Note extends Omit<NoteMetadata, "preview"> {
+export interface Note extends Omit<NoteMetadata, "preview" | "coverImage"> {
   content: string;
 }
 

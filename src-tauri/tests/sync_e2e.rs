@@ -761,6 +761,7 @@ fn sample_meta(title: &str, clock: i64, kind: &str) -> NoteSyncMeta {
         updated_at: clock,
         kind: kind.into(),
         deleted_at: 0,
+        pinned: false,
     }
 }
 

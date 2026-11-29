@@ -1,6 +1,9 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import type { NoteMetadata } from "../features/notes/types";
+import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
 import {
   categoryAncestors,
   displayPreview,
@@ -34,6 +37,8 @@ function renderHighlightedText(text: string, query?: string): ReactNode {
   );
 }
 
+const SWIPE_ACTION_WIDTH = 172;
+
 interface NoteListCardProps {
   note: NoteMetadata;
   isSelected: boolean;
@@ -42,13 +47,25 @@ interface NoteListCardProps {
   showCategoryBadge?: boolean;
   snippetOverride?: string;
   highlightQuery?: string;
+  imageBaseDir?: string;
+  isMobile?: boolean;
+  swipedOpen?: boolean;
+  onSwipeOpenChange?: (id: string | null) => void;
+  onTogglePin?: (id: string) => void;
+  onRequestMoveCategory?: (id: string) => void;
+  onRequestDelete?: (id: string) => void;
   t: TFunction;
   onSelect: (id: string) => void;
   onContextMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
   onHoverChange: (id: string | null) => void;
 }
 
-/** 侧栏单篇笔记卡片：快速 150ms 悬停反馈 + 左侧竹青选中指示条 + 普通笔记标识。 */
+/**
+ * 侧栏单篇笔记卡片（v1.6.0 升级）：
+ * - 含图笔记右侧自动渲染柔和圆角首图缩略图；
+ * - 置顶笔记显示细腻竹青图钉标识；
+ * - 移动端支持 Apple Notes / Bear 风格左滑跟手展开「置顶 / 分类 / 删除」操作条。
+ */
 export function NoteListCard({
   note,
   isSelected,
@@ -57,6 +74,13 @@ export function NoteListCard({
   showCategoryBadge = false,
   snippetOverride,
   highlightQuery,
+  imageBaseDir,
+  isMobile = false,
+  swipedOpen = false,
+  onSwipeOpenChange,
+  onTogglePin,
+  onRequestMoveCategory,
+  onRequestDelete,
   t,
   onSelect,
   onContextMenu,
@@ -66,26 +90,153 @@ export function NoteListCard({
     displayPreview(snippetOverride ?? note.preview) ||
     t("common.blankNote", { defaultValue: "空白笔记" });
   const isPlain = note.kind === "plain";
+  const [thumbFailed, setThumbFailed] = useState(false);
 
-  return (
+  const coverUrl = useMemo(() => {
+    if (!note.coverImage) return "";
+    return resolveMarkdownImageSrc(note.coverImage, imageBaseDir, convertFileSrc);
+  }, [note.coverImage, imageBaseDir]);
+
+  useEffect(() => {
+    setThumbFailed(false);
+  }, [coverUrl]);
+
+  const swipeEnabled = Boolean(
+    isMobile && onTogglePin && onRequestMoveCategory && onRequestDelete,
+  );
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [dragOffset, setDragOffset] = useState<number | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const swipedOpenRef = useRef(swipedOpen);
+  swipedOpenRef.current = swipedOpen;
+  const onSwipeOpenChangeRef = useRef(onSwipeOpenChange);
+  onSwipeOpenChangeRef.current = onSwipeOpenChange;
+
+  useEffect(() => {
+    if (!swipeEnabled) return;
+    const el = cardRef.current;
+    if (!el) return;
+
+    let active = false;
+    let locked: "none" | "horizontal" | "vertical" = "none";
+    let startX = 0;
+    let startY = 0;
+    let baseOffset = 0;
+    let currentOffset = 0;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      active = true;
+      locked = "none";
+      startX = touch.clientX;
+      startY = touch.clientY;
+      baseOffset = swipedOpenRef.current ? -SWIPE_ACTION_WIDTH : 0;
+      currentOffset = baseOffset;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!active || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+
+      if (locked === "none") {
+        if (Math.hypot(dx, dy) < 8) return;
+        if (Math.abs(dx) >= Math.abs(dy) * 1.15) {
+          // 未展开时右滑不抢手势；已展开时允许右滑关闭
+          if (!swipedOpenRef.current && dx > 0) {
+            locked = "vertical";
+            return;
+          }
+          locked = "horizontal";
+        } else {
+          locked = "vertical";
+          return;
+        }
+      }
+
+      if (locked !== "horizontal") return;
+      e.preventDefault();
+      suppressClickRef.current = true;
+      const raw = baseOffset + dx;
+      const clamped = Math.max(-SWIPE_ACTION_WIDTH - 14, Math.min(0, raw));
+      currentOffset = clamped;
+      setDragOffset(clamped);
+    };
+
+    const onTouchEnd = () => {
+      if (!active) return;
+      const wasHorizontal = locked === "horizontal";
+      active = false;
+      locked = "none";
+      if (!wasHorizontal) return;
+
+      const shouldOpen = currentOffset <= -52;
+      setDragOffset(null);
+      onSwipeOpenChangeRef.current?.(shouldOpen ? note.id : null);
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 120);
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [swipeEnabled, note.id]);
+
+  const translateX = dragOffset !== null ? dragOffset : swipedOpen ? -SWIPE_ACTION_WIDTH : 0;
+  const showThumb = Boolean(coverUrl && !thumbFailed);
+
+  const cardInner = (
     <div
-      draggable
+      ref={cardRef}
+      draggable={!isMobile}
       onDragStart={(e) => {
         e.dataTransfer.setData("text/plain", note.id);
         e.dataTransfer.effectAllowed = "move";
       }}
-      onClick={() => onSelect(note.id)}
+      onClick={() => {
+        if (suppressClickRef.current) return;
+        if (swipedOpen) {
+          onSwipeOpenChange?.(null);
+          return;
+        }
+        onSelect(note.id);
+      }}
       onContextMenu={(event) => onContextMenu(event, note.id)}
       onMouseEnter={() => onHoverChange(note.id)}
       onMouseLeave={() => onHoverChange(null)}
-      className={`w-full text-left rounded-xl transition-all duration-150 ease-out cursor-pointer group relative ${
+      style={
+        swipeEnabled
+          ? {
+              transform: `translate3d(${translateX}px, 0, 0)`,
+              transition:
+                dragOffset !== null
+                  ? "none"
+                  : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+              willChange: "transform",
+            }
+          : undefined
+      }
+      className={`w-full text-left rounded-xl transition-colors duration-150 ease-out cursor-pointer group relative ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
       } ${
         isSelected
-          ? "bg-bamboo-mist/85 ring-1 ring-bamboo/15 shadow-[0_1px_2px_var(--color-shadow)]"
+          ? "bg-bamboo-mist/90 ring-1 ring-bamboo/18 shadow-[0_1px_2px_var(--color-shadow)]"
           : isHovered
-            ? "bg-paper-warm/75"
-            : "bg-transparent hover:bg-paper-warm/65"
+            ? "bg-paper-warm/85"
+            : swipeEnabled
+              ? "bg-paper"
+              : "bg-transparent hover:bg-paper-warm/65"
       }`}
     >
       <div
@@ -93,48 +244,237 @@ export function NoteListCard({
           isSelected ? "h-5 opacity-100" : "h-0 opacity-0"
         }`}
       />
-      <div className="flex items-baseline justify-between gap-2 mb-0.5">
-        <span
-          className={`text-[13px] font-display font-medium truncate transition-colors duration-150 ${
-            isSelected ? "text-bamboo" : "text-ink-soft group-hover:text-ink"
-          }`}
-        >
-          {renderHighlightedText(getDisplayTitle(note, t), highlightQuery)}
-        </span>
-        <span className="text-[10px] text-ink-ghost font-mono tabular-nums shrink-0">
-          {formatShortDate(note.updatedAt)}
-        </span>
+      <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-1.5 mb-0.5">
+            <div className="flex items-center gap-1 min-w-0">
+              {note.pinned ? (
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  className="text-bamboo shrink-0 -rotate-12"
+                  aria-label={t("noteMenu.pinned", { defaultValue: "已置顶" })}
+                >
+                  <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
+                </svg>
+              ) : null}
+              <span
+                className={`text-[13px] font-display font-medium truncate transition-colors duration-150 ${
+                  isSelected ? "text-bamboo" : "text-ink-soft group-hover:text-ink"
+                }`}
+              >
+                {renderHighlightedText(getDisplayTitle(note, t), highlightQuery)}
+              </span>
+            </div>
+            <span className="text-[10px] text-ink-ghost font-mono tabular-nums shrink-0">
+              {formatShortDate(note.updatedAt)}
+            </span>
+          </div>
+          <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors duration-150">
+            {renderHighlightedText(previewText, highlightQuery)}
+          </p>
+          <div className="flex items-center gap-1.5 mt-1.5 min-w-0">
+            <span className="text-[10px] text-ink-ghost/70 font-mono tabular-nums shrink-0">
+              {formatTime(note.updatedAt)}
+            </span>
+            <span className="text-[10px] text-ink-ghost/40 shrink-0">·</span>
+            <span className="text-[10px] text-ink-ghost/70 font-mono tabular-nums shrink-0">
+              {t("common.wordCount", {
+                count: note.wordCount,
+                defaultValue: "{{count}} 字",
+              })}
+            </span>
+            {isPlain ? (
+              <span
+                className="px-1.5 py-[1px] rounded text-[9px] font-body bg-bamboo/10 text-bamboo/75 shrink-0"
+                title={t("main.sidebar.kindPlain", { defaultValue: "普通笔记" })}
+              >
+                {t("main.sidebar.kindPlainBadge", { defaultValue: "富文本" })}
+              </span>
+            ) : null}
+            {showCategoryBadge && note.category ? (
+              <span
+                className="ml-auto truncate max-w-[100px] px-1.5 py-[1px] rounded bg-paper-deep/45 text-[9.5px] font-body text-bamboo/75"
+                title={note.category}
+              >
+                {note.category.split("/").pop()}
+              </span>
+            ) : null}
+          </div>
+        </div>
+        {showThumb ? (
+          <div
+            className={`shrink-0 overflow-hidden rounded-lg bg-paper-warm/80 ring-1 ring-paper-deep/55 ${
+              compact ? "w-11 h-11" : "w-[52px] h-[52px]"
+            }`}
+          >
+            <img
+              src={coverUrl}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onError={() => setThumbFailed(true)}
+              className="w-full h-full object-cover block"
+            />
+          </div>
+        ) : null}
       </div>
-      <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors duration-150">
-        {renderHighlightedText(previewText, highlightQuery)}
-      </p>
-      <div className="flex items-center gap-1.5 mt-1.5 min-w-0">
-        <span className="text-[10px] text-ink-ghost/70 font-mono tabular-nums shrink-0">
-          {formatTime(note.updatedAt)}
-        </span>
-        <span className="text-[10px] text-ink-ghost/40 shrink-0">·</span>
-        <span className="text-[10px] text-ink-ghost/70 font-mono tabular-nums shrink-0">
-          {t("common.wordCount", {
-            count: note.wordCount,
-            defaultValue: "{{count}} 字",
-          })}
-        </span>
-        {isPlain ? (
-          <span
-            className="px-1.5 py-[1px] rounded text-[9px] font-body bg-bamboo/10 text-bamboo/75 shrink-0"
-            title={t("main.sidebar.kindPlain", { defaultValue: "普通笔记" })}
+    </div>
+  );
+
+  if (!swipeEnabled) {
+    return cardInner;
+  }
+
+  return (
+    <div className="relative overflow-hidden rounded-xl">
+      <div
+        className="absolute inset-y-0 right-0 flex items-stretch gap-1 pl-2 pr-1 py-0.5"
+        style={{ width: `${SWIPE_ACTION_WIDTH}px` }}
+      >
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSwipeOpenChange?.(null);
+            onTogglePin?.(note.id);
+          }}
+          className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-lg bg-bamboo text-cloud text-[10.5px] font-body cursor-pointer"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
+          </svg>
+          <span>{note.pinned ? "取消" : "置顶"}</span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSwipeOpenChange?.(null);
+            onRequestMoveCategory?.(note.id);
+          }}
+          className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-lg bg-[#b48322] text-cloud text-[10.5px] font-body cursor-pointer"
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            {t("main.sidebar.kindPlainBadge", { defaultValue: "富文本" })}
-          </span>
-        ) : null}
-        {showCategoryBadge && note.category ? (
-          <span
-            className="ml-auto truncate max-w-[110px] px-1.5 py-[1px] rounded bg-paper-deep/45 text-[9.5px] font-body text-bamboo/75"
-            title={note.category}
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>分类</span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSwipeOpenChange?.(null);
+            onRequestDelete?.(note.id);
+          }}
+          className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-lg bg-[#c94a3d] text-cloud text-[10.5px] font-body cursor-pointer"
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            {note.category.split("/").pop()}
-          </span>
-        ) : null}
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+          </svg>
+          <span>删除</span>
+        </button>
+      </div>
+      {cardInner}
+    </div>
+  );
+}
+
+interface PinnedNotesSectionProps {
+  notes: NoteMetadata[];
+  selectedId: string | null;
+  hoveredId: string | null;
+  searchQuery?: string;
+  searchSnippets?: Map<string, string>;
+  imageBaseDir?: string;
+  isMobile?: boolean;
+  swipedNoteId?: string | null;
+  onSwipeOpenChange?: (id: string | null) => void;
+  onTogglePin?: (id: string) => void;
+  onRequestMoveCategory?: (id: string) => void;
+  onRequestDelete?: (id: string) => void;
+  t: TFunction;
+  onSelectNote: (id: string) => void;
+  onOpenNoteMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
+  onHoverNoteChange: (id: string | null) => void;
+}
+
+/** v1.6.0 置顶笔记独立分组：停驻列表最上方，双端同步。 */
+export function PinnedNotesSection({
+  notes,
+  selectedId,
+  hoveredId,
+  searchQuery,
+  searchSnippets,
+  imageBaseDir,
+  isMobile,
+  swipedNoteId,
+  onSwipeOpenChange,
+  onTogglePin,
+  onRequestMoveCategory,
+  onRequestDelete,
+  t,
+  onSelectNote,
+  onOpenNoteMenu,
+  onHoverNoteChange,
+}: PinnedNotesSectionProps) {
+  if (notes.length === 0) return null;
+
+  return (
+    <div className="mb-2 pb-2 border-b border-paper-deep/35">
+      <div className="flex items-center justify-between px-3 pb-1 text-[10px] font-mono text-bamboo/75 tracking-wider">
+        <span className="inline-flex items-center gap-1">
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" className="-rotate-12">
+            <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
+          </svg>
+          {t("main.pinned.title", { defaultValue: "置顶" })}
+        </span>
+        <span className="tabular-nums">{notes.length}</span>
+      </div>
+      <div className="space-y-0.5">
+        {notes.map((note) => (
+          <NoteListCard
+            key={note.id}
+            note={note}
+            isSelected={note.id === selectedId}
+            isHovered={note.id === hoveredId}
+            showCategoryBadge
+            snippetOverride={searchSnippets?.get(note.id)}
+            highlightQuery={searchQuery}
+            imageBaseDir={imageBaseDir}
+            isMobile={isMobile}
+            swipedOpen={swipedNoteId === note.id}
+            onSwipeOpenChange={onSwipeOpenChange}
+            onTogglePin={onTogglePin}
+            onRequestMoveCategory={onRequestMoveCategory}
+            onRequestDelete={onRequestDelete}
+            t={t}
+            onSelect={onSelectNote}
+            onContextMenu={onOpenNoteMenu}
+            onHoverChange={onHoverNoteChange}
+          />
+        ))}
       </div>
     </div>
   );
@@ -231,6 +571,12 @@ interface CategoryTreeSectionProps {
   isMobile: boolean;
   searchQuery?: string;
   searchSnippets?: Map<string, string>;
+  imageBaseDir?: string;
+  swipedNoteId?: string | null;
+  onSwipeOpenChange?: (id: string | null) => void;
+  onTogglePin?: (id: string) => void;
+  onRequestMoveCategory?: (id: string) => void;
+  onRequestDelete?: (id: string) => void;
   t: TFunction;
   onToggleCollapse: (path: string) => void;
   onToggleFilter: (path: string) => void;
@@ -250,10 +596,7 @@ interface CategoryTreeSectionProps {
 }
 
 /**
- * v1.3.8：嵌套式分类目录树（借鉴 Obsidian / Bear / 思源笔记）。
- * - 子级目录缩进在父级容器内，附细竹青竖向层级导引线；
- * - 折叠父目录联动收起全部子目录与笔记；
- * - 节点右侧展示含子目录的总篇数徽章，悬停提供「新建子分类」与「漏斗筛选」快捷操作。
+ * v1.3.8 / v1.6.0：嵌套式分类目录树（含首图缩略图、置顶标与移动端左滑快捷操作）。
  */
 export function CategoryTreeSection({
   tree,
@@ -271,6 +614,12 @@ export function CategoryTreeSection({
   isMobile,
   searchQuery,
   searchSnippets,
+  imageBaseDir,
+  swipedNoteId,
+  onSwipeOpenChange,
+  onTogglePin,
+  onRequestMoveCategory,
+  onRequestDelete,
   t,
   onToggleCollapse,
   onToggleFilter,
@@ -546,6 +895,13 @@ export function CategoryTreeSection({
                   showCategoryBadge={false}
                   snippetOverride={searchSnippets?.get(note.id)}
                   highlightQuery={searchQuery}
+                  imageBaseDir={imageBaseDir}
+                  isMobile={isMobile}
+                  swipedOpen={swipedNoteId === note.id}
+                  onSwipeOpenChange={onSwipeOpenChange}
+                  onTogglePin={onTogglePin}
+                  onRequestMoveCategory={onRequestMoveCategory}
+                  onRequestDelete={onRequestDelete}
                   t={t}
                   onSelect={onSelectNote}
                   onContextMenu={onOpenNoteMenu}

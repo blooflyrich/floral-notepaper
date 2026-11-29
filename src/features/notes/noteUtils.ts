@@ -117,6 +117,59 @@ export function countNoteChars(content: string): number {
   return count;
 }
 
+/**
+ * v1.6.0：从 Markdown 或 HTML 富文本正文中按出现顺序提取全部图片引用（供灯箱画廊与列表封面缩略图复用）。
+ */
+export function extractAllImageSrcs(content: string): string[] {
+  if (!content) return [];
+  const results: string[] = [];
+  const tokenRe =
+    /!\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)|<img\b[^>]*>/giu;
+  const attrRe =
+    /(?:^|\s)(data-floral-src|data-floral-image|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/giu;
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(content)) !== null) {
+    let raw = "";
+    if (match[1]) {
+      raw = match[1].trim().replace(/^<|>$/g, "");
+    } else {
+      const tag = match[0];
+      const attrs = new Map<string, string>();
+      attrRe.lastIndex = 0;
+      let am: RegExpExecArray | null;
+      while ((am = attrRe.exec(tag)) !== null) {
+        const key = am[1].toLowerCase();
+        const val = (am[2] ?? am[3] ?? am[4] ?? "").trim();
+        if (val && !attrs.has(key)) attrs.set(key, val);
+      }
+      raw =
+        attrs.get("data-floral-src") ??
+        attrs.get("data-floral-image") ??
+        attrs.get("src") ??
+        "";
+    }
+    if (!raw) continue;
+    const lower = raw.toLowerCase();
+    if (
+      lower.startsWith("images/") ||
+      lower.startsWith("/images/") ||
+      lower.startsWith("attachments/") ||
+      lower.startsWith("/attachments/") ||
+      lower.startsWith("data:image/") ||
+      lower.startsWith("http://") ||
+      lower.startsWith("https://")
+    ) {
+      results.push(raw);
+    }
+  }
+  return results;
+}
+
+export function extractFirstImageSrc(content: string): string | null {
+  return extractAllImageSrcs(content)[0] ?? null;
+}
+
 export function metadataFromNote(note: Note): NoteMetadata {
   return {
     id: note.id,
@@ -129,6 +182,8 @@ export function metadataFromNote(note: Note): NoteMetadata {
     preview: buildPreview(note.content),
     kind: note.kind,
     deletedAt: note.deletedAt ?? null,
+    pinned: Boolean(note.pinned),
+    coverImage: extractFirstImageSrc(note.content),
   };
 }
 

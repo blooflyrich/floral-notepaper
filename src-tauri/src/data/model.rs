@@ -57,6 +57,9 @@ pub struct NoteSyncMeta {
     /// 复用字段级 LWW 与 `meta_updated_at` 时钟同步；彻底删除前正文与图片始终保留。
     #[serde(default)]
     pub deleted_at: i64,
+    /// v1.6.0 笔记置顶：随字段级 LWW 一起跨端同步。
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl NoteSyncMeta {

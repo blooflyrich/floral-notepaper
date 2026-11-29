@@ -138,6 +138,12 @@ pub struct NoteMetadata {
     /// 软删笔记仍留在 metadata.json 与 notes/ 中，正文照常参与同步。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+    /// v1.6.0 笔记置顶状态（跨端 LWW 同步）。
+    #[serde(default)]
+    pub pinned: bool,
+    /// v1.6.0 列表首图缩略图引用（如 `images/...` 或 `/attachments/...`），仅用于 UI 预览加速。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_image: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,6 +160,8 @@ pub struct Note {
     pub content: String,
     #[serde(default)]
     pub kind: String,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -850,8 +858,39 @@ impl NoteStore {
                     .note_path_in_category(&note.file_name, &note.category)
                     .exists()
         });
-        metadata.sort_by_key(|note| std::cmp::Reverse(note.updated_at));
+        // v1.6.0：对存量旧 metadata.json 自动补齐首图封面引用，确保老笔记开箱即显缩略图。
+        for note in &mut metadata {
+            if note.cover_image.is_none() {
+                let path = self.note_path_in_category(&note.file_name, &note.category);
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    note.cover_image = extract_cover_image(&raw);
+                }
+            }
+        }
+        metadata.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
         Ok(metadata)
+    }
+
+    /// v1.6.0 切换笔记置顶状态：同步推进元数据 LWW 时钟，确保置顶/取消置顶自动同步至对端。
+    pub fn toggle_pin(&self, id: &str) -> Result<NoteMetadata, AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let note = metadata_file
+            .notes
+            .iter_mut()
+            .find(|note| note.id == id)
+            .ok_or_else(|| AppError::note_not_found(id))?;
+        let now_ms = Utc::now().timestamp_millis();
+        let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+        note.pinned = !note.pinned;
+        note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
+        let updated = note.clone();
+        self.save_metadata(&metadata_file)?;
+        Ok(updated)
     }
 
     /// v1.3.0 回收站：列出软删除笔记。正文、图片、分类全部保留在原地，
@@ -921,6 +960,7 @@ impl NoteStore {
             word_count: metadata.word_count,
             content,
             kind: metadata.kind,
+            pinned: metadata.pinned,
         })
     }
 
@@ -946,6 +986,8 @@ impl NoteStore {
             preview: preview(&request.content),
             kind: normalize_kind(&request.kind),
             deleted_at: None,
+            pinned: false,
+            cover_image: extract_cover_image(&request.content),
         };
 
         fs::write(&note_path, &request.content)?;
@@ -963,6 +1005,7 @@ impl NoteStore {
             word_count,
             content: request.content,
             kind: metadata.kind.clone(),
+            pinned: false,
         })
     }
 
@@ -997,6 +1040,7 @@ impl NoteStore {
         note.updated_at = now;
         note.word_count = word_count;
         note.preview = preview(&request.content);
+        note.cover_image = extract_cover_image(&request.content);
         // 旧前端不传 kind（空串），此时保持原类型，避免把普通笔记降级成 Markdown。
         if !request.kind.is_empty() {
             note.kind = normalize_kind(&request.kind);
@@ -1012,6 +1056,7 @@ impl NoteStore {
             word_count: note.word_count,
             content: request.content,
             kind: note.kind.clone(),
+            pinned: note.pinned,
         };
 
         self.save_metadata(&metadata_file)?;
@@ -1286,12 +1331,17 @@ impl NoteStore {
             let mut path = self.note_path_in_category(&note.file_name, &note.category);
             let new_word_count = count_words(content);
             let new_preview: String = plain.chars().take(80).collect();
+            let new_cover = extract_cover_image(content);
             if note.word_count != new_word_count {
                 note.word_count = new_word_count;
                 dirty_metadata = true;
             }
             if note.preview != new_preview {
                 note.preview = new_preview;
+                dirty_metadata = true;
+            }
+            if note.cover_image != new_cover {
+                note.cover_image = new_cover;
                 dirty_metadata = true;
             }
 
@@ -1320,6 +1370,11 @@ impl NoteStore {
                 let deleted_at = (m.deleted_at > 0).then_some(m.deleted_at);
                 if note.deleted_at != deleted_at {
                     note.deleted_at = deleted_at;
+                    dirty_metadata = true;
+                }
+                // v1.6.0：置顶状态随字段级 LWW 一起同步。
+                if note.pinned != m.pinned {
+                    note.pinned = m.pinned;
                     dirty_metadata = true;
                 }
                 // v1.3.0：分类跨端同步。只改 metadata 不搬文件会让下一篇正文
@@ -1378,6 +1433,8 @@ impl NoteStore {
                     .map(|m| normalize_kind(&m.kind))
                     .unwrap_or_else(|| "markdown".to_string()),
                 deleted_at: winner.and_then(|m| (m.deleted_at > 0).then_some(m.deleted_at)),
+                pinned: winner.map(|m| m.pinned).unwrap_or(false),
+                cover_image: extract_cover_image(content),
             });
             dirty_metadata = true;
             self.note_path_in_category(&file_name, &category)
@@ -1421,6 +1478,7 @@ impl NoteStore {
                 updated_at: n.updated_at.timestamp_millis(),
                 kind: normalize_kind(&n.kind),
                 deleted_at: n.deleted_at.unwrap_or(0),
+                pinned: n.pinned,
             })
             .unwrap_or_default()
     }
@@ -2482,6 +2540,8 @@ impl NoteStore {
                 preview: preview(&content),
                 kind: "markdown".to_string(),
                 deleted_at: None,
+                pinned: false,
+                cover_image: extract_cover_image(&content),
             });
         }
         Ok(())
@@ -2735,6 +2795,133 @@ fn sync_plain_text(content: &str) -> String {
         .replace("&gt;", ">")
         .replace("&amp;", "&");
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// v1.6.0：从 Markdown 或 HTML 富文本正文中提取首张图片引用，供列表卡片展示圆角封面缩略图。
+/// 兼容 `![alt](path)`、`<img data-floral-src="...">`、`<img data-floral-image="...">` 与 `<img src="...">`。
+fn extract_cover_image(content: &str) -> Option<String> {
+    fn valid_src(raw: &str) -> Option<String> {
+        let trimmed = raw
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>');
+        if trimmed.is_empty() {
+            return None;
+        }
+        // Markdown 允许 `![](path "title")`，取第一个空白前的实际路径（data URI 除外）
+        let url = if trimmed.starts_with("data:") {
+            trimmed
+        } else {
+            trimmed.split_whitespace().next().unwrap_or("")
+        };
+        if url.is_empty() {
+            return None;
+        }
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("images/")
+            || lower.starts_with("/images/")
+            || lower.starts_with("attachments/")
+            || lower.starts_with("/attachments/")
+            || lower.starts_with("data:image/")
+            || lower.starts_with("http://")
+            || lower.starts_with("https://")
+        {
+            Some(url.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn extract_attr(tag: &str, name: &str) -> Option<String> {
+        let lower = tag.to_ascii_lowercase();
+        let needle = format!("{name}=");
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(&needle) {
+            let start = search_from + rel;
+            let prev_ok = start == 0
+                || tag.as_bytes()[start - 1].is_ascii_whitespace()
+                || tag.as_bytes()[start - 1] == b'<';
+            if !prev_ok {
+                search_from = start + needle.len();
+                continue;
+            }
+            let val_start = start + needle.len();
+            let rest = tag[val_start..].trim_start();
+            if let Some(first) = rest.chars().next() {
+                if first == '"' || first == '\'' {
+                    let after_quote = &rest[1..];
+                    if let Some(end_q) = after_quote.find(first) {
+                        return Some(after_quote[..end_q].to_string());
+                    }
+                } else {
+                    let end = rest
+                        .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+                        .unwrap_or(rest.len());
+                    return Some(rest[..end].to_string());
+                }
+            }
+            break;
+        }
+        None
+    }
+
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // 1) Markdown 图片：![...](url)
+        if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let mut j = i + 2;
+            let mut depth = 1usize;
+            while j < bytes.len() && depth > 0 {
+                if bytes[j] == b'[' {
+                    depth += 1;
+                } else if bytes[j] == b']' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth == 0 && j < bytes.len() && bytes[j] == b'(' {
+                let url_start = j + 1;
+                let mut k = url_start;
+                let mut parens = 1usize;
+                while k < bytes.len() && parens > 0 {
+                    if bytes[k] == b'(' {
+                        parens += 1;
+                    } else if bytes[k] == b')' {
+                        parens -= 1;
+                    }
+                    k += 1;
+                }
+                if parens == 0 && k > url_start {
+                    if let Some(src) = valid_src(&content[url_start..k - 1]) {
+                        return Some(src);
+                    }
+                }
+                i = k;
+                continue;
+            }
+        }
+        // 2) HTML <img ...>
+        if bytes[i] == b'<'
+            && i + 4 < bytes.len()
+            && content[i + 1..i + 4].eq_ignore_ascii_case("img")
+            && bytes[i + 4].is_ascii_whitespace()
+        {
+            if let Some(rel_end) = content[i..].find('>') {
+                let tag = &content[i..=i + rel_end];
+                for attr in ["data-floral-src", "data-floral-image", "src"] {
+                    if let Some(raw) = extract_attr(tag, attr) {
+                        if let Some(src) = valid_src(&raw) {
+                            return Some(src);
+                        }
+                    }
+                }
+                i += rel_end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// 统一规范化检索文本：转小写、全角空格转半角、去除零宽字符，避免中文/粘贴文本隐形字符阻断匹配。
@@ -4195,6 +4382,8 @@ mod tests {
                     preview: "内容".into(),
                     kind: "markdown".into(),
                     deleted_at: None,
+                    pinned: false,
+                    cover_image: None,
                 },
                 NoteMetadata {
                     id: id.into(),
@@ -4207,6 +4396,8 @@ mod tests {
                     preview: "内容".into(),
                     kind: "markdown".into(),
                     deleted_at: None,
+                    pinned: false,
+                    cover_image: None,
                 },
             ],
         };
