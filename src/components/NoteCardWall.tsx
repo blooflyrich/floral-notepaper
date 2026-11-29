@@ -186,11 +186,16 @@ export function NoteCardWall({
   onTogglePin,
 }: NoteCardWallProps) {
   const [leftCol, rightCol] = useMemo(() => {
+    const ordered = [...notes].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+      if (pinDiff !== 0) return pinDiff;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
     const left: NoteMetadata[] = [];
     const right: NoteMetadata[] = [];
     let leftWeight = 0;
     let rightWeight = 0;
-    for (const note of notes) {
+    for (const note of ordered) {
       // 含封面图卡片视觉更高，按估算高度平衡分配左右两列，避免一列过长
       const weight = (note.coverImage ? 3.2 : 1.8) + Math.min(1.5, note.preview.length / 80);
       if (leftWeight <= rightWeight) {

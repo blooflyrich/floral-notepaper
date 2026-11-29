@@ -807,6 +807,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -895,6 +896,7 @@ class FloatingBubbleBridge(
       accentMist,
       isDark,
     )
+    activity.applySavedThemePalette()
   }
 }
 
@@ -919,10 +921,43 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     activeInstance = WeakReference(this)
     NativeDiagLogger.log(this, TAG, "MainActivity.onCreate")
+    val savedTheme = FloatingBubbleStore.loadThemePalette(this)
+    guardColorHex = String.format("#%06X", 0xFFFFFF and savedTheme.paper)
+    applyWindowPaperPalette(savedTheme.paper, savedTheme.isDark)
     installFrameGuard()
+    // 冷启动保持与当前纸色一致的原生挡板，直到 WebView 首帧就绪主动撤罩，杜绝黑白爆闪
+    holdingForContent = true
+    applyShowGuard()
+    armSafetyHide(1800L)
     installBackDispatcherGuard()
     handleIncomingShareIntent(intent)
     reactivateFloatingBubbleIfEnabled(showImmediately = false)
+  }
+
+  fun applySavedThemePalette() {
+    ui.post {
+      if (isFinishing || isDestroyed) return@post
+      val th = FloatingBubbleStore.loadThemePalette(this)
+      guardColorHex = String.format("#%06X", 0xFFFFFF and th.paper)
+      applyWindowPaperPalette(th.paper, th.isDark)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun applyWindowPaperPalette(paperColor: Int, isDark: Boolean) {
+    try {
+      window?.decorView?.setBackgroundColor(paperColor)
+      window?.statusBarColor = paperColor
+      window?.navigationBarColor = paperColor
+      window?.let { w ->
+        val controller = WindowInsetsControllerCompat(w, w.decorView)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
+      }
+      frameGuard?.setBackgroundColor(paperColor)
+      appWebView?.setBackgroundColor(paperColor)
+    } catch (_: Throwable) {
+    }
   }
 
   private fun installBackDispatcherGuard() {
@@ -1096,6 +1131,8 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     appWebView = webView
+    val savedTheme = FloatingBubbleStore.loadThemePalette(this)
+    webView.setBackgroundColor(savedTheme.paper)
     try {
       webView.addJavascriptInterface(
         FrameGuardBridge(::onFrameGuardCover, ::onFrameGuardRelease),
@@ -1309,9 +1346,11 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     activeInstance = WeakReference(this)
-    showGuard()
-    hideAfterFrames(4)
-    armSafetyHide(900L)
+    if (!holdingForContent) {
+      showGuard()
+      hideAfterFrames(4)
+      armSafetyHide(900L)
+    }
     if (pendingEnableOverlay && FloatingBubbleService.canDrawOverlays(this)) {
       pendingEnableOverlay = false
       FloatingBubbleService.setEnabledPref(this, true)

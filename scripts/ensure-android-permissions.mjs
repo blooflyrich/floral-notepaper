@@ -77,6 +77,28 @@ const ACCESSIBILITY_XML = `<?xml version="1.0" encoding="utf-8"?>
 const ACCESSIBILITY_STRING_ENTRY =
   '    <string name="floral_accessibility_desc">用于花笺悬浮窗一键无弹窗快捷截屏，仅在主动点击截屏按钮时触发，不读取任何其他页面内容。</string>';
 
+const LIGHT_THEME_XML = `<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.floral_notepaper" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">#F6F3EC</item>
+        <item name="android:colorBackground">#F6F3EC</item>
+        <item name="android:statusBarColor">#F6F3EC</item>
+        <item name="android:navigationBarColor">#F6F3EC</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
+`;
+
+const DARK_THEME_XML = `<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.floral_notepaper" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">#191B1D</item>
+        <item name="android:colorBackground">#191B1D</item>
+        <item name="android:statusBarColor">#191B1D</item>
+        <item name="android:navigationBarColor">#191B1D</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
+`;
+
 const roots = [path.join(repoRoot, "src-tauri/gen/android")];
 if (process.env.FLORAL_ANDROID_BUILD_DIR) {
   roots.push(path.resolve(process.env.FLORAL_ANDROID_BUILD_DIR));
@@ -96,6 +118,14 @@ for (const baseRoot of roots) {
   fs.mkdirSync(xmlDir, { recursive: true });
   const xmlPath = path.join(xmlDir, "floral_accessibility_service.xml");
   fs.writeFileSync(xmlPath, ACCESSIBILITY_XML, "utf8");
+
+  // 写入与宣纸/松烟墨主题一致的启动窗口底色，消除 Android 冷启动黑白爆闪
+  const lightValuesDir = path.join(mainDir, "res/values");
+  const darkValuesDir = path.join(mainDir, "res/values-night");
+  fs.mkdirSync(lightValuesDir, { recursive: true });
+  fs.mkdirSync(darkValuesDir, { recursive: true });
+  fs.writeFileSync(path.join(lightValuesDir, "themes.xml"), LIGHT_THEME_XML, "utf8");
+  fs.writeFileSync(path.join(darkValuesDir, "themes.xml"), DARK_THEME_XML, "utf8");
 
   const stringsPath = path.join(mainDir, "res/values/strings.xml");
   if (fs.existsSync(stringsPath)) {

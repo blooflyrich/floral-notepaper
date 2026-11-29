@@ -944,7 +944,7 @@ input::placeholder {
 }
 
 .floral-mobile[data-mobile-pane="editor"] .floral-editor-pane {
-  animation: mobile-pane-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: mobile-pane-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   will-change: transform, opacity;
 }
 
@@ -958,7 +958,7 @@ input::placeholder {
 .floral-mobile .floral-main-row {
   position: relative;
 }
-.floral-mobile .floral-sidebar {
+.floral-mobile:not([data-swiping-back="true"]) .floral-sidebar {
   transition: none !important;
 }
 .floral-mobile .floral-sidebar-resizer {
@@ -1011,7 +1011,6 @@ input::placeholder {
   box-shadow:
     -10px 0 28px rgba(0, 0, 0, 0.08),
     10px 0 28px rgba(0, 0, 0, 0.08);
-  animation: none !important;
   will-change: transform, opacity;
 }
 

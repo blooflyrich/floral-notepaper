@@ -326,7 +326,9 @@ export function ImageEditor({
       const value = textEdit.value.trim();
       if (!accept) {
         setTextEdit(null);
-        setTool(tool === "text" ? "text" : toolAfterDraw(tool));
+        if (!keepToolLocked) {
+          setTool(toolAfterDraw(tool));
+        }
         return;
       }
       if (textEdit.id) {
@@ -341,7 +343,11 @@ export function ImageEditor({
           commitObjects(objects.filter((o) => o.id !== textEdit.id));
           setSelected(new Set());
         }
-      } else if (value) {
+        setTextEdit(null);
+        setTool(toolAfterDraw(tool));
+        return;
+      }
+      if (value) {
         const obj: EditorObject = {
           id: nextId(),
           kind: "text",
@@ -355,12 +361,20 @@ export function ImageEditor({
           strokeWidth,
         };
         commitObjects([...objects, obj]);
-        setSelected(new Set([obj.id]));
+        // 默认放完文字立刻切回「选择」指针并选中该文字（方便直接拖移/缩放），
+        // 仅在显式开启「连续」锁定时保持文字工具并清空选中，杜绝调节框与新建输入框同时弹出。
+        if (keepToolLocked) {
+          setSelected(new Set());
+        } else {
+          setSelected(new Set([obj.id]));
+          setTool(toolAfterDraw(tool));
+        }
+      } else if (!keepToolLocked) {
+        setTool(toolAfterDraw(tool));
       }
       setTextEdit(null);
-      setTool(tool === "text" ? "text" : toolAfterDraw(tool));
     },
-    [textEdit, tool, objects, stroke, strokeWidth, commitObjects],
+    [textEdit, tool, keepToolLocked, objects, stroke, strokeWidth, commitObjects],
   );
 
   // 加载底图
@@ -439,10 +453,10 @@ export function ImageEditor({
     cropTrRef.current.getLayer()?.batchDraw();
   }, [crop, cropRect]);
 
-  // Transformer 跟随选中对象
+  // Transformer 仅在选择模式下跟随选中对象，绘制模式下彻底隐藏，防止控制点误触与新建标注冲突
   useEffect(() => {
     if (!trRef.current || !layerRef.current) return;
-    if (crop) {
+    if (crop || tool !== "select") {
       trRef.current.nodes([]);
       trRef.current.getLayer()?.batchDraw();
       return;
@@ -452,7 +466,7 @@ export function ImageEditor({
       .filter((node) => node.getClassName() !== "Transformer");
     trRef.current.nodes(nodes);
     trRef.current.getLayer()?.batchDraw();
-  }, [selected, objects, crop]);
+  }, [selected, objects, crop, tool]);
 
   // 为每个马赛克对象生成像素块离屏画布
   const mosaicCanvases = useMemo(() => {
@@ -566,6 +580,12 @@ export function ImageEditor({
 
   const handlePointerDown = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {
     if (textEdit || crop) return;
+    const cls = e.target.getClassName();
+    const parentCls = e.target.getParent()?.getClassName?.() ?? "";
+    // 点在 Transformer 控制点/旋转柄上时交由 Konva 原生变形处理，绝不清空选区、不框选、也不新建文字/图形
+    if (cls === "Transformer" || parentCls === "Transformer") {
+      return;
+    }
     const pos = pointerPos();
     const targetIsStage = e.target === e.target.getStage() || e.target === imageNodeRef.current;
     const shift = "shiftKey" in e.evt ? e.evt.shiftKey : false;
@@ -577,9 +597,7 @@ export function ImageEditor({
         node = node.getParent();
       }
       const id = node?.id() ?? "";
-      const cls = e.target.getClassName();
-      const parentCls = e.target.getParent()?.getClassName?.() ?? "";
-      if (targetIsStage || !id || cls === "Transformer" || parentCls === "Transformer") {
+      if (targetIsStage || !id) {
         const baseSelection = shift ? new Set(selected) : new Set<string>();
         setSelected(baseSelection);
         setMarquee({ start: pos, current: pos, shiftKey: shift, baseSelection });
@@ -777,6 +795,7 @@ export function ImageEditor({
         const mapped = shortcutMap[key];
         if (mapped) {
           setCrop(false);
+          if (mapped !== "select") setSelected(new Set());
           setTool(mapped);
         }
       }
@@ -841,6 +860,7 @@ export function ImageEditor({
               className={`image-editor-btn ${!crop && tool === t ? "active" : ""}`}
               onClick={() => {
                 setCrop(false);
+                if (t !== "select") setSelected(new Set());
                 setTool(t);
               }}
               title={`${TOOL_META[t].label} (${TOOL_META[t].shortcut})`}
@@ -976,7 +996,15 @@ export function ImageEditor({
             onTouchStart={handlePointerDown}
             onTouchMove={handlePointerMove}
             onTouchEnd={handlePointerUp}
-            style={{ cursor: crop ? "default" : isDrawingTool(tool) ? "crosshair" : "default" }}
+            style={{
+              cursor: crop
+                ? "default"
+                : tool === "text"
+                  ? "text"
+                  : isDrawingTool(tool)
+                    ? "crosshair"
+                    : "default",
+            }}
           >
             <Layer>
               {image && (
@@ -1008,12 +1036,10 @@ export function ImageEditor({
                   onClick: (e: KonvaEventObject<MouseEvent>) => {
                     if (tool !== "select") return;
                     e.cancelBubble = true;
-                    setSelected(applyObjectSelection(selected, o.id, e.evt.shiftKey));
                   },
                   onTap: (e: KonvaEventObject<TouchEvent>) => {
                     if (tool !== "select") return;
                     e.cancelBubble = true;
-                    setSelected(applyObjectSelection(selected, o.id, false));
                   },
                   onTransformEnd: commitTransform,
                   onDragEnd: commitTransform,
@@ -1570,7 +1596,9 @@ export function ImageEditor({
               : tool === "mosaic"
                 ? " · 拖拽矩形区域对隐私信息打码"
                 : tool === "text"
-                  ? " · 点击画布弹出批注输入框"
+                  ? keepToolLocked
+                    ? " · 连续模式：点击画布连续放置文字，按 Esc 或 V 返回选择工具"
+                    : " · 点击画布输入文字，确认后自动切回选择工具可拖动缩放"
                   : keepToolLocked
                     ? " · 连续标注模式已锁定，按 Esc 或 V 返回选择工具"
                     : " · 拖拽绘制，完成后自动切回选择工具（可点底部「连续」锁定）"}

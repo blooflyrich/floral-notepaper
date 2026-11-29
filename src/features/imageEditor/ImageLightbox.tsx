@@ -174,10 +174,16 @@ export function ImageLightbox({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 2 && mode === "pinch") {
+      if (e.touches.length === 2) {
         e.preventDefault();
         moved = true;
         const dist = touchDistance(e.touches[0], e.touches[1]);
+        if (mode !== "pinch") {
+          mode = "pinch";
+          pinchStartDist = Math.max(10, dist);
+          pinchStartScale = scaleRef.current;
+          return;
+        }
         const nextScale = clamp(pinchStartScale * (dist / pinchStartDist), MIN_SCALE, MAX_SCALE);
         setScale(nextScale);
         if (nextScale <= 1.02) setOffset({ x: 0, y: 0 });

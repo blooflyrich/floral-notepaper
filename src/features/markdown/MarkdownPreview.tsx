@@ -399,6 +399,7 @@ export function MarkdownPreview({
         return (
           <img
             src={resolvedSrc}
+            data-floral-raw-src={src ?? ""}
             alt={alt ?? ""}
             className={`w-[50%] rounded my-2 mx-auto block ${
               onImageClick ? "cursor-pointer hover:ring-2 hover:ring-bamboo/50 transition" : ""

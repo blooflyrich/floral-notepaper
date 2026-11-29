@@ -26,6 +26,17 @@
               ? savedPaper
               : "xuan";
         document.documentElement.setAttribute("data-paper-theme", resolvedPaper);
+        if (/Android/i.test(navigator.userAgent)) {
+          var paperHexMap = {
+            xuan: "#f6f3ec",
+            frost: "#f6f8fb",
+            "bamboo-mist": "#eef4ef",
+            "parchment-dark": "#25211c",
+            "pine-ink": "#191b1d",
+          };
+          var paperHex = paperHexMap[resolvedPaper] || "#f6f3ec";
+          document.documentElement.style.backgroundColor = paperHex;
+        }
       })();
     </script>
     <style>

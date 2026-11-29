@@ -587,6 +587,14 @@ export function MainWindow({
     createAboutUpdateReminderState(null),
   );
   const [settingsConfig, setSettingsConfig] = useState<AppConfig | null>(initialConfig ?? null);
+  const settingsConfigRef = useRef<AppConfig | null>(settingsConfig);
+  settingsConfigRef.current = settingsConfig;
+  const lastSavedDefaultViewModeRef = useRef<ViewMode>(
+    normalizeViewMode(initialConfig?.defaultViewMode ?? "split"),
+  );
+  /** v1.8.1：移动端双指捏合实时缩放正文字号时的轻量数值徽标。 */
+  const [pinchZoomBadge, setPinchZoomBadge] = useState<number | null>(null);
+  const pinchBadgeTimerRef = useRef<number | null>(null);
   const [savedDataDir, setSavedDataDir] = useState<string | null>(initialConfig?.dataDir ?? null);
   const [noteTransitionKey, setNoteTransitionKey] = useState(0);
   /**
@@ -1150,7 +1158,9 @@ export function MainWindow({
         if (cancelled) return;
         setSettingsConfig(loadedConfig);
         setSavedDataDir(loadedConfig.dataDir);
-        setViewMode(normalizeViewMode(loadedConfig.defaultViewMode));
+        const initialDefaultView = normalizeViewMode(loadedConfig.defaultViewMode);
+        lastSavedDefaultViewModeRef.current = initialDefaultView;
+        setViewMode(initialDefaultView);
         const uniqueLoadedNotes = dedupNotesById(loadedNotes);
         setNotes(uniqueLoadedNotes);
         setCategories(loadedCategories);
@@ -1960,175 +1970,16 @@ export function MainWindow({
         finishTimer = window.setTimeout(() => {
           finishTimer = null;
           animating = false;
-          clearStyles();
+          // 先保持滑出态隐藏并切回列表，等 React 提交 data-mobile-pane="list" 后再清样式，彻底杜绝 1 帧闪回刷新
+          editorPane.style.opacity = "0";
+          editorPane.style.pointerEvents = "none";
           returnToMobileList();
-        }, 195);
-      } else {
-        editorPane.style.transition =
-          "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
-        editorPane.style.transform = "translate3d(0, 0, 0)";
-        editorPane.style.opacity = "1";
-        if (sidebar) {
-          sidebar.style.transition =
-            "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
-          sidebar.style.transform = "scale(0.965)";
-          sidebar.style.opacity = "0.72";
-        }
-        finishTimer = window.setTimeout(() => {
-          finishTimer = null;
-          animating = false;
-          clearStyles();
-        }, 205);
-      }
-    };
-
-    editorPane.addEventListener("touchstart", onTouchStart, { passive: true });
-    editorPane.addEventListener("touchmove", onTouchMove, { passive: false });
-    editorPane.addEventListener("touchend", finishSwipe, { passive: true });
-    editorPane.addEventListener("touchcancel", finishSwipe, { passive: true });
-
-    return () => {
-      if (finishTimer !== null) window.clearTimeout(finishTimer);
-      editorPane.removeEventListener("touchstart", onTouchStart);
-      editorPane.removeEventListener("touchmove", onTouchMove);
-      editorPane.removeEventListener("touchend", finishSwipe);
-      editorPane.removeEventListener("touchcancel", finishSwipe);
-      clearStyles();
-    };
-  }, [isMobile, mobilePane, noteKind, isExternal, renderMode, returnToMobileList]);
-
-  /**
-   * v1.8.0（响应 11.29f #4）：移动端普通笔记与 Markdown 编辑模式下，支持「双指左滑（兼容右滑）返回列表」。
-   * 双指手势完全不与单指选字、落光标、滚动冲突，沿用 1:1 跟手 GPU 滑出与底层列表缩放动画。
-   */
-  useEffect(() => {
-    const needsTwoFingerSwipe =
-      isMobile &&
-      mobilePane === "editor" &&
-      !isExternal &&
-      (noteKind === "plain" || renderMode === "edit");
-    if (!needsTwoFingerSwipe) return;
-
-    const editorPane = editorPaneRef.current;
-    if (!editorPane) return;
-
-    let active = false;
-    let animating = false;
-    let locked: "none" | "horizontal" | "vertical" = "none";
-    let startMidX = 0;
-    let startMidY = 0;
-    let startDist = 0;
-    let lastMidX = 0;
-    let startTime = 0;
-    let finishTimer: number | null = null;
-
-    const clearStyles = () => {
-      const root = mobileRootRef.current;
-      const sidebar = sidebarRef.current;
-      root?.removeAttribute("data-swiping-back");
-      editorPane.style.transition = "";
-      editorPane.style.transform = "";
-      editorPane.style.opacity = "";
-      if (sidebar) {
-        sidebar.style.transition = "";
-        sidebar.style.transform = "";
-        sidebar.style.opacity = "";
-      }
-    };
-
-    const onTouchStart = (event: globalThis.TouchEvent) => {
-      if (animating || event.touches.length !== 2) return;
-      const t0 = event.touches[0];
-      const t1 = event.touches[1];
-      active = true;
-      locked = "none";
-      startMidX = (t0.clientX + t1.clientX) / 2;
-      startMidY = (t0.clientY + t1.clientY) / 2;
-      startDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
-      lastMidX = startMidX;
-      startTime = performance.now();
-    };
-
-    const onTouchMove = (event: globalThis.TouchEvent) => {
-      if (!active || animating) return;
-      if (event.touches.length !== 2) return;
-      const t0 = event.touches[0];
-      const t1 = event.touches[1];
-      const midX = (t0.clientX + t1.clientX) / 2;
-      const midY = (t0.clientY + t1.clientY) / 2;
-      const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
-      const dx = midX - startMidX;
-      const dy = midY - startMidY;
-
-      if (locked === "none") {
-        // 明显双指缩放手势则不抢占
-        if (Math.abs(dist - startDist) > 48) {
-          locked = "vertical";
-          return;
-        }
-        if (Math.hypot(dx, dy) < 8) return;
-        if (Math.abs(dx) >= Math.abs(dy) * 1.05) {
-          locked = "horizontal";
-          mobileRootRef.current?.setAttribute("data-swiping-back", "true");
-          (document.activeElement as HTMLElement | null)?.blur?.();
-        } else {
-          locked = "vertical";
-          return;
-        }
-      }
-
-      if (locked !== "horizontal") return;
-      event.preventDefault();
-      lastMidX = midX;
-
-      const width = editorPane.offsetWidth || window.innerWidth || 390;
-      const progress = Math.min(1, Math.abs(dx) / width);
-      editorPane.style.transition = "none";
-      editorPane.style.transform = `translate3d(${dx}px, 0, 0)`;
-      editorPane.style.opacity = String(1 - 0.08 * progress);
-
-      const sidebar = sidebarRef.current;
-      if (sidebar) {
-        sidebar.style.transition = "none";
-        sidebar.style.transform = `scale(${0.965 + 0.035 * progress})`;
-        sidebar.style.opacity = String(0.72 + 0.28 * progress);
-      }
-    };
-
-    const finishSwipe = (event: globalThis.TouchEvent) => {
-      if (!active) return;
-      // 只要双指中任意一根抬起就立刻结算，手感最跟手
-      if (event.touches.length >= 2) return;
-      const wasHorizontal = locked === "horizontal";
-      active = false;
-      locked = "none";
-      if (!wasHorizontal) return;
-
-      const dx = lastMidX - startMidX;
-      const elapsed = Math.max(1, performance.now() - startTime);
-      const velocity = Math.abs(dx) / elapsed;
-      const shouldReturn = Math.abs(dx) >= 48 || (Math.abs(dx) >= 22 && velocity >= 0.24);
-
-      const sidebar = sidebarRef.current;
-      animating = true;
-
-      if (shouldReturn) {
-        const sign = dx < 0 ? -1 : 1;
-        editorPane.style.transition =
-          "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
-        editorPane.style.transform = `translate3d(${sign * 100}%, 0, 0)`;
-        editorPane.style.opacity = "0.9";
-        if (sidebar) {
-          sidebar.style.transition =
-            "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
-          sidebar.style.transform = "scale(1)";
-          sidebar.style.opacity = "1";
-        }
-        finishTimer = window.setTimeout(() => {
-          finishTimer = null;
-          animating = false;
-          clearStyles();
-          returnToMobileList();
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              editorPane.style.pointerEvents = "";
+              clearStyles();
+            });
+          });
         }, 195);
       } else {
         editorPane.style.transition =
@@ -2504,7 +2355,9 @@ export function MainWindow({
       const config = await getConfig();
       setSettingsConfig(config);
       setSavedDataDir(config.dataDir);
-      setViewMode(normalizeViewMode(config.defaultViewMode));
+      const nextDefaultView = normalizeViewMode(config.defaultViewMode);
+      lastSavedDefaultViewModeRef.current = nextDefaultView;
+      setViewMode(nextDefaultView);
     } catch (error) {
       showToast(getErrorMessage(error));
     }
@@ -2556,7 +2409,12 @@ export function MainWindow({
           const savedConfig = await saveConfig(normalizedConfig);
           setSettingsConfig(savedConfig);
           setSavedDataDir(savedConfig.dataDir);
-          setViewMode(normalizeViewMode(savedConfig.defaultViewMode));
+          const nextDefaultView = normalizeViewMode(savedConfig.defaultViewMode);
+          // 仅当用户在设置中修改了「默认视图」时才同步切换当前视图，避免切黄金版心/纸色/字号时把预览页强行弹回分栏
+          if (nextDefaultView !== lastSavedDefaultViewModeRef.current) {
+            lastSavedDefaultViewModeRef.current = nextDefaultView;
+            setViewMode(nextDefaultView);
+          }
 
           if (savedConfig.dataDir !== previousDataDir) {
             const loadedNotes = await refreshNotes();
@@ -3086,6 +2944,259 @@ export function MainWindow({
     }
     setLightboxSession({ images, index });
   }, []);
+
+  /**
+   * v1.8.1（响应 11.29g #4）：移动端统一双指手势分发器。
+   * - 通过两指位移向量同向/反向与间距变化精确区分「双指平行左/右滑返回」与「双指捏合缩放」：
+   *   1) 双指间距变化 ≥ 16px（或两指反向移动且间距变化 ≥ 12px）→ 立即锁定为「捏合缩放」：
+   *      - 若手指落在图片上 → 直接唤起高清图片灯箱（1×~5× 自由双指缩放）
+   *      - 若手指落在正文上 → 实时平滑缩放笔记字号（11px ~ 28px），显示悬浮字号胶囊，松手后落盘保存
+   *   2) 普通笔记或 Markdown 编辑模式下，两指同向水平滑行（dx0 * dx1 > 0 且间距变化 ≤ 18px）→ 锁定为「双指滑出返回」：
+   *      - 1:1 GPU 跟手滑出；退出时先透明隐藏再切列表并延后清样式，彻底消除 1 帧闪烁/刷新感。
+   */
+  useEffect(() => {
+    if (!isMobile || mobilePane !== "editor" || isExternal) return;
+    const editorPane = editorPaneRef.current;
+    if (!editorPane) return;
+
+    const allowTwoFingerSwipe = noteKind === "plain" || renderMode === "edit";
+
+    let active = false;
+    let animating = false;
+    let mode: "none" | "swipe" | "pinch-text" | "pinch-image" | "ignore" = "none";
+    let startX0 = 0;
+    let startY0 = 0;
+    let startX1 = 0;
+    let startY1 = 0;
+    let startMidX = 0;
+    let startMidY = 0;
+    let startDist = 0;
+    let lastMidX = 0;
+    let startTime = 0;
+    let startFontSize = 14;
+    let lastAppliedFontSize = 14;
+    let pinchImgSrc: string | null = null;
+    let finishTimer: number | null = null;
+
+    const showPinchBadge = (size: number) => {
+      setPinchZoomBadge(size);
+      if (pinchBadgeTimerRef.current) clearTimeout(pinchBadgeTimerRef.current);
+      pinchBadgeTimerRef.current = setTimeout(() => {
+        setPinchZoomBadge(null);
+      }, 900);
+    };
+
+    const clearStyles = () => {
+      const root = mobileRootRef.current;
+      const sidebar = sidebarRef.current;
+      root?.removeAttribute("data-swiping-back");
+      editorPane.style.transition = "";
+      editorPane.style.transform = "";
+      editorPane.style.opacity = "";
+      if (sidebar) {
+        sidebar.style.transition = "";
+        sidebar.style.transform = "";
+        sidebar.style.opacity = "";
+      }
+    };
+
+    const findImageSrc = (touch: Touch): string | null => {
+      const el = (touch.target as HTMLElement | null)?.closest?.("img") as HTMLImageElement | null;
+      if (!el) return null;
+      return (
+        el.getAttribute("data-floral-raw-src") ||
+        el.getAttribute("data-floral-image") ||
+        el.getAttribute("src") ||
+        null
+      );
+    };
+
+    const onTouchStart = (event: globalThis.TouchEvent) => {
+      if (animating || event.touches.length !== 2) return;
+      const t0 = event.touches[0];
+      const t1 = event.touches[1];
+      active = true;
+      mode = "none";
+      startX0 = t0.clientX;
+      startY0 = t0.clientY;
+      startX1 = t1.clientX;
+      startY1 = t1.clientY;
+      startMidX = (t0.clientX + t1.clientX) / 2;
+      startMidY = (t0.clientY + t1.clientY) / 2;
+      startDist = Math.max(12, Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY));
+      lastMidX = startMidX;
+      startTime = performance.now();
+      startFontSize = settingsConfigRef.current?.fontSize ?? 14;
+      lastAppliedFontSize = startFontSize;
+      pinchImgSrc = findImageSrc(t0) || findImageSrc(t1);
+    };
+
+    const onTouchMove = (event: globalThis.TouchEvent) => {
+      if (!active || animating || event.touches.length !== 2) return;
+      const t0 = event.touches[0];
+      const t1 = event.touches[1];
+      const dx0 = t0.clientX - startX0;
+      const dx1 = t1.clientX - startX1;
+      const dy0 = t0.clientY - startY0;
+      const dy1 = t1.clientY - startY1;
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+      const distDelta = dist - startDist;
+      const midDx = midX - startMidX;
+      const midDy = midY - startMidY;
+
+      if (mode === "none") {
+        const fingersOpposite = dx0 * dx1 < -16 || dy0 * dy1 < -16;
+        if (Math.abs(distDelta) >= 16 || (fingersOpposite && Math.abs(distDelta) >= 12)) {
+          if (pinchImgSrc && distDelta > 0) {
+            mode = "pinch-image";
+            event.preventDefault();
+            handleOpenImageLightbox(pinchImgSrc);
+            active = false;
+            return;
+          }
+          mode = "pinch-text";
+        } else if (
+          allowTwoFingerSwipe &&
+          dx0 * dx1 > 0 &&
+          Math.abs(distDelta) <= 18 &&
+          Math.abs(midDx) >= 12 &&
+          Math.abs(midDx) >= Math.abs(midDy) * 1.15
+        ) {
+          mode = "swipe";
+          mobileRootRef.current?.setAttribute("data-swiping-back", "true");
+        } else if (Math.abs(midDy) >= 18 && Math.abs(midDy) > Math.abs(midDx) * 1.3 && Math.abs(distDelta) < 12) {
+          mode = "ignore";
+          return;
+        } else {
+          return;
+        }
+      }
+
+      if (mode === "pinch-text") {
+        event.preventDefault();
+        const scale = dist / startDist;
+        const nextSize = Math.max(11, Math.min(28, Math.round(startFontSize * scale)));
+        if (nextSize !== lastAppliedFontSize) {
+          lastAppliedFontSize = nextSize;
+          setSettingsConfig((prev) => (prev ? { ...prev, fontSize: nextSize } : prev));
+        }
+        showPinchBadge(lastAppliedFontSize);
+        return;
+      }
+
+      if (mode !== "swipe") return;
+      event.preventDefault();
+      lastMidX = midX;
+
+      const width = editorPane.offsetWidth || window.innerWidth || 390;
+      const progress = Math.min(1, Math.abs(midDx) / width);
+      editorPane.style.transition = "none";
+      editorPane.style.transform = `translate3d(${midDx}px, 0, 0)`;
+      editorPane.style.opacity = String(1 - 0.08 * progress);
+
+      const sidebar = sidebarRef.current;
+      if (sidebar) {
+        sidebar.style.transition = "none";
+        sidebar.style.transform = `scale(${0.965 + 0.035 * progress})`;
+        sidebar.style.opacity = String(0.72 + 0.28 * progress);
+      }
+    };
+
+    const finishGesture = (event: globalThis.TouchEvent) => {
+      if (!active) return;
+      if (event.touches.length >= 2) return;
+      const finishedMode = mode;
+      active = false;
+      mode = "none";
+
+      if (finishedMode === "pinch-text") {
+        if (lastAppliedFontSize !== startFontSize && settingsConfigRef.current) {
+          persistSettings({ ...settingsConfigRef.current, fontSize: lastAppliedFontSize });
+        }
+        return;
+      }
+
+      if (finishedMode !== "swipe") return;
+
+      const dx = lastMidX - startMidX;
+      const elapsed = Math.max(1, performance.now() - startTime);
+      const velocity = Math.abs(dx) / elapsed;
+      const shouldReturn = Math.abs(dx) >= 48 || (Math.abs(dx) >= 22 && velocity >= 0.24);
+
+      const sidebar = sidebarRef.current;
+      animating = true;
+
+      if (shouldReturn) {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        const sign = dx < 0 ? -1 : 1;
+        editorPane.style.transition =
+          "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
+        editorPane.style.transform = `translate3d(${sign * 100}%, 0, 0)`;
+        editorPane.style.opacity = "0.9";
+        if (sidebar) {
+          sidebar.style.transition =
+            "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out";
+          sidebar.style.transform = "scale(1)";
+          sidebar.style.opacity = "1";
+        }
+        finishTimer = window.setTimeout(() => {
+          finishTimer = null;
+          animating = false;
+          // 先保持滑出态透明隐藏并切回列表，等 React 提交 data-mobile-pane="list" 后再清样式，彻底杜绝 1 帧闪回刷新
+          editorPane.style.opacity = "0";
+          editorPane.style.pointerEvents = "none";
+          returnToMobileList();
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              editorPane.style.pointerEvents = "";
+              clearStyles();
+            });
+          });
+        }, 195);
+      } else {
+        editorPane.style.transition =
+          "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
+        editorPane.style.transform = "translate3d(0, 0, 0)";
+        editorPane.style.opacity = "1";
+        if (sidebar) {
+          sidebar.style.transition =
+            "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
+          sidebar.style.transform = "scale(0.965)";
+          sidebar.style.opacity = "0.72";
+        }
+        finishTimer = window.setTimeout(() => {
+          finishTimer = null;
+          animating = false;
+          clearStyles();
+        }, 205);
+      }
+    };
+
+    editorPane.addEventListener("touchstart", onTouchStart, { passive: true });
+    editorPane.addEventListener("touchmove", onTouchMove, { passive: false });
+    editorPane.addEventListener("touchend", finishGesture, { passive: true });
+    editorPane.addEventListener("touchcancel", finishGesture, { passive: true });
+
+    return () => {
+      if (finishTimer !== null) window.clearTimeout(finishTimer);
+      editorPane.removeEventListener("touchstart", onTouchStart);
+      editorPane.removeEventListener("touchmove", onTouchMove);
+      editorPane.removeEventListener("touchend", finishGesture);
+      editorPane.removeEventListener("touchcancel", finishGesture);
+      clearStyles();
+    };
+  }, [
+    isMobile,
+    mobilePane,
+    noteKind,
+    isExternal,
+    renderMode,
+    returnToMobileList,
+    handleOpenImageLightbox,
+    persistSettings,
+  ]);
 
   /** 点击预览中的图片：加载为 dataUrl 并打开编辑画布。 */
   const handleImageClick = useCallback(
@@ -3722,6 +3833,20 @@ export function MainWindow({
 
     return () => observer.disconnect();
   }, [scheduleScrollMeasurement, viewMode]);
+
+  // v1.8.1：移动端冷启动首帧绘制完成后主动撤除与纸色同色的原生启动挡板，彻底消除黑白爆闪
+  useEffect(() => {
+    if (!isMobile || isLoading) return;
+    let cancelled = false;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (!cancelled) releaseFrameGuard();
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMobile, isLoading]);
 
   // Reset preview scroll & mobile floating capsule on note/mode switch
   useEffect(() => {
@@ -6288,6 +6413,14 @@ export function MainWindow({
         onOpenTrash={openTrash}
         onOpenSettings={() => void handleOpenSettings()}
       />
+
+      {pinchZoomBadge !== null &&
+        createPortal(
+          <div className="pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[9994] px-3.5 py-1.5 rounded-full bg-ink/82 text-paper text-[13px] font-mono tabular-nums shadow-lg backdrop-blur-sm animate-fade-in">
+            字号 {pinchZoomBadge}px
+          </div>,
+          document.body,
+        )}
 
       <PosterExportModal
         note={posterNote}

@@ -161,6 +161,10 @@ export function applyTheme(option: ThemeOption, paperTheme?: PaperThemeId | stri
     root.setAttribute("data-paper-theme", resolvedPaper);
   }
 
+  if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)) {
+    root.style.backgroundColor = meta.paper;
+  }
+
   syncFloatingCardTheme({
     paper: meta.paper,
     paperWarm: meta.paperWarm,
