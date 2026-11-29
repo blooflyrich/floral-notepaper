@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { NoteMetadata } from "../features/notes/types";
 import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
+import { getTagStyleVars } from "../features/tags/tagUtils";
 import {
   categoryAncestors,
   displayPreview,
@@ -292,6 +293,25 @@ export function NoteListCard({
           <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors duration-150">
             {renderHighlightedText(previewText, highlightQuery)}
           </p>
+          {(note.tags?.length ?? 0) > 0 ? (
+            <div className="flex flex-wrap items-center gap-1 mt-1">
+              {(note.tags ?? []).slice(0, 2).map((tag) => (
+                <span
+                  key={tag}
+                  style={getTagStyleVars(tag)}
+                  className="floral-tag-pill inline-flex items-center gap-0.5 h-[17px] px-1.5 rounded-full text-[9px] font-body leading-none max-w-[92px]"
+                >
+                  <span className="floral-tag-dot w-1 h-1 rounded-full shrink-0" />
+                  <span className="truncate">{tag}</span>
+                </span>
+              ))}
+              {(note.tags?.length ?? 0) > 2 ? (
+                <span className="text-[9px] font-mono text-ink-ghost">
+                  +{(note.tags?.length ?? 0) - 2}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <div className="flex items-center gap-1.5 mt-1.5 min-w-0">
             <span className="text-[10px] text-ink-ghost/70 font-mono tabular-nums shrink-0">
               {formatTime(note.updatedAt)}

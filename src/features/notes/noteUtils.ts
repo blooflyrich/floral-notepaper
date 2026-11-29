@@ -184,6 +184,7 @@ export function metadataFromNote(note: Note): NoteMetadata {
     deletedAt: note.deletedAt ?? null,
     pinned: Boolean(note.pinned),
     coverImage: extractFirstImageSrc(note.content),
+    tags: note.tags ?? [],
   };
 }
 
@@ -340,12 +341,14 @@ export function filterNotes(notes: NoteMetadata[], query: string): NoteMetadata[
   if (terms.length === 0) return notes;
 
   return notes.filter((note) => {
+    const tagTokens = (note.tags ?? []).flatMap((tag) => [tag, `#${tag}`]);
     const haystack = [
       note.title,
       note.category,
       note.preview,
       note.fileName,
       getDisplayTitle(note),
+      ...tagTokens,
     ]
       .join(" ")
       .toLowerCase();

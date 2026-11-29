@@ -60,6 +60,9 @@ pub struct NoteSyncMeta {
     /// v1.6.0 笔记置顶：随字段级 LWW 一起跨端同步。
     #[serde(default)]
     pub pinned: bool,
+    /// v1.9.0 印签（标签）：显式标签与正文 `#标签` 合并后的去重集合，随字段级 LWW 一起跨端同步。
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl NoteSyncMeta {

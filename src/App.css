@@ -989,6 +989,7 @@ input::placeholder {
 }
 .floral-mobile[data-mobile-pane="editor"] .floral-editor-pane {
   width: 100% !important;
+  touch-action: pan-x pan-y;
 }
 
 /* v1.5.4：预览页跟手滑动返回期间，临时露出底层列表并禁用入场动画，让 GPU transform 1:1 丝滑跟手。 */
@@ -1128,4 +1129,52 @@ input::placeholder {
 }
 .markdown-selectable li input[type="checkbox"]:active {
   transform: scale(0.86);
+}
+
+/* v1.9.0 东方古彩印签（Tag）胶囊、筛选轨与瀑布流 FLIP 过渡 */
+.floral-tag-ribbon {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+.floral-tag-ribbon::-webkit-scrollbar {
+  display: none;
+}
+
+.floral-tag-pill {
+  --tag-fg: var(--tag-color-light, var(--color-bamboo));
+  background: color-mix(in srgb, var(--tag-fg) 10%, transparent);
+  color: var(--tag-fg);
+  border: 1px solid color-mix(in srgb, var(--tag-fg) 22%, transparent);
+}
+.floral-tag-pill:hover {
+  background: color-mix(in srgb, var(--tag-fg) 16%, transparent);
+  border-color: color-mix(in srgb, var(--tag-fg) 36%, transparent);
+}
+[data-theme="dark"] .floral-tag-pill {
+  --tag-fg: var(--tag-color-dark, var(--color-bamboo-light));
+  background: color-mix(in srgb, var(--tag-fg) 14%, transparent);
+  border-color: color-mix(in srgb, var(--tag-fg) 28%, transparent);
+}
+[data-theme="dark"] .floral-tag-pill:hover {
+  background: color-mix(in srgb, var(--tag-fg) 22%, transparent);
+}
+.floral-tag-pill .floral-tag-dot {
+  background: var(--tag-fg);
+}
+.floral-tag-pill[data-active="true"] {
+  background: var(--tag-fg);
+  color: var(--color-paper);
+  border-color: var(--tag-fg);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--tag-fg) 32%, transparent);
+}
+.floral-tag-pill[data-active="true"] .floral-tag-dot {
+  background: var(--color-paper);
+}
+.floral-tag-pill[data-active="true"] .floral-tag-count {
+  opacity: 0.88;
+}
+
+.floral-wall-card {
+  will-change: transform, opacity;
 }

@@ -14,6 +14,7 @@ import {
 import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
 import { PAPER_THEMES, normalizePaperTheme } from "../features/settings/theme";
 import type { PaperThemeId, ReadingWidth } from "../features/settings/types";
+import type { TagStat } from "../features/tags/tagUtils";
 
 export interface CommandPaletteAction {
   id: string;
@@ -45,6 +46,8 @@ interface CommandPaletteProps {
   onOpenCategories: () => void;
   onOpenTrash: () => void;
   onOpenSettings: () => void;
+  allTagStats?: TagStat[];
+  onFilterByTag?: (tag: string) => void;
 }
 
 type PaletteEntry =
@@ -97,6 +100,8 @@ export function CommandPalette({
   onOpenCategories,
   onOpenTrash,
   onOpenSettings,
+  allTagStats = [],
+  onFilterByTag,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -225,12 +230,28 @@ export function CommandPalette({
         keywords: "settings preferences 设置 配置",
         onRun: onOpenSettings,
       },
+      ...(onFilterByTag
+        ? allTagStats.slice(0, 12).map((stat) => ({
+            id: `cmd-tag-${stat.tag}`,
+            label: `按印签筛选：#${stat.tag}`,
+            hint: `${stat.count} 篇笔记`,
+            keywords: `tag 印签 标签 #${stat.tag} ${stat.tag}`,
+            swatch: {
+              paper: stat.pigment.light,
+              accent: stat.pigment.dark,
+              border: stat.pigment.light,
+            },
+            onRun: () => onFilterByTag(stat.tag),
+          }))
+        : []),
     ];
     return base;
   }, [
     activePaper,
+    allTagStats,
     onExportBackup,
     onExportPoster,
+    onFilterByTag,
     onImportNote,
     onNewNote,
     onOpenCategories,

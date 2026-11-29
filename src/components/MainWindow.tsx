@@ -37,7 +37,15 @@ import { applyTheme, getPaperThemeMeta, watchSystemTheme } from "../features/set
 import { exportFullBackup, formatByteSize } from "../features/backup/api";
 import { CommandPalette } from "./CommandPalette";
 import { NoteCardWall } from "./NoteCardWall";
+import { TagFilterRibbon } from "./TagFilterRibbon";
+import { NoteTagBar } from "./NoteTagBar";
+import { QuickTagModal } from "./QuickTagModal";
 import { PosterExportModal } from "./PosterExportModal";
+import {
+  collectTagStats,
+  filterNotesByTags,
+  normalizeTagList,
+} from "../features/tags/tagUtils";
 import {
   SelectionFormatBar,
   SlashCommandPopup,
@@ -109,6 +117,7 @@ import {
   renameCategory,
   saveExternalFile,
   searchNotes,
+  setNoteTags,
   togglePinNote,
   updateNote,
 } from "../features/notes/api";
@@ -623,6 +632,9 @@ export function MainWindow({
   const [categories, setCategories] = useState<string[]>([]);
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
   const [activeCategory, setActiveCategory] = useState<string>("");
+  const [activeTags, setActiveTags] = useState<string[]>([]);
+  const [tagMultiSelect, setTagMultiSelect] = useState(false);
+  const [quickTagNoteId, setQuickTagNoteId] = useState<string | null>(null);
   /** v1.3.0：分类浏览 / 回收站覆盖层，桌面与手机共用一套 UI。 */
   const [categoryBrowserOpen, setCategoryBrowserOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -890,7 +902,9 @@ export function MainWindow({
     return map;
   }, [fullTextHits]);
 
-  const filteredNotes = useMemo(() => {
+  const allTagStats = useMemo(() => collectTagStats(notes), [notes]);
+
+  const notesBeforeTagFilter = useMemo(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed) {
       return filterNotesByCategory(notes, activeCategory);
@@ -918,6 +932,16 @@ export function MainWindow({
     return filterNotesByCategory(filterNotes(notes, trimmed), activeCategory);
   }, [notes, searchQuery, fullTextHits, activeCategory]);
 
+  const ribbonTagStats = useMemo(
+    () => collectTagStats(notesBeforeTagFilter),
+    [notesBeforeTagFilter],
+  );
+
+  const filteredNotes = useMemo(
+    () => filterNotesByTags(notesBeforeTagFilter, activeTags),
+    [notesBeforeTagFilter, activeTags],
+  );
+
   const pinnedFilteredNotes = useMemo(
     () =>
       filteredNotes
@@ -943,7 +967,7 @@ export function MainWindow({
 
   const sidebarTree = useMemo(() => {
     const trimmedQuery = searchQuery.trim();
-    if (trimmedQuery) {
+    if (trimmedQuery || activeTags.length > 0) {
       return buildCategoryTree(unpinnedFilteredNotes, []);
     }
     if (activeCategory) {
@@ -954,7 +978,7 @@ export function MainWindow({
       return buildCategoryTree(unpinnedFilteredNotes, scopedCategories);
     }
     return buildCategoryTree(unpinnedFilteredNotes, categories);
-  }, [unpinnedFilteredNotes, categories, activeCategory, searchQuery]);
+  }, [unpinnedFilteredNotes, categories, activeCategory, searchQuery, activeTags]);
 
   const notesByCategory = useMemo(() => {
     const map = new Map<string, NoteMetadata[]>();
@@ -979,11 +1003,11 @@ export function MainWindow({
 
   const forceExpandPaths = useMemo(() => {
     const set = new Set<string>();
-    if (searchQuery.trim()) {
+    if (searchQuery.trim() || activeTags.length > 0) {
       for (const path of allSidebarCategoryPaths) set.add(path);
     }
     return set;
-  }, [searchQuery, allSidebarCategoryPaths]);
+  }, [searchQuery, activeTags, allSidebarCategoryPaths]);
 
   const selectActiveCategory = useCallback((nextCategory: string) => {
     setActiveCategory(nextCategory);
@@ -1550,30 +1574,48 @@ export function MainWindow({
   }, [selectedExternalFile]);
 
   useEffect(() => {
-    function closeMenus(event?: globalThis.MouseEvent) {
-      setNoteMenuClosing(true);
-      setCategoryMenuClosing(true);
+    function isInsideContextMenu(target: EventTarget | null) {
+      const node = target as Node | null;
+      if (!node) return false;
+      return Boolean(
+        noteMenuRef.current?.contains(node) || categoryMenuRef.current?.contains(node),
+      );
+    }
+
+    function closeMenus(event?: globalThis.MouseEvent | globalThis.TouchEvent) {
+      const target = event?.target ?? null;
+      if (!event || !isInsideContextMenu(target)) {
+        setNoteMenuClosing(true);
+        setCategoryMenuClosing(true);
+      }
       if (
         !event ||
         !newNoteMenuRef.current ||
-        !newNoteMenuRef.current.contains(event.target as Node)
+        !newNoteMenuRef.current.contains(target as Node)
       ) {
         setNewNoteMenuOpen(false);
       }
       if (
         !event ||
         !mobileFabMenuRef.current ||
-        !mobileFabMenuRef.current.contains(event.target as Node)
+        !mobileFabMenuRef.current.contains(target as Node)
       ) {
         setMobileFabMenuOpen(false);
       }
       if (
         !event ||
         !syncPopoverRef.current ||
-        !syncPopoverRef.current.contains(event.target as Node)
+        !syncPopoverRef.current.contains(target as Node)
       ) {
         setSyncPopoverOpen(false);
       }
+    }
+
+    // 瀑布流/列表滚动或滚轮滚动时立刻收起长按/右键操作菜单（菜单内部滚动分类子列表时除外）
+    function handleScrollClose(event: Event) {
+      if (isInsideContextMenu(event.target)) return;
+      setNoteMenuClosing(true);
+      setCategoryMenuClosing(true);
     }
 
     function handleKeyDown(event: KeyboardEvent) {
@@ -1581,12 +1623,18 @@ export function MainWindow({
     }
 
     document.addEventListener("mousedown", closeMenus);
+    document.addEventListener("touchstart", closeMenus, { passive: true });
     document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScrollClose, true);
+    window.addEventListener("wheel", handleScrollClose, { passive: true });
     return () => {
       document.removeEventListener("mousedown", closeMenus);
+      document.removeEventListener("touchstart", closeMenus);
       document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScrollClose, true);
+      window.removeEventListener("wheel", handleScrollClose);
     };
-  }, []);
+  }, [noteMenuRef, categoryMenuRef]);
 
   useEffect(() => {
     if (!noteMenuClosing || !noteMenu) return;
@@ -2288,6 +2336,7 @@ export function MainWindow({
   backHandlerRef.current = () => {
     if (imageEditSession) { setImageEditSession(null); return true; }
     if (posterNote) { setPosterNote(null); return true; }
+    if (quickTagNoteId) { setQuickTagNoteId(null); return true; }
     if (lightboxSession) { setLightboxSession(null); return true; }
     if (commandPaletteOpen) { setCommandPaletteOpen(false); return true; }
     if (mdSlashMenu) { setMdSlashMenu(null); return true; }
@@ -2308,6 +2357,7 @@ export function MainWindow({
       setMobileSearchOpen(false);
       return true;
     }
+    if (activeTags.length > 0) { setActiveTags([]); return true; }
     if (activeCategory) { setActiveCategory(""); return true; }
     if (mobilePane === "editor") {
       returnToMobileList();
@@ -2774,6 +2824,35 @@ export function MainWindow({
     [t],
   );
 
+  const handleToggleTagFilter = useCallback((tag: string, forceMulti: boolean) => {
+    const key = tag.toLowerCase();
+    setActiveTags((prev) => {
+      const exists = prev.some((t) => t.toLowerCase() === key);
+      if (forceMulti) {
+        return exists ? prev.filter((t) => t.toLowerCase() !== key) : [...prev, tag];
+      }
+      if (prev.length === 1 && exists) {
+        return [];
+      }
+      return [tag];
+    });
+  }, []);
+
+  const handleSetNoteTags = useCallback(async (noteId: string, nextTags: string[]) => {
+    const normalized = normalizeTagList(nextTags);
+    setNotes((current) =>
+      current.map((item) => (item.id === noteId ? { ...item, tags: normalized } : item)),
+    );
+    try {
+      const updated = await setNoteTags(noteId, normalized);
+      setNotes((current) =>
+        current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+      );
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, []);
+
   const handleNoteMenuAction = (action: NoteContextMenuAction) => {
     const note = noteMenuTarget;
     if (!note) return;
@@ -2781,6 +2860,12 @@ export function MainWindow({
     if (action === "pin") {
       setNoteMenuClosing(true);
       void handleTogglePin(note.id);
+      return;
+    }
+
+    if (action === "tags") {
+      setNoteMenuClosing(true);
+      setQuickTagNoteId(note.id);
       return;
     }
 
@@ -3047,6 +3132,10 @@ export function MainWindow({
       const midDy = midY - startMidY;
 
       if (mode === "none") {
+        // 双指移动期间先阻止浏览器默认捏合行为，确保 WebView 绝不接管成整页缩放
+        if (Math.abs(distDelta) >= 6) {
+          event.preventDefault();
+        }
         const fingersOpposite = dx0 * dx1 < -16 || dy0 * dy1 < -16;
         if (Math.abs(distDelta) >= 16 || (fingersOpposite && Math.abs(distDelta) >= 12)) {
           if (pinchImgSrc && distDelta > 0) {
@@ -3076,8 +3165,9 @@ export function MainWindow({
 
       if (mode === "pinch-text") {
         event.preventDefault();
-        const scale = dist / startDist;
-        const nextSize = Math.max(11, Math.min(28, Math.round(startFontSize * scale)));
+        // v1.9.0：对称线性阻尼控制（每拉动约 26px 顺滑调整 1px 字号），放大与缩小一样线性可控
+        const deltaPx = Math.round(distDelta / 26);
+        const nextSize = Math.max(11, Math.min(28, startFontSize + deltaPx));
         if (nextSize !== lastAppliedFontSize) {
           lastAppliedFontSize = nextSize;
           setSettingsConfig((prev) => (prev ? { ...prev, fontSize: nextSize } : prev));
@@ -4717,10 +4807,23 @@ export function MainWindow({
                 </div>
               )}
 
+              <TagFilterRibbon
+                stats={ribbonTagStats}
+                totalNoteCount={notesBeforeTagFilter.length}
+                activeTags={activeTags}
+                multiSelect={tagMultiSelect}
+                isWallLayout={listLayout === "wall"}
+                onToggleTag={handleToggleTagFilter}
+                onClearTags={() => setActiveTags([])}
+                onToggleMultiSelect={() => setTagMultiSelect((prev) => !prev)}
+              />
+
               <div
                 className={`flex-1 overflow-y-auto px-2 ${isMobile ? "pb-24" : "pb-2"}`}
                 onScroll={() => {
                   if (swipedNoteId) setSwipedNoteId(null);
+                  if (noteMenu) setNoteMenuClosing(true);
+                  if (categoryMenu) setCategoryMenuClosing(true);
                 }}
               >
                 <div className="space-y-0.5">
@@ -4813,6 +4916,7 @@ export function MainWindow({
                     <NoteCardWall
                       notes={filteredNotes}
                       selectedId={selectedId}
+                      activeTags={activeTags}
                       imageBaseDir={imageBaseDir ?? undefined}
                       searchQuery={searchQuery}
                       searchSnippets={searchSnippets}
@@ -4820,6 +4924,8 @@ export function MainWindow({
                       onSelectNote={(id) => void handleSelectNote(id)}
                       onOpenNoteMenu={handleOpenNoteMenu}
                       onTogglePin={(id) => void handleTogglePin(id)}
+                      onTagClick={handleToggleTagFilter}
+                      onClearTags={() => setActiveTags([])}
                     />
                   ) : (
                     <>
@@ -5481,6 +5587,19 @@ export function MainWindow({
                     </>
                   )}
                 </div>
+                {selectedNote && !isExternal && (
+                  <NoteTagBar
+                    tags={selectedNote.tags ?? []}
+                    allTagStats={allTagStats}
+                    onChangeTags={(nextTags) => void handleSetNoteTags(selectedNote.id, nextTags)}
+                    onClickTag={(tag) => {
+                      handleToggleTagFilter(tag, false);
+                      if (isMobile) {
+                        returnToMobileList();
+                      }
+                    }}
+                  />
+                )}
               </div>
             </div>
 
@@ -6412,6 +6531,18 @@ export function MainWindow({
         onOpenCategories={openCategoryBrowser}
         onOpenTrash={openTrash}
         onOpenSettings={() => void handleOpenSettings()}
+        allTagStats={allTagStats}
+        onFilterByTag={(tag) => {
+          setActiveTags([tag]);
+          setSidebarCollapsed(false);
+        }}
+      />
+
+      <QuickTagModal
+        note={quickTagNoteId ? (notes.find((n) => n.id === quickTagNoteId) ?? null) : null}
+        allTagStats={allTagStats}
+        onClose={() => setQuickTagNoteId(null)}
+        onSaveTags={(noteId, nextTags) => void handleSetNoteTags(noteId, nextTags)}
       />
 
       {pinchZoomBadge !== null &&

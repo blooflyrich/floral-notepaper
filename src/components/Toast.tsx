@@ -13,7 +13,8 @@ export function showToast(message: string, type: ToastItem["type"] = "error") {
   const item: ToastItem = { id: nextId++, message, type };
   listeners.forEach((fn) => fn(item));
 }
-const AUTO_DISMISS_MS = 5000;
+const AUTO_DISMISS_MS = 4500;
+const INFO_AUTO_DISMISS_MS = 2200;
 const EXIT_DURATION_MS = 200;
 
 const iconPaths: Record<NonNullable<ToastItem["type"]>, React.ReactNode> = {
@@ -55,12 +56,13 @@ function ToastEntry({ item, onDismiss }: { item: ToastItem; onDismiss: (id: numb
     timerRef.current = setTimeout(() => onDismiss(item.id), EXIT_DURATION_MS);
   }, [item.id, onDismiss]);
 
-  useEffect(() => {
-    timerRef.current = setTimeout(dismiss, AUTO_DISMISS_MS);
-    return () => clearTimeout(timerRef.current);
-  }, [dismiss]);
-
   const type = item.type ?? "error";
+
+  useEffect(() => {
+    const duration = type === "info" ? INFO_AUTO_DISMISS_MS : AUTO_DISMISS_MS;
+    timerRef.current = setTimeout(dismiss, duration);
+    return () => clearTimeout(timerRef.current);
+  }, [dismiss, type]);
 
   return (
     <div className={`toast-entry ${exiting ? "toast-exit" : "toast-enter"}`} role="alert">
@@ -109,7 +111,15 @@ export function ToastContainer() {
   const [items, setItems] = useState<ToastItem[]>([]);
 
   useEffect(() => {
-    const handler = (item: ToastItem) => setItems((prev) => [...prev.slice(-4), item]);
+    const handler = (item: ToastItem) =>
+      setItems((prev) => {
+        // 连续触发 info 轻提示（如连点切换黄金版心/纸色）时原地替换最新一条，不堆叠遮挡视线
+        if ((item.type ?? "error") === "info") {
+          const withoutInfo = prev.filter((t) => (t.type ?? "error") !== "info");
+          return [...withoutInfo.slice(-3), item];
+        }
+        return [...prev.slice(-4), item];
+      });
     listeners.add(handler);
     return () => {
       listeners.delete(handler);
@@ -123,7 +133,7 @@ export function ToastContainer() {
   if (items.length === 0) return null;
 
   return (
-    <div className="fixed top-12 right-4 z-[9999] flex flex-col gap-2 pointer-events-none">
+    <div className="fixed bottom-10 right-4 max-md:bottom-20 max-md:left-4 max-md:right-4 max-md:items-center z-[9999] flex flex-col gap-2 pointer-events-none">
       {items.map((item) => (
         <div key={item.id} className="pointer-events-auto">
           <ToastEntry item={item} onDismiss={handleDismiss} />

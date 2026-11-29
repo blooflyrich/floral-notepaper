@@ -762,6 +762,7 @@ fn sample_meta(title: &str, clock: i64, kind: &str) -> NoteSyncMeta {
         kind: kind.into(),
         deleted_at: 0,
         pinned: false,
+        tags: Vec::new(),
     }
 }
 

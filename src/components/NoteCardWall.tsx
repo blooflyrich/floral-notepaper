@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { NoteMetadata } from "../features/notes/types";
 import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
 import { displayPreview, formatShortDate, getDisplayTitle } from "../features/notes/noteUtils";
+import { getTagStyleVars } from "../features/tags/tagUtils";
 
 function highlightText(text: string, query?: string): ReactNode {
   const terms = (query ?? "")
@@ -30,25 +31,31 @@ function highlightText(text: string, query?: string): ReactNode {
 interface WallCardProps {
   note: NoteMetadata;
   isSelected: boolean;
+  activeTagSet: Set<string>;
   imageBaseDir?: string;
   searchQuery?: string;
   snippetOverride?: string;
   t: TFunction;
+  cardRef: (el: HTMLDivElement | null) => void;
   onSelect: (id: string) => void;
   onContextMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
   onTogglePin: (id: string) => void;
+  onTagClick?: (tag: string, forceMulti: boolean) => void;
 }
 
 function WallCard({
   note,
   isSelected,
+  activeTagSet,
   imageBaseDir,
   searchQuery,
   snippetOverride,
   t,
+  cardRef,
   onSelect,
   onContextMenu,
   onTogglePin,
+  onTagClick,
 }: WallCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const coverUrl = useMemo(() => {
@@ -64,9 +71,13 @@ function WallCard({
     displayPreview(snippetOverride ?? note.preview) ||
     t("common.blankNote", { defaultValue: "空白笔记" });
   const showCover = Boolean(coverUrl && !imgFailed);
+  const tags = note.tags ?? [];
+  const visibleTags = tags.slice(0, 3);
+  const extraTagCount = Math.max(0, tags.length - visibleTags.length);
 
   return (
     <div
+      ref={cardRef}
       role="button"
       tabIndex={0}
       onClick={() => onSelect(note.id)}
@@ -77,7 +88,7 @@ function WallCard({
         }
       }}
       onContextMenu={(e) => onContextMenu(e, note.id)}
-      className={`group relative rounded-2xl overflow-hidden text-left border transition-all duration-150 cursor-pointer flex flex-col ${
+      className={`floral-wall-card group relative rounded-2xl overflow-hidden text-left border transition-colors duration-150 cursor-pointer flex flex-col ${
         isSelected
           ? "bg-bamboo-mist border-bamboo/45 shadow-[0_3px_12px_var(--color-shadow)]"
           : "bg-paper-warm/72 border-paper-deep/55 hover:border-bamboo/35 hover:bg-paper-warm shadow-[0_1px_4px_var(--color-shadow)]"
@@ -140,6 +151,37 @@ function WallCard({
           {highlightText(previewText, searchQuery)}
         </p>
 
+        {visibleTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            {visibleTags.map((tag) => {
+              const lower = tag.toLowerCase();
+              const isMatched =
+                activeTagSet.has(lower) ||
+                [...activeTagSet].some((a) => lower.startsWith(`${a}/`));
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  data-active={isMatched ? "true" : undefined}
+                  style={getTagStyleVars(tag)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTagClick?.(tag, e.ctrlKey || e.metaKey);
+                  }}
+                  title={`筛选 #${tag}`}
+                  className="floral-tag-pill inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-full text-[9.5px] font-body leading-none max-w-[100px] transition-transform duration-150 active:scale-95 cursor-pointer"
+                >
+                  <span className="floral-tag-dot w-1 h-1 rounded-full shrink-0" />
+                  <span className="truncate">{tag}</span>
+                </button>
+              );
+            })}
+            {extraTagCount > 0 && (
+              <span className="text-[9px] font-mono text-ink-ghost px-0.5">+{extraTagCount}</span>
+            )}
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-1 pt-1 mt-0.5 border-t border-paper-deep/30 text-[9.5px] font-mono text-ink-ghost">
           <span className="tabular-nums shrink-0">{formatShortDate(note.updatedAt)}</span>
           {note.category ? (
@@ -161,6 +203,7 @@ function WallCard({
 interface NoteCardWallProps {
   notes: NoteMetadata[];
   selectedId: string | null;
+  activeTags?: string[];
   imageBaseDir?: string;
   searchQuery?: string;
   searchSnippets?: Map<string, string>;
@@ -168,15 +211,19 @@ interface NoteCardWallProps {
   onSelectNote: (id: string) => void;
   onOpenNoteMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
   onTogglePin: (id: string) => void;
+  onTagClick?: (tag: string, forceMulti: boolean) => void;
+  onClearTags?: () => void;
 }
 
 /**
- * v1.8.0 双列图文卡片墙视图（借鉴 Flomo / Google Keep）：
- * 采用双列平衡瀑布流，含图笔记顶部自动展示封面图，翻找交易复盘/截图笔记一眼锁定。
+ * v1.9.0 双列图文卡片墙视图（真 GPU FLIP 丝滑重排 + 东方印签直达筛选）：
+ * - 显式按「置顶优先 → 最新更新时间倒序」排列，再按预估高度均衡分配左右两列；
+ * - 切换印签/分类筛选时，保留卡片以弹簧曲线从旧列位滑行至新列位，新入场卡片错峰轻柔浮现。
  */
 export function NoteCardWall({
   notes,
   selectedId,
+  activeTags = [],
   imageBaseDir,
   searchQuery,
   searchSnippets,
@@ -184,8 +231,22 @@ export function NoteCardWall({
   onSelectNote,
   onOpenNoteMenu,
   onTogglePin,
+  onTagClick,
+  onClearTags,
 }: NoteCardWallProps) {
-  const [leftCol, rightCol] = useMemo(() => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const cardNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const prevIdsRef = useRef<Set<string>>(new Set());
+  const hasMountedRef = useRef(false);
+  const cleanupTimerRef = useRef<number | null>(null);
+
+  const activeTagSet = useMemo(
+    () => new Set(activeTags.map((tag) => tag.toLowerCase())),
+    [activeTags],
+  );
+
+  const [leftCol, rightCol, layoutKey] = useMemo(() => {
     const ordered = [...notes].sort((a, b) => {
       const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
       if (pinDiff !== 0) return pinDiff;
@@ -196,8 +257,9 @@ export function NoteCardWall({
     let leftWeight = 0;
     let rightWeight = 0;
     for (const note of ordered) {
-      // 含封面图卡片视觉更高，按估算高度平衡分配左右两列，避免一列过长
-      const weight = (note.coverImage ? 3.2 : 1.8) + Math.min(1.5, note.preview.length / 80);
+      const tagWeight = (note.tags?.length ?? 0) > 0 ? 0.45 : 0;
+      const weight =
+        (note.coverImage ? 3.2 : 1.8) + Math.min(1.5, note.preview.length / 80) + tagWeight;
       if (leftWeight <= rightWeight) {
         left.push(note);
         leftWeight += weight;
@@ -206,26 +268,149 @@ export function NoteCardWall({
         rightWeight += weight;
       }
     }
-    return [left, right];
-  }, [notes]);
+    const key = `${ordered.map((n) => `${n.id}:${n.pinned ? 1 : 0}`).join("|")}#${activeTags.join(",")}`;
+    return [left, right, key];
+  }, [notes, activeTags]);
 
-  if (notes.length === 0) return null;
+  // GPU FLIP 丝滑重排引擎：在浏览器绘制前测量新旧坐标，用单次批量回流驱动 60/120Hz 弹簧滑行
+  useLayoutEffect(() => {
+    if (cleanupTimerRef.current !== null) {
+      window.clearTimeout(cleanupTimerRef.current);
+      cleanupTimerRef.current = null;
+    }
+
+    const nodes = cardNodesRef.current;
+    const nextRects = new Map<string, DOMRect>();
+    const nextIds = new Set<string>();
+
+    // 先重置行内变换，测出每张卡片的新目标位置
+    for (const [id, el] of nodes) {
+      el.style.transition = "none";
+      el.style.transform = "";
+      el.style.opacity = "";
+      nextRects.set(id, el.getBoundingClientRect());
+      nextIds.add(id);
+    }
+
+    const prevRects = prevRectsRef.current;
+    const prevIds = prevIdsRef.current;
+    const moving: Array<{ el: HTMLDivElement; dx: number; dy: number }> = [];
+    const entering: Array<{ el: HTMLDivElement; index: number }> = [];
+
+    if (hasMountedRef.current) {
+      let enterIdx = 0;
+      for (const [id, el] of nodes) {
+        const nextRect = nextRects.get(id);
+        if (!nextRect) continue;
+        const prevRect = prevRects.get(id);
+        if (prevRect && prevIds.has(id)) {
+          const dx = prevRect.left - nextRect.left;
+          const dy = prevRect.top - nextRect.top;
+          if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+            el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+            moving.push({ el, dx, dy });
+          }
+        } else {
+          el.style.opacity = "0";
+          el.style.transform = "translate3d(0, 14px, 0) scale(0.955)";
+          entering.push({ el, index: enterIdx++ });
+        }
+      }
+
+      if (moving.length > 0 || entering.length > 0) {
+        // 单次强制回流，让浏览器记住所有卡片的起始 Invert 状态
+        void containerRef.current?.offsetHeight;
+
+        for (const { el } of moving) {
+          el.style.transition = "transform 340ms cubic-bezier(0.22, 1, 0.36, 1)";
+          el.style.transform = "translate3d(0, 0, 0)";
+        }
+        for (const { el, index } of entering) {
+          const delay = Math.min(index * 22, 140);
+          el.style.transition = `transform 300ms cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms, opacity 240ms ease-out ${delay}ms`;
+          el.style.opacity = "1";
+          el.style.transform = "translate3d(0, 0, 0) scale(1)";
+        }
+
+        cleanupTimerRef.current = window.setTimeout(() => {
+          cleanupTimerRef.current = null;
+          for (const el of cardNodesRef.current.values()) {
+            el.style.transition = "";
+            el.style.transform = "";
+            el.style.opacity = "";
+          }
+        }, 520);
+      } else {
+        for (const el of nodes.values()) {
+          el.style.transition = "";
+        }
+      }
+    } else {
+      for (const el of nodes.values()) {
+        el.style.transition = "";
+      }
+      hasMountedRef.current = true;
+    }
+
+    prevRectsRef.current = nextRects;
+    prevIdsRef.current = nextIds;
+
+    return () => {
+      if (cleanupTimerRef.current !== null) {
+        window.clearTimeout(cleanupTimerRef.current);
+        cleanupTimerRef.current = null;
+      }
+    };
+  }, [layoutKey]);
+
+  if (notes.length === 0) {
+    if (activeTags.length > 0) {
+      return (
+        <div className="px-3 py-8 text-center animate-view-fade">
+          <div className="inline-flex flex-col items-center gap-2 px-4 py-4 rounded-2xl bg-paper-warm/65 border border-paper-deep/45">
+            <span className="text-[12px] text-ink-faint">
+              当前印签组合下暂无笔记
+            </span>
+            {onClearTags && (
+              <button
+                type="button"
+                onClick={onClearTags}
+                className="px-3 py-1 rounded-full bg-bamboo text-cloud text-[11px] font-medium hover:bg-bamboo-light transition-colors cursor-pointer"
+              >
+                显示全部笔记
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
 
   return (
-    <div className="grid grid-cols-2 gap-2 px-1 pt-0.5 pb-2 items-start">
+    <div
+      ref={containerRef}
+      className="grid grid-cols-2 gap-2 px-1 pt-0.5 pb-2 items-start"
+    >
       <div className="flex flex-col gap-2 min-w-0">
         {leftCol.map((note) => (
           <WallCard
             key={note.id}
             note={note}
             isSelected={note.id === selectedId}
+            activeTagSet={activeTagSet}
             imageBaseDir={imageBaseDir}
             searchQuery={searchQuery}
             snippetOverride={searchSnippets?.get(note.id)}
             t={t}
+            cardRef={(el) => {
+              if (el) cardNodesRef.current.set(note.id, el);
+              else cardNodesRef.current.delete(note.id);
+            }}
             onSelect={onSelectNote}
             onContextMenu={onOpenNoteMenu}
             onTogglePin={onTogglePin}
+            onTagClick={onTagClick}
           />
         ))}
       </div>
@@ -235,13 +420,19 @@ export function NoteCardWall({
             key={note.id}
             note={note}
             isSelected={note.id === selectedId}
+            activeTagSet={activeTagSet}
             imageBaseDir={imageBaseDir}
             searchQuery={searchQuery}
             snippetOverride={searchSnippets?.get(note.id)}
             t={t}
+            cardRef={(el) => {
+              if (el) cardNodesRef.current.set(note.id, el);
+              else cardNodesRef.current.delete(note.id);
+            }}
             onSelect={onSelectNote}
             onContextMenu={onOpenNoteMenu}
             onTogglePin={onTogglePin}
+            onTagClick={onTagClick}
           />
         ))}
       </div>

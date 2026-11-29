@@ -5,7 +5,7 @@ use crate::json_io::write_json_atomic;
 use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fmt, fs, io,
     path::{Component, Path, PathBuf},
 };
@@ -148,6 +148,9 @@ pub struct NoteMetadata {
     /// v1.6.0 列表首图缩略图引用（如 `images/...` 或 `/attachments/...`），仅用于 UI 预览加速。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_image: Option<String>,
+    /// v1.9.0 印签（标签）：支持显式增删与正文 `#标签` 自动解析，随 LWW 跨端同步。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,6 +169,8 @@ pub struct Note {
     pub kind: String,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -862,12 +867,20 @@ impl NoteStore {
                     .note_path_in_category(&note.file_name, &note.category)
                     .exists()
         });
-        // v1.6.0：对存量旧 metadata.json 自动补齐首图封面引用，确保老笔记开箱即显缩略图。
+        // v1.6.0 / v1.9.0：对存量旧 metadata.json 自动补齐首图封面与正文 `#标签` 索引。
         for note in &mut metadata {
-            if note.cover_image.is_none() {
+            if note.cover_image.is_none() || note.tags.is_empty() {
                 let path = self.note_path_in_category(&note.file_name, &note.category);
                 if let Ok(raw) = fs::read_to_string(&path) {
-                    note.cover_image = extract_cover_image(&raw);
+                    if note.cover_image.is_none() {
+                        note.cover_image = extract_cover_image(&raw);
+                    }
+                    if note.tags.is_empty() {
+                        let inline = extract_inline_tags(&raw);
+                        if !inline.is_empty() {
+                            note.tags = inline;
+                        }
+                    }
                 }
             }
         }
@@ -895,6 +908,28 @@ impl NoteStore {
         let updated = note.clone();
         self.save_metadata(&metadata_file)?;
         Ok(updated)
+    }
+
+    /// v1.9.0 更新笔记印签（标签）：规范化去重并推进元数据 LWW 时钟，自动跨端同步。
+    pub fn set_tags(&self, id: &str, tags: Vec<String>) -> Result<NoteMetadata, AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let note = metadata_file
+            .notes
+            .iter_mut()
+            .find(|note| note.id == id)
+            .ok_or_else(|| AppError::note_not_found(id))?;
+        let normalized = normalize_tags(tags);
+        if note.tags != normalized {
+            let now_ms = Utc::now().timestamp_millis();
+            let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+            note.tags = normalized;
+            note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
+            let updated = note.clone();
+            self.save_metadata(&metadata_file)?;
+            return Ok(updated);
+        }
+        Ok(note.clone())
     }
 
     /// v1.3.0 回收站：列出软删除笔记。正文、图片、分类全部保留在原地，
@@ -954,6 +989,11 @@ impl NoteStore {
         let content = fs::read_to_string(
             self.note_path_in_category(&metadata.file_name, &metadata.category),
         )?;
+        let tags = if metadata.tags.is_empty() {
+            extract_inline_tags(&content)
+        } else {
+            metadata.tags
+        };
         Ok(Note {
             id: metadata.id,
             title: metadata.title,
@@ -965,6 +1005,7 @@ impl NoteStore {
             content,
             kind: metadata.kind,
             pinned: metadata.pinned,
+            tags,
         })
     }
 
@@ -979,6 +1020,7 @@ impl NoteStore {
         if let Some(parent) = note_path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let inline_tags = extract_inline_tags(&request.content);
         let metadata = NoteMetadata {
             id: id.clone(),
             title: request.title,
@@ -992,6 +1034,7 @@ impl NoteStore {
             deleted_at: None,
             pinned: false,
             cover_image: extract_cover_image(&request.content),
+            tags: inline_tags.clone(),
         };
 
         fs::write(&note_path, &request.content)?;
@@ -1010,6 +1053,7 @@ impl NoteStore {
             content: request.content,
             kind: metadata.kind.clone(),
             pinned: false,
+            tags: inline_tags,
         })
     }
 
@@ -1024,6 +1068,11 @@ impl NoteStore {
 
         let old_file_name = note.file_name.clone();
         let old_category = note.category.clone();
+        let old_path = self.note_path_in_category(&old_file_name, &old_category);
+        let old_content = fs::read_to_string(&old_path).unwrap_or_default();
+        let prev_inline_tags = extract_inline_tags(&old_content);
+        let next_inline_tags = extract_inline_tags(&request.content);
+
         let new_file_name = self.file_name_for(id, &request.title);
         let new_category = request.category.clone();
         let now = Utc::now();
@@ -1034,7 +1083,6 @@ impl NoteStore {
             fs::create_dir_all(parent)?;
         }
         fs::write(&new_path, &request.content)?;
-        let old_path = self.note_path_in_category(&old_file_name, &old_category);
         let replaced_path =
             (old_file_name != new_file_name || old_category != new_category).then_some(old_path);
 
@@ -1045,6 +1093,7 @@ impl NoteStore {
         note.word_count = word_count;
         note.preview = preview(&request.content);
         note.cover_image = extract_cover_image(&request.content);
+        note.tags = merge_manual_and_inline_tags(&note.tags, &prev_inline_tags, &next_inline_tags);
         // 旧前端不传 kind（空串），此时保持原类型，避免把普通笔记降级成 Markdown。
         if !request.kind.is_empty() {
             note.kind = normalize_kind(&request.kind);
@@ -1061,6 +1110,7 @@ impl NoteStore {
             content: request.content,
             kind: note.kind.clone(),
             pinned: note.pinned,
+            tags: note.tags.clone(),
         };
 
         self.save_metadata(&metadata_file)?;
@@ -1123,12 +1173,20 @@ impl NoteStore {
 
             let title_norm = normalize_search_text(&note.title);
             let category_norm = normalize_search_text(&note.category);
+            let tags_joined = note
+                .tags
+                .iter()
+                .map(|tag| format!("#{tag} {tag}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let tags_norm = normalize_search_text(&tags_joined);
             let file_norm = normalize_search_text(&note.file_name);
             let body_norm = normalize_search_text(&plain_body);
 
             let all_matched = terms.iter().all(|term| {
                 title_norm.contains(term)
                     || category_norm.contains(term)
+                    || tags_norm.contains(term)
                     || file_norm.contains(term)
                     || body_norm.contains(term)
             });
@@ -1139,6 +1197,9 @@ impl NoteStore {
             let mut score: u32 = 0;
             if title_norm.contains(&normalized_query) {
                 score += 140;
+            }
+            if tags_norm.contains(&normalized_query) {
+                score += 95;
             }
             if category_norm.contains(&normalized_query) {
                 score += 50;
@@ -1381,6 +1442,16 @@ impl NoteStore {
                     note.pinned = m.pinned;
                     dirty_metadata = true;
                 }
+                // v1.9.0：印签（标签）随字段级 LWW 一起同步；兼容旧版无 tags 字段时从正文补齐 `#标签`。
+                let synced_tags = if m.tags.is_empty() {
+                    extract_inline_tags(content)
+                } else {
+                    normalize_tags(m.tags.clone())
+                };
+                if note.tags != synced_tags {
+                    note.tags = synced_tags;
+                    dirty_metadata = true;
+                }
                 // v1.3.0：分类跨端同步。只改 metadata 不搬文件会让下一篇正文
                 // 读不到，因此这里把正文从旧目录迁到胜者分类对应目录。
                 if note.category != m.category {
@@ -1439,6 +1510,10 @@ impl NoteStore {
                 deleted_at: winner.and_then(|m| (m.deleted_at > 0).then_some(m.deleted_at)),
                 pinned: winner.map(|m| m.pinned).unwrap_or(false),
                 cover_image: extract_cover_image(content),
+                tags: winner
+                    .filter(|m| !m.tags.is_empty())
+                    .map(|m| normalize_tags(m.tags.clone()))
+                    .unwrap_or_else(|| extract_inline_tags(content)),
             });
             dirty_metadata = true;
             self.note_path_in_category(&file_name, &category)
@@ -1483,6 +1558,7 @@ impl NoteStore {
                 kind: normalize_kind(&n.kind),
                 deleted_at: n.deleted_at.unwrap_or(0),
                 pinned: n.pinned,
+                tags: n.tags,
             })
             .unwrap_or_default()
     }
@@ -2548,6 +2624,7 @@ impl NoteStore {
                 deleted_at: None,
                 pinned: false,
                 cover_image: extract_cover_image(&content),
+                tags: extract_inline_tags(&content),
             });
         }
         Ok(())
@@ -2801,6 +2878,188 @@ fn sync_plain_text(content: &str) -> String {
         .replace("&gt;", ">")
         .replace("&amp;", "&");
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const MAX_NOTE_TAGS: usize = 20;
+const MAX_TAG_CHARS: usize = 32;
+
+fn is_tag_body_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-' || c == '/'
+}
+
+fn is_hex_color_like(tag: &str) -> bool {
+    matches!(tag.len(), 3 | 4 | 6 | 8) && tag.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn sanitize_single_tag(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('#')
+        .trim()
+        .trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut normalized = String::new();
+    let mut prev_slash = false;
+    let mut count = 0usize;
+    for ch in trimmed.chars() {
+        if ch == '/' {
+            if prev_slash || normalized.is_empty() {
+                continue;
+            }
+            prev_slash = true;
+            normalized.push('/');
+            count += 1;
+        } else if is_tag_body_char(ch) {
+            prev_slash = false;
+            normalized.push(ch);
+            count += 1;
+        } else {
+            break;
+        }
+        if count >= MAX_TAG_CHARS {
+            break;
+        }
+    }
+    let cleaned = normalized.trim_matches('/').to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// v1.9.0：规范化标签列表（去重、忽略大小写冲突、保留首次大小写、上限 20 个）。
+pub(crate) fn normalize_tags<I>(raw: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        if let Some(tag) = sanitize_single_tag(&item) {
+            let key = tag.to_lowercase();
+            if seen.insert(key) {
+                out.push(tag);
+                if out.len() >= MAX_NOTE_TAGS {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// v1.9.0：从 Markdown / HTML 富文本正文中自动解析 `#标签`（支持层级 `#交易/复盘`）。
+/// 自动避开围栏代码块、行内代码、Markdown 标题（`# 标题`）、HTML 标签属性（如 `color:#fff`）、URL 锚点与十六进制色值。
+pub(crate) fn extract_inline_tags(content: &str) -> Vec<String> {
+    let mut cleaned = String::with_capacity(content.len());
+    let mut in_fence = false;
+    for line in content.lines() {
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~") {
+            in_fence = !in_fence;
+            cleaned.push('\n');
+            continue;
+        }
+        if in_fence {
+            cleaned.push('\n');
+            continue;
+        }
+        // 跳过 Markdown ATX 标题行首的 `# ` / `## ` 前缀，保留标题正文后半段可能出现的 `#标签`
+        let mut rest = trimmed_start;
+        let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) {
+            let after = &rest[hashes..];
+            if after.is_empty() || after.starts_with(' ') || after.starts_with('\t') {
+                rest = after.trim_start();
+            }
+        }
+        cleaned.push_str(rest);
+        cleaned.push('\n');
+    }
+
+    // 剥离 HTML 标签与行内反引号代码，避免 `<span style="color:#f6f3ec">` 或 `` `#demo` `` 误触发
+    let mut plain = String::with_capacity(cleaned.len());
+    let mut in_html = false;
+    let mut in_code = false;
+    for ch in cleaned.chars() {
+        if in_html {
+            if ch == '>' {
+                in_html = false;
+                plain.push(' ');
+            }
+            continue;
+        }
+        if ch == '<' && !in_code {
+            in_html = true;
+            plain.push(' ');
+            continue;
+        }
+        if ch == '`' {
+            in_code = !in_code;
+            plain.push(' ');
+            continue;
+        }
+        if !in_code {
+            plain.push(ch);
+        }
+    }
+
+    let chars: Vec<char> = plain.chars().collect();
+    let mut found = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] != '#' {
+            i += 1;
+            continue;
+        }
+        let prev_ok = i == 0
+            || chars[i - 1].is_whitespace()
+            || matches!(
+                chars[i - 1],
+                '(' | '（' | '[' | '【' | ',' | '，' | '、' | ';' | '；' | ':' | '：' | '。'
+            );
+        if !prev_ok || i + 1 >= chars.len() {
+            i += 1;
+            continue;
+        }
+        let first = chars[i + 1];
+        if !first.is_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < chars.len() && is_tag_body_char(chars[j]) {
+            j += 1;
+        }
+        let candidate: String = chars[i + 1..j].iter().collect();
+        let trimmed = candidate.trim_matches('/');
+        if !trimmed.is_empty() && !is_hex_color_like(trimmed) {
+            found.push(trimmed.to_string());
+        }
+        i = j;
+    }
+
+    normalize_tags(found)
+}
+
+/// 合并已有显式标签与正文 `#标签` 的增量变化：
+/// 保留用户手动贴上的标签，同时把正文中新增或删除的 `#标签` 同步反映到元数据中。
+fn merge_manual_and_inline_tags(
+    current: &[String],
+    prev_inline: &[String],
+    next_inline: &[String],
+) -> Vec<String> {
+    let prev_inline_keys: BTreeSet<String> =
+        prev_inline.iter().map(|t| t.to_lowercase()).collect();
+    let mut merged: Vec<String> = current
+        .iter()
+        .filter(|t| !prev_inline_keys.contains(&t.to_lowercase()))
+        .cloned()
+        .collect();
+    merged.extend(next_inline.iter().cloned());
+    normalize_tags(merged)
 }
 
 /// v1.6.0：从 Markdown 或 HTML 富文本正文中提取首张图片引用，供列表卡片展示圆角封面缩略图。
@@ -4400,6 +4659,7 @@ mod tests {
                     deleted_at: None,
                     pinned: false,
                     cover_image: None,
+                    tags: Vec::new(),
                 },
                 NoteMetadata {
                     id: id.into(),
@@ -4414,6 +4674,7 @@ mod tests {
                     deleted_at: None,
                     pinned: false,
                     cover_image: None,
+                    tags: Vec::new(),
                 },
             ],
         };
@@ -4442,5 +4703,59 @@ mod tests {
         let listed = store.list_notes().expect("rebuild and list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, id);
+    }
+
+    #[test]
+    fn extract_inline_tags_handles_chinese_hierarchy_and_ignores_code_and_colors() {
+        let content = "\
+# 一级标题
+## 二级标题
+今日复盘 #交易/早盘 与 #灵感，忽略颜色 #f6f3ec 和 #fff，
+跳过链接 https://example.com/page#anchor 和行内 `#代码标签`
+<span style=\"color:#191b1d\">富文本里的 #摘录</span>
+```
+#代码块注释不应识别
+```";
+        let tags = extract_inline_tags(content);
+        assert_eq!(tags, vec!["交易/早盘", "灵感", "摘录"]);
+    }
+
+    #[test]
+    fn set_tags_and_update_note_preserve_manual_tags_and_sync_inline_tags() {
+        let store = test_store("tags-manual-and-inline");
+        let created = store
+            .create_note(SaveNoteRequest {
+                title: "复盘笔记".into(),
+                content: "今天看盘 #早盘".into(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .expect("create note");
+        assert_eq!(created.tags, vec!["早盘"]);
+
+        // 手动再贴一个显式标签「核心」
+        let updated_meta = store
+            .set_tags(&created.id, vec!["#核心".into(), "早盘".into(), "核心".into()])
+            .expect("set tags");
+        assert_eq!(updated_meta.tags, vec!["核心", "早盘"]);
+
+        // 修改正文，把 #早盘 换成 #午盘，手动标签「核心」必须保留
+        let saved = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "复盘笔记".into(),
+                    content: "今天看盘 #午盘".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("update note");
+        assert_eq!(saved.tags, vec!["核心", "午盘"]);
+
+        // 搜索 #核心 应命中该笔记
+        let hits = store.search_notes("#核心").expect("search by tag");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, created.id);
     }
 }

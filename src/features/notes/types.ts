@@ -18,6 +18,8 @@ export interface NoteMetadata {
   pinned?: boolean;
   /** v1.6.0 列表首图缩略图引用（如 `images/...` 或 `/attachments/...`）。 */
   coverImage?: string | null;
+  /** v1.9.0 印签（标签）：支持显式增删与正文 `#标签` 自动解析，跨端同步。 */
+  tags?: string[];
 }
 
 export interface Note extends Omit<NoteMetadata, "preview" | "coverImage"> {

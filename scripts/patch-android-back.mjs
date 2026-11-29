@@ -1133,6 +1133,10 @@ class MainActivity : TauriActivity() {
     appWebView = webView
     val savedTheme = FloatingBubbleStore.loadThemePalette(this)
     webView.setBackgroundColor(savedTheme.paper)
+    // v1.9.0：彻底禁用 Android WebView 原生整页双指缩放，避免双指放大字号时整块 UI 被放大
+    webView.settings.setSupportZoom(false)
+    webView.settings.builtInZoomControls = false
+    webView.settings.displayZoomControls = false
     try {
       webView.addJavascriptInterface(
         FrameGuardBridge(::onFrameGuardCover, ::onFrameGuardRelease),

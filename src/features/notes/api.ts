@@ -80,6 +80,10 @@ export function togglePinNote(id: string): Promise<NoteMetadata> {
   return invoke("notes_toggle_pin", { id });
 }
 
+export function setNoteTags(id: string, tags: string[]): Promise<NoteMetadata> {
+  return invoke("notes_set_tags", { id, tags });
+}
+
 export function listCategories(): Promise<string[]> {
   return invoke("categories_list");
 }

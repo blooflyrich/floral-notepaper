@@ -398,6 +398,14 @@ fn notes_toggle_pin(app: AppHandle, id: String) -> Result<NoteMetadata, AppError
 }
 
 #[tauri::command]
+fn notes_set_tags(app: AppHandle, id: String, tags: Vec<String>) -> Result<NoteMetadata, AppError> {
+    let result = default_store()?.set_tags(&id, tags)?;
+    let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
+    Ok(result)
+}
+
+#[tauri::command]
 fn images_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
     // 前端以 raw payload 直传图片字节流（noteId / 扩展名走 headers），
     // 避免二进制经 JSON 数字数组序列化的巨大内存与耗时开销
@@ -998,6 +1006,7 @@ pub fn run() {
             poster_export_png,
             notes_move_category,
             notes_toggle_pin,
+            notes_set_tags,
             read_external_file,
             save_external_file,
             get_file_modified_time,
@@ -1215,6 +1224,7 @@ pub fn run() {
             poster_export_png,
             notes_move_category,
             notes_toggle_pin,
+            notes_set_tags,
             read_external_file,
             save_external_file,
             get_file_modified_time,
