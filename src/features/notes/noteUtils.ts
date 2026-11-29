@@ -277,14 +277,24 @@ export function groupNotesByCategory(
 }
 
 export function filterNotes(notes: NoteMetadata[], query: string): NoteMetadata[] {
-  const normalized = query.trim().toLowerCase();
-  if (!normalized) return notes;
+  const terms = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/u)
+    .filter(Boolean);
+  if (terms.length === 0) return notes;
 
   return notes.filter((note) => {
-    const haystack = [note.title, note.preview, note.fileName, getDisplayTitle(note)]
+    const haystack = [
+      note.title,
+      note.category,
+      note.preview,
+      note.fileName,
+      getDisplayTitle(note),
+    ]
       .join(" ")
       .toLowerCase();
-    return haystack.includes(normalized);
+    return terms.every((term) => haystack.includes(term));
   });
 }
 

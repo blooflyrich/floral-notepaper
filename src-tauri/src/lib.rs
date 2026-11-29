@@ -16,7 +16,9 @@ pub mod desktop;
 pub mod updater;
 
 use locales::Locale;
-use services::notes::{default_store, AppConfig, AppError, Note, NoteMetadata, SaveNoteRequest};
+use services::notes::{
+    default_store, AppConfig, AppError, Note, NoteMetadata, NoteSearchHit, SaveNoteRequest,
+};
 use std::{fs, path::PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(target_os = "android"))]
@@ -165,6 +167,50 @@ fn notes_purge(app: AppHandle, id: String) -> Result<(), AppError> {
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(())
+}
+
+#[tauri::command]
+fn notes_purge_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
+    let store = default_store()?;
+    let purged = store.delete_notes_batch(&ids)?;
+    for id in &purged {
+        record_local_deletion(&store, id);
+    }
+    if !purged.is_empty() {
+        let _ = app.emit("notes-changed", ());
+        notify_sync_of_local_change(&app);
+    }
+    Ok(purged.len())
+}
+
+#[tauri::command]
+fn notes_trash_empty(app: AppHandle) -> Result<usize, AppError> {
+    let store = default_store()?;
+    let purged = store.empty_trash()?;
+    for id in &purged {
+        record_local_deletion(&store, id);
+    }
+    if !purged.is_empty() {
+        let _ = app.emit("notes-changed", ());
+        notify_sync_of_local_change(&app);
+    }
+    Ok(purged.len())
+}
+
+#[tauri::command]
+fn notes_restore_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
+    let store = default_store()?;
+    let restored = store.restore_notes_batch(&ids)?;
+    if restored > 0 {
+        let _ = app.emit("notes-changed", ());
+        notify_sync_of_local_change(&app);
+    }
+    Ok(restored)
+}
+
+#[tauri::command]
+fn notes_search(query: String) -> Result<Vec<NoteSearchHit>, AppError> {
+    default_store()?.search_notes(&query)
 }
 
 #[tauri::command]
@@ -887,7 +933,11 @@ pub fn run() {
             notes_delete,
             notes_trash_list,
             notes_restore,
+            notes_restore_batch,
             notes_purge,
+            notes_purge_batch,
+            notes_trash_empty,
+            notes_search,
             notes_import_markdown,
             notes_export_markdown,
             backup_export,
@@ -1098,7 +1148,11 @@ pub fn run() {
             notes_delete,
             notes_trash_list,
             notes_restore,
+            notes_restore_batch,
             notes_purge,
+            notes_purge_batch,
+            notes_trash_empty,
+            notes_search,
             notes_import_markdown,
             notes_export_markdown,
             backup_export,

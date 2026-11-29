@@ -1946,6 +1946,7 @@ class FloatingBubbleService : Service() {
   private var editingExistingMediaCount: Int = 0
   private var listSearchQuery: String = ""
   private var cachedLocalNotes: List<FloatingLocalNote> = emptyList()
+  private val cachedNotePlainBodies = HashMap<String, String>()
 
   private var draftTitle: String = ""
   private var draftBody: String = ""
@@ -3205,6 +3206,7 @@ class FloatingBubbleService : Service() {
     headerNewBtn?.visibility = if (isList) View.VISIBLE else View.GONE
     if (isList) {
       cachedLocalNotes = FloatingLocalNoteReader.listNotes(this)
+      cachedNotePlainBodies.clear()
       headerTitleText?.text = "全部笔记 (\${cachedLocalNotes.size})"
       renderLocalNotesList()
     } else {
@@ -3284,19 +3286,31 @@ class FloatingBubbleService : Service() {
   private fun renderLocalNotesList() {
     val container = listItemsContainer ?: return
     container.removeAllViews()
-    val q = listSearchQuery.trim().lowercase(Locale.getDefault())
-    val filtered = if (q.isEmpty()) {
+    val rawQ = listSearchQuery.trim().replace("\\u3000", " ").lowercase(Locale.getDefault())
+    val terms = rawQ.split(Regex("""\\s+""")).filter { it.isNotEmpty() }
+    val filtered = if (terms.isEmpty()) {
       cachedLocalNotes
     } else {
-      cachedLocalNotes.filter {
-        it.title.lowercase(Locale.getDefault()).contains(q) ||
-          it.preview.lowercase(Locale.getDefault()).contains(q) ||
-          it.category.lowercase(Locale.getDefault()).contains(q)
+      cachedLocalNotes.filter { note ->
+        val metaHaystack = (note.title + " " + note.preview + " " + note.category)
+          .replace("\\u3000", " ")
+          .lowercase(Locale.getDefault())
+        if (terms.all { metaHaystack.contains(it) }) {
+          true
+        } else {
+          val body = cachedNotePlainBodies.getOrPut(note.id) {
+            FloatingLocalNoteReader.readNoteBody(this, note).plainText
+              .replace("\\u3000", " ")
+              .lowercase(Locale.getDefault())
+          }
+          val fullHaystack = metaHaystack + " " + body
+          terms.all { fullHaystack.contains(it) }
+        }
       }
     }
     if (filtered.isEmpty()) {
       container.addView(TextView(this).apply {
-        text = if (q.isEmpty()) "还没有笔记，点右上角「+ 新建」开始记录" else "未找到匹配的笔记"
+        text = if (terms.isEmpty()) "还没有笔记，点右上角「+ 新建」开始记录" else "未找到匹配的笔记"
         gravity = Gravity.CENTER
         setTextColor(Color.parseColor("#9C9A90"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)

@@ -83,9 +83,11 @@ describe("note utilities", () => {
     expect(displayPreview(metadata.preview)).toBe("[图片] 哈哈哈哈哈");
   });
 
-  it("filters notes by title, preview, or file name without case sensitivity", () => {
+  it("filters notes by title, preview, category, multi-term, or file name without case sensitivity", () => {
     expect(filterNotes(notes, "读书").map((note) => note.id)).toEqual(["1"]);
     expect(filterNotes(notes, "采购").map((note) => note.id)).toEqual(["2"]);
+    expect(filterNotes(notes, "日常").map((note) => note.id)).toEqual(["2"]);
+    expect(filterNotes(notes, "日常 清单").map((note) => note.id)).toEqual(["2"]);
     expect(filterNotes(notes, "2.MD").map((note) => note.id)).toEqual(["2"]);
     expect(filterNotes(notes, "   ").map((note) => note.id)).toEqual(["1", "2"]);
   });

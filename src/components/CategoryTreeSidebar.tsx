@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
 import type { NoteMetadata } from "../features/notes/types";
 import {
@@ -10,12 +10,38 @@ import {
   type CategoryNode,
 } from "../features/notes/noteUtils";
 
+function renderHighlightedText(text: string, query?: string): ReactNode {
+  const terms = (query ?? "")
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  if (!text || terms.length === 0) return text;
+  const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const regex = new RegExp(`(${escaped.join("|")})`, "giu");
+  const parts = text.split(regex);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={idx}
+        className="bg-bamboo/18 text-bamboo font-medium rounded-[3px] px-0.5"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 interface NoteListCardProps {
   note: NoteMetadata;
   isSelected: boolean;
   isHovered: boolean;
   compact?: boolean;
   showCategoryBadge?: boolean;
+  snippetOverride?: string;
+  highlightQuery?: string;
   t: TFunction;
   onSelect: (id: string) => void;
   onContextMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
@@ -29,13 +55,16 @@ export function NoteListCard({
   isHovered,
   compact = false,
   showCategoryBadge = false,
+  snippetOverride,
+  highlightQuery,
   t,
   onSelect,
   onContextMenu,
   onHoverChange,
 }: NoteListCardProps) {
   const previewText =
-    displayPreview(note.preview) || t("common.blankNote", { defaultValue: "空白笔记" });
+    displayPreview(snippetOverride ?? note.preview) ||
+    t("common.blankNote", { defaultValue: "空白笔记" });
   const isPlain = note.kind === "plain";
 
   return (
@@ -70,14 +99,14 @@ export function NoteListCard({
             isSelected ? "text-bamboo" : "text-ink-soft group-hover:text-ink"
           }`}
         >
-          {getDisplayTitle(note, t)}
+          {renderHighlightedText(getDisplayTitle(note, t), highlightQuery)}
         </span>
         <span className="text-[10px] text-ink-ghost font-mono tabular-nums shrink-0">
           {formatShortDate(note.updatedAt)}
         </span>
       </div>
       <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors duration-150">
-        {previewText}
+        {renderHighlightedText(previewText, highlightQuery)}
       </p>
       <div className="flex items-center gap-1.5 mt-1.5 min-w-0">
         <span className="text-[10px] text-ink-ghost/70 font-mono tabular-nums shrink-0">
@@ -200,6 +229,8 @@ interface CategoryTreeSectionProps {
   creatingSubcategoryParent: string | null;
   subcategoryInputValue: string;
   isMobile: boolean;
+  searchQuery?: string;
+  searchSnippets?: Map<string, string>;
   t: TFunction;
   onToggleCollapse: (path: string) => void;
   onToggleFilter: (path: string) => void;
@@ -238,6 +269,8 @@ export function CategoryTreeSection({
   creatingSubcategoryParent,
   subcategoryInputValue,
   isMobile,
+  searchQuery,
+  searchSnippets,
   t,
   onToggleCollapse,
   onToggleFilter,
@@ -511,6 +544,8 @@ export function CategoryTreeSection({
                   isHovered={note.id === hoveredId}
                   compact
                   showCategoryBadge={false}
+                  snippetOverride={searchSnippets?.get(note.id)}
+                  highlightQuery={searchQuery}
                   t={t}
                   onSelect={onSelectNote}
                   onContextMenu={onOpenNoteMenu}

@@ -1,6 +1,6 @@
 import { t, type TFunction } from "i18next";
 import { invoke } from "@tauri-apps/api/core";
-import type { Note, NoteMetadata, SaveNoteRequest } from "./types";
+import type { Note, NoteMetadata, NoteSearchHit, SaveNoteRequest } from "./types";
 
 interface SerializedAppError {
   code?: unknown;
@@ -54,6 +54,22 @@ export function restoreNote(id: string): Promise<void> {
 
 export function purgeNote(id: string): Promise<void> {
   return invoke("notes_purge", { id });
+}
+
+export function purgeNotesBatch(ids: string[]): Promise<number> {
+  return invoke("notes_purge_batch", { ids });
+}
+
+export function emptyTrash(): Promise<number> {
+  return invoke("notes_trash_empty");
+}
+
+export function restoreNotesBatch(ids: string[]): Promise<number> {
+  return invoke("notes_restore_batch", { ids });
+}
+
+export function searchNotes(query: string): Promise<NoteSearchHit[]> {
+  return invoke("notes_search", { query });
 }
 
 export function moveNoteCategory(id: string, category: string): Promise<NoteMetadata> {

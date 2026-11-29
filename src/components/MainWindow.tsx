@@ -8,7 +8,7 @@ import {
   Suspense,
   lazy,
 } from "react";
-import type { MouseEvent, ChangeEvent } from "react";
+import type { MouseEvent, ChangeEvent, TouchEvent } from "react";
 import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -79,6 +79,7 @@ import {
   readExternalFile,
   renameCategory,
   saveExternalFile,
+  searchNotes,
   updateNote,
 } from "../features/notes/api";
 import { cleanUnusedImages, saveImageFromPath } from "../features/images/api";
@@ -111,7 +112,7 @@ import {
   getRuntimeCapabilities,
   useRuntimeCapabilities,
 } from "../features/platform/capabilities";
-import type { ExternalFile, Note, NoteMetadata } from "../features/notes/types";
+import type { ExternalFile, Note, NoteMetadata, NoteSearchHit } from "../features/notes/types";
 import {
   buildCategoryTree,
   categoryAncestors,
@@ -438,6 +439,22 @@ export function MainWindow({
   const [externalFiles, setExternalFiles] = useState<ExternalFile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  /** v1.5.3：移动端采用顶栏轻量化搜索图标，点击后再展开精简搜索栏，避免常驻大框存在感过强。 */
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+  /** v1.5.3：Rust 全文检索结果（匹配标题/分类/文件名/完整正文并带上下文摘要）。 */
+  const [fullTextHits, setFullTextHits] = useState<NoteSearchHit[] | null>(null);
+  const searchSeqRef = useRef(0);
+  /** v1.5.3：移动端预览界面左右滑动返回手势状态与轻提示方向。 */
+  const [previewSwipeHint, setPreviewSwipeHint] = useState<null | "left" | "right">(null);
+  const previewSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    active: boolean;
+    canceled: boolean;
+  }>({ startX: 0, startY: 0, lastX: 0, lastY: 0, active: false, canceled: false });
   const [viewMode, setViewMode] = useState<ViewMode>(
     normalizeViewMode(initialConfig?.defaultViewMode ?? "split"),
   );
@@ -732,10 +749,66 @@ export function MainWindow({
     setAboutUpdateReminder((current) => dismissAboutUpdateReminderText(current));
   }, []);
 
-  const filteredNotes = useMemo(
-    () => filterNotesByCategory(filterNotes(notes, searchQuery), activeCategory),
-    [notes, searchQuery, activeCategory],
-  );
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const seq = ++searchSeqRef.current;
+    if (!trimmed) {
+      setFullTextHits(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void searchNotes(trimmed)
+        .then((hits) => {
+          if (searchSeqRef.current === seq) {
+            setFullTextHits(hits);
+          }
+        })
+        .catch(() => {
+          if (searchSeqRef.current === seq) {
+            setFullTextHits(null);
+          }
+        });
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, notes]);
+
+  const searchSnippets = useMemo(() => {
+    const map = new Map<string, string>();
+    if (fullTextHits) {
+      for (const hit of fullTextHits) {
+        if (hit.snippet) map.set(hit.id, hit.snippet);
+      }
+    }
+    return map;
+  }, [fullTextHits]);
+
+  const filteredNotes = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      return filterNotesByCategory(notes, activeCategory);
+    }
+    if (fullTextHits !== null) {
+      const byId = new Map(notes.map((n) => [n.id, n]));
+      const seen = new Set<string>();
+      const matched: NoteMetadata[] = [];
+      for (const hit of fullTextHits) {
+        const note = byId.get(hit.id);
+        if (note && !seen.has(note.id)) {
+          seen.add(note.id);
+          matched.push(note);
+        }
+      }
+      // 补齐本地刚修改尚未落盘的标题/预览瞬时匹配
+      for (const note of filterNotes(notes, trimmed)) {
+        if (!seen.has(note.id)) {
+          seen.add(note.id);
+          matched.push(note);
+        }
+      }
+      return filterNotesByCategory(matched, activeCategory);
+    }
+    return filterNotesByCategory(filterNotes(notes, trimmed), activeCategory);
+  }, [notes, searchQuery, fullTextHits, activeCategory]);
 
   const fullCategoryTree = useMemo(
     () => buildCategoryTree(notes, categories),
@@ -1554,8 +1627,100 @@ export function MainWindow({
     settingsConfig?.externalFileAutoSave,
   ]);
 
+  const resetMobileViewModeToDefault = useCallback(() => {
+    if (!isMobile) return;
+    setViewMode(normalizeViewMode(settingsConfig?.defaultViewMode ?? "split"));
+  }, [isMobile, settingsConfig?.defaultViewMode]);
+
+  const returnToMobileList = useCallback(() => {
+    void saveCurrentNote();
+    resetMobileViewModeToDefault();
+    setMobilePane("list");
+  }, [saveCurrentNote, resetMobileViewModeToDefault]);
+
+  const handlePreviewTouchStart = useCallback(
+    (event: TouchEvent<HTMLDivElement>) => {
+      if (!isMobile || renderMode !== "preview" || event.touches.length !== 1) return;
+      const selection = window.getSelection?.()?.toString();
+      if (selection && selection.length > 0) return;
+      // 避开可横向滚动区域（代码块、表格、公式）与交互控件，防止误触发返回。
+      let el = event.target as HTMLElement | null;
+      const root = previewScrollRef.current;
+      while (el && el !== root) {
+        const tag = el.tagName;
+        if (tag === "AUDIO" || tag === "INPUT" || tag === "BUTTON" || tag === "A") return;
+        if (el.scrollWidth > el.clientWidth + 6) return;
+        el = el.parentElement;
+      }
+      const touch = event.touches[0];
+      previewSwipeRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        lastX: touch.clientX,
+        lastY: touch.clientY,
+        active: true,
+        canceled: false,
+      };
+      setPreviewSwipeHint(null);
+    },
+    [isMobile, renderMode],
+  );
+
+  const handlePreviewTouchMove = useCallback(
+    (event: TouchEvent<HTMLDivElement>) => {
+      const state = previewSwipeRef.current;
+      if (!state.active || state.canceled) return;
+      if (event.touches.length !== 1) {
+        state.canceled = true;
+        setPreviewSwipeHint(null);
+        return;
+      }
+      const touch = event.touches[0];
+      state.lastX = touch.clientX;
+      state.lastY = touch.clientY;
+      const dx = touch.clientX - state.startX;
+      const dy = touch.clientY - state.startY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (absY > 36 && absY > absX) {
+        state.canceled = true;
+        setPreviewSwipeHint(null);
+        return;
+      }
+      if (absX >= 28 && absX > absY * 1.35) {
+        setPreviewSwipeHint(dx < 0 ? "left" : "right");
+      } else {
+        setPreviewSwipeHint(null);
+      }
+    },
+    [],
+  );
+
+  const handlePreviewTouchEnd = useCallback(() => {
+    const state = previewSwipeRef.current;
+    previewSwipeRef.current.active = false;
+    setPreviewSwipeHint(null);
+    if (!state.active || state.canceled) return;
+    const dx = state.lastX - state.startX;
+    const dy = state.lastY - state.startY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+    if (absX >= 64 && absX > absY * 1.4 && absY < 64) {
+      returnToMobileList();
+    }
+  }, [returnToMobileList]);
+
+  const handlePreviewTouchCancel = useCallback(() => {
+    previewSwipeRef.current.active = false;
+    previewSwipeRef.current.canceled = true;
+    setPreviewSwipeHint(null);
+  }, []);
+
   const handleNewNote = async (kind: NoteKind = "markdown", targetCategory?: string) => {
-    if (isMobile) setMobilePane("editor");
+    if (isMobile) {
+      if (kind === "markdown") setViewMode("edit");
+      setMobilePane("editor");
+    }
     setNewNoteMenuOpen(false);
     await saveCurrentNote();
     const category = targetCategory !== undefined ? targetCategory : activeCategory;
@@ -1829,11 +1994,14 @@ export function MainWindow({
     if (aboutOpen) { setAboutOpen(false); return true; }
     if (trashOpen) { setTrashOpen(false); return true; }
     if (categoryBrowserOpen) { setCategoryBrowserOpen(false); return true; }
-    if (searchQuery) { setSearchQuery(""); return true; }
+    if (searchQuery || mobileSearchOpen) {
+      setSearchQuery("");
+      setMobileSearchOpen(false);
+      return true;
+    }
     if (activeCategory) { setActiveCategory(""); return true; }
     if (mobilePane === "editor") {
-      void saveCurrentNote();
-      setMobilePane("list");
+      returnToMobileList();
       return true;
     }
     return false;
@@ -1997,6 +2165,7 @@ export function MainWindow({
     setNewNoteMenuOpen(false);
     // 仅在 Android 移动端启用全屏切帧挡板与遮罩；桌面端 WebView2 无需遮罩，避免整窗闪烁。
     if (isMobile) {
+      resetMobileViewModeToDefault();
       showFrameGuard();
       setMobilePane("editor");
     }
@@ -2034,6 +2203,7 @@ export function MainWindow({
   const handleSelectExternalFile = async (id: string) => {
     setNewNoteMenuOpen(false);
     if (isMobile) {
+      resetMobileViewModeToDefault();
       showFrameGuard();
       setMobilePane("editor");
     }
@@ -2955,7 +3125,7 @@ export function MainWindow({
             {isMobile && mobilePane === "editor" ? (
               <button
                 type="button"
-                onClick={() => setMobilePane("list")}
+                onClick={returnToMobileList}
                 className="floral-mobile-back w-8 h-8 -ml-1 flex items-center justify-center rounded-lg text-ink-soft hover:bg-paper-warm cursor-pointer shrink-0"
                 title={t("main.window.backToNotes", { defaultValue: "返回笔记列表" })}
                 aria-label={t("main.window.backToNotes", { defaultValue: "返回笔记列表" })}
@@ -3000,6 +3170,43 @@ export function MainWindow({
             ) : null}
           </div>
           <div className="flex items-center">
+            {isMobile && mobilePane === "list" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSearchOpen((open) => {
+                    const next = !open;
+                    if (!next) {
+                      setSearchQuery("");
+                    } else {
+                      requestAnimationFrame(() => mobileSearchInputRef.current?.focus());
+                    }
+                    return next;
+                  });
+                }}
+                className={`w-10 h-11 flex items-center justify-center transition-all cursor-pointer ${
+                  mobileSearchOpen || searchQuery
+                    ? "text-bamboo"
+                    : "text-ink-ghost hover:text-bamboo hover:bg-paper-warm"
+                }`}
+                title={t("main.sidebar.searchPlaceholder", { defaultValue: "搜索笔记" })}
+                aria-label={t("main.sidebar.searchPlaceholder", { defaultValue: "搜索笔记" })}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="7.5" />
+                  <path d="m20 20-3.8-3.8" />
+                </svg>
+              </button>
+            )}
             <button
               type="button"
               onClick={openCategoryBrowser}
@@ -3193,49 +3400,111 @@ export function MainWindow({
               className="floral-sidebar-inner flex flex-col h-full"
               style={{ width: `${sidebarWidth}px` }}
             >
-              <div className="px-3 pt-3 pb-2 shrink-0">
-                <div className="flex items-center gap-2 px-2.5 h-8 rounded-lg bg-paper-warm/80 border border-paper-deep/40 focus-within:border-bamboo/30 focus-within:bg-cloud transition-all">
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    className="text-ink-ghost shrink-0"
-                  >
-                    <circle cx="11" cy="11" r="8" />
-                    <path d="m21 21-4.35-4.35" />
-                  </svg>
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder={t("main.sidebar.searchPlaceholder", { defaultValue: "搜索笔记…" })}
-                    className="flex-1 text-[12px] font-body text-ink placeholder:text-ink-ghost/60 bg-transparent"
-                  />
-                  {searchQuery && (
-                    <button
-                      onClick={() => setSearchQuery("")}
-                      className="text-ink-ghost hover:text-ink-faint transition-colors cursor-pointer"
-                      title={t("main.sidebar.clearSearch", { defaultValue: "清空搜索" })}
+              {!isMobile ? (
+                <div className="px-3 pt-3 pb-2 shrink-0">
+                  <div className="flex items-center gap-2 px-2.5 h-8 rounded-lg bg-paper-warm/80 border border-paper-deep/40 focus-within:border-bamboo/30 focus-within:bg-cloud transition-all">
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      className="text-ink-ghost shrink-0"
                     >
+                      <circle cx="11" cy="11" r="8" />
+                      <path d="m21 21-4.35-4.35" />
+                    </svg>
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder={t("main.sidebar.searchPlaceholder", { defaultValue: "搜索笔记…" })}
+                      className="flex-1 text-[12px] font-body text-ink placeholder:text-ink-ghost/60 bg-transparent"
+                    />
+                    {searchQuery && (
+                      <button
+                        onClick={() => setSearchQuery("")}
+                        className="text-ink-ghost hover:text-ink-faint transition-colors cursor-pointer"
+                        title={t("main.sidebar.clearSearch", { defaultValue: "清空搜索" })}
+                      >
+                        <svg
+                          width="10"
+                          height="10"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                        >
+                          <path d="M18 6L6 18M6 6l12 12" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : mobileSearchOpen || searchQuery ? (
+                <div className="px-3 pt-2.5 pb-1.5 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 flex items-center gap-1.5 px-2.5 h-8 rounded-full bg-paper-warm/70 focus-within:bg-cloud/90 transition-colors">
                       <svg
-                        width="10"
-                        height="10"
+                        width="12"
+                        height="12"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="3"
+                        strokeWidth="2.2"
                         strokeLinecap="round"
+                        className="text-ink-ghost/80 shrink-0"
                       >
-                        <path d="M18 6L6 18M6 6l12 12" />
+                        <circle cx="11" cy="11" r="8" />
+                        <path d="m21 21-4.35-4.35" />
                       </svg>
+                      <input
+                        ref={mobileSearchInputRef}
+                        type="text"
+                        value={searchQuery}
+                        onChange={(event) => setSearchQuery(event.target.value)}
+                        placeholder={t("main.sidebar.searchPlaceholder", { defaultValue: "搜索标题或正文…" })}
+                        className="flex-1 text-[12.5px] font-body text-ink placeholder:text-ink-ghost/60 bg-transparent"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery("")}
+                          className="w-5 h-5 flex items-center justify-center rounded-full text-ink-ghost hover:text-ink-faint cursor-pointer"
+                          title={t("main.sidebar.clearSearch", { defaultValue: "清空搜索" })}
+                        >
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.8"
+                            strokeLinecap="round"
+                          >
+                            <path d="M18 6L6 18M6 6l12 12" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setMobileSearchOpen(false);
+                      }}
+                      className="px-1.5 h-8 text-[12px] text-ink-faint hover:text-ink cursor-pointer shrink-0"
+                    >
+                      {t("common.cancel", { defaultValue: "取消" })}
                     </button>
-                  )}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="pt-2 shrink-0" />
+              )}
 
               <div className="px-3 pb-2 shrink-0 space-y-1">
                 {/* v1.2.8：主按钮保持「一键新建 Markdown 笔记」，旁边箭头展开类型选择。
@@ -3524,6 +3793,8 @@ export function MainWindow({
                         creatingSubcategoryParent={creatingSubcategoryParent}
                         subcategoryInputValue={subcategoryInputValue}
                         isMobile={isMobile}
+                        searchQuery={searchQuery}
+                        searchSnippets={searchSnippets}
                         t={t}
                         onToggleCollapse={toggleCategoryCollapse}
                         onToggleFilter={(path) =>
@@ -3604,6 +3875,8 @@ export function MainWindow({
                             isSelected={note.id === selectedId}
                             isHovered={note.id === hoveredId}
                             showCategoryBadge={false}
+                            snippetOverride={searchSnippets.get(note.id)}
+                            highlightQuery={searchQuery}
                             t={t}
                             onSelect={(id) => void handleSelectNote(id)}
                             onContextMenu={handleOpenNoteMenu}
@@ -4223,7 +4496,7 @@ export function MainWindow({
                   )}
 
                   {!isPlainNote && (renderMode === "preview" || renderMode === "split") && (
-                    <div className="flex flex-col min-h-0 min-w-0 flex-1">
+                    <div className="relative flex flex-col min-h-0 min-w-0 flex-1">
                       {renderMode === "split" && (
                         <div className="px-4 pt-2.5 pb-1 shrink-0">
                           <span className="text-[10px] text-ink-ghost/60 font-mono tracking-widest uppercase">
@@ -4231,9 +4504,22 @@ export function MainWindow({
                           </span>
                         </div>
                       )}
+                      {isMobile && renderMode === "preview" && previewSwipeHint && (
+                        <div
+                          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 px-3 py-1.5 rounded-full bg-bamboo/88 text-cloud text-[11.5px] font-body shadow-md transition-opacity ${
+                            previewSwipeHint === "left" ? "right-3" : "left-3"
+                          }`}
+                        >
+                          ‹ {t("main.window.backToNotes", { defaultValue: "返回列表" })}
+                        </div>
+                      )}
                       <div
                         ref={previewScrollRef}
                         onScroll={handlePreviewScroll}
+                        onTouchStart={handlePreviewTouchStart}
+                        onTouchMove={handlePreviewTouchMove}
+                        onTouchEnd={handlePreviewTouchEnd}
+                        onTouchCancel={handlePreviewTouchCancel}
                         className={`flex-1 overflow-y-auto px-6 pb-6 ${
                           renderMode === "preview" ? "pt-3" : "pt-1"
                         }`}

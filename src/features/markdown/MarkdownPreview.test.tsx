@@ -67,4 +67,13 @@ describe("MarkdownPreview", () => {
     expect(preCloseIndex).toBeGreaterThan(-1);
     expect(buttonIndex).toBeGreaterThan(preCloseIndex);
   });
+
+  test("preserves single line breaks inside paragraphs as <br/> while keeping alerts intact", () => {
+    const content = "1.第一行\n2.第二行\n3.第三行\n\n> [!NOTE]\n> 提示行1\n> 提示行2";
+    const markup = renderToStaticMarkup(<MarkdownPreview content={content} />);
+
+    expect(markup).toMatch(/1\.第一行<br\/>\s*2\.第二行<br\/>\s*3\.第三行/);
+    expect(markup).toContain("markdown-alert-note");
+    expect(markup).toMatch(/提示行1<br\/>\s*提示行2/);
+  });
 });

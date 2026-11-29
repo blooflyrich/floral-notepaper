@@ -158,6 +158,14 @@ pub struct Note {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct NoteSearchHit {
+    pub id: String,
+    pub snippet: String,
+    pub score: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppError {
     pub code: String,
     pub message: String,
@@ -1037,6 +1045,174 @@ impl NoteStore {
         self.save_metadata(&metadata_file)?;
         let _ = self.delete_note_images(id);
         Ok(())
+    }
+
+    /// v1.5.3 全文检索：同时检索标题、分类、文件名与完整正文（含 HTML 富文本纯文本化内容），
+    /// 支持空格分隔多关键词 AND 匹配，并提取命中位置附近的上下文摘要。
+    pub fn search_notes(&self, query: &str) -> Result<Vec<NoteSearchHit>, AppError> {
+        self.ensure_storage()?;
+        let normalized_query = normalize_search_text(query);
+        let terms: Vec<&str> = normalized_query.split_whitespace().collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let metadata = self.load_metadata()?.notes;
+        let mut hits: Vec<(u32, DateTime<Utc>, NoteSearchHit)> = Vec::new();
+
+        for note in metadata {
+            if note.deleted_at.is_some() {
+                continue;
+            }
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if !path.exists() {
+                continue;
+            }
+
+            let raw_body = fs::read_to_string(&path).unwrap_or_default();
+            let plain_body = sync_plain_text(&raw_body);
+
+            let title_norm = normalize_search_text(&note.title);
+            let category_norm = normalize_search_text(&note.category);
+            let file_norm = normalize_search_text(&note.file_name);
+            let body_norm = normalize_search_text(&plain_body);
+
+            let all_matched = terms.iter().all(|term| {
+                title_norm.contains(term)
+                    || category_norm.contains(term)
+                    || file_norm.contains(term)
+                    || body_norm.contains(term)
+            });
+            if !all_matched {
+                continue;
+            }
+
+            let mut score: u32 = 0;
+            if title_norm.contains(&normalized_query) {
+                score += 140;
+            }
+            if category_norm.contains(&normalized_query) {
+                score += 50;
+            }
+            if body_norm.contains(&normalized_query) {
+                score += 35;
+            }
+            for term in &terms {
+                if title_norm.contains(term) {
+                    score += 80;
+                }
+                if category_norm.contains(term) {
+                    score += 30;
+                }
+                if body_norm.contains(term) {
+                    score += 20;
+                }
+            }
+
+            let snippet = extract_search_snippet(&plain_body, &terms)
+                .unwrap_or_else(|| note.preview.clone());
+
+            hits.push((
+                score,
+                note.updated_at,
+                NoteSearchHit {
+                    id: note.id,
+                    snippet,
+                    score,
+                },
+            ));
+        }
+
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        Ok(hits.into_iter().map(|(_, _, hit)| hit).collect())
+    }
+
+    /// v1.5.3 回收站批量彻底删除：一次读盘写盘移除多篇笔记，返回实际彻底删除的笔记 ID 列表。
+    pub fn delete_notes_batch(&self, ids: &[String]) -> Result<Vec<String>, AppError> {
+        self.ensure_storage()?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut metadata_file = self.load_metadata()?;
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(metadata_file.notes.len());
+        for note in metadata_file.notes.drain(..) {
+            if target.contains(note.id.as_str()) {
+                removed.push(note);
+            } else {
+                kept.push(note);
+            }
+        }
+        if removed.is_empty() {
+            return Ok(Vec::new());
+        }
+        metadata_file.notes = kept;
+        let mut purged_ids = Vec::with_capacity(removed.len());
+        for note in removed {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if path.exists() {
+                let _ = recycle_path(&path);
+            }
+            let _ = self.delete_note_images(&note.id);
+            purged_ids.push(note.id);
+        }
+        self.save_metadata(&metadata_file)?;
+        Ok(purged_ids)
+    }
+
+    /// v1.5.3 一键清空回收站：物理彻底删除全部处于软删除状态的笔记，返回被删除的笔记 ID 列表。
+    pub fn empty_trash(&self) -> Result<Vec<String>, AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(metadata_file.notes.len());
+        for note in metadata_file.notes.drain(..) {
+            if note.deleted_at.is_some() {
+                removed.push(note);
+            } else {
+                kept.push(note);
+            }
+        }
+        if removed.is_empty() {
+            return Ok(Vec::new());
+        }
+        metadata_file.notes = kept;
+        let mut purged_ids = Vec::with_capacity(removed.len());
+        for note in removed {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if path.exists() {
+                let _ = recycle_path(&path);
+            }
+            let _ = self.delete_note_images(&note.id);
+            purged_ids.push(note.id);
+        }
+        self.save_metadata(&metadata_file)?;
+        Ok(purged_ids)
+    }
+
+    /// v1.5.3 回收站批量恢复：一次推进全部目标笔记 LWW 时钟并清除 deletedAt。
+    pub fn restore_notes_batch(&self, ids: &[String]) -> Result<usize, AppError> {
+        self.ensure_storage()?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let target: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut metadata_file = self.load_metadata()?;
+        let now_ms = Utc::now().timestamp_millis();
+        let mut count = 0usize;
+        for note in metadata_file.notes.iter_mut() {
+            if target.contains(note.id.as_str()) && note.deleted_at.is_some() {
+                let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+                note.deleted_at = None;
+                note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(count)
     }
 
     // ===== 同步桥接（v1.2.7）=====
@@ -2557,6 +2733,58 @@ fn sync_plain_text(content: &str) -> String {
         .replace("&gt;", ">")
         .replace("&amp;", "&");
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 统一规范化检索文本：转小写、全角空格转半角、去除零宽字符，避免中文/粘贴文本隐形字符阻断匹配。
+fn normalize_search_text(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
+        .map(|c| if c == '\u{3000}' { ' ' } else { c })
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// 从纯文本正文中截取围绕首个命中关键词的上下文片段（约 72 字），方便搜索结果一眼看到命中处。
+fn extract_search_snippet(plain_body: &str, terms: &[&str]) -> Option<String> {
+    if plain_body.is_empty() || terms.is_empty() {
+        return None;
+    }
+    let body_chars: Vec<char> = plain_body.chars().collect();
+    let lower_chars: Vec<char> = body_chars
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+
+    let mut best_pos: Option<usize> = None;
+    for term in terms {
+        let term_chars: Vec<char> = term.chars().collect();
+        if term_chars.is_empty() || term_chars.len() > lower_chars.len() {
+            continue;
+        }
+        if let Some(pos) = lower_chars
+            .windows(term_chars.len())
+            .position(|window| window == term_chars.as_slice())
+        {
+            best_pos = Some(match best_pos {
+                Some(prev) => prev.min(pos),
+                None => pos,
+            });
+        }
+    }
+
+    let hit_pos = best_pos?;
+    let start = hit_pos.saturating_sub(22);
+    let end = (start + 74).min(body_chars.len());
+    let mut snippet = String::new();
+    if start > 0 {
+        snippet.push('…');
+    }
+    snippet.extend(body_chars[start..end].iter());
+    if end < body_chars.len() {
+        snippet.push('…');
+    }
+    Some(snippet)
 }
 
 fn id_from_file_name(file_name: &str) -> Option<String> {

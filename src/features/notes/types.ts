@@ -32,3 +32,9 @@ export interface ExternalFile {
   title: string;
   filePath: string;
 }
+
+export interface NoteSearchHit {
+  id: string;
+  snippet: string;
+  score: number;
+}

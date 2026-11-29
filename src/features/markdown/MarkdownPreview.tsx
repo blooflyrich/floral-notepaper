@@ -13,6 +13,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { Components, ExtraProps } from "react-markdown";
 import "katex/dist/katex.min.css";
 import remarkAlerts from "./remarkAlerts";
+import remarkBreaks from "./remarkBreaks";
 import rehypeTaskLists from "./rehypeTaskLists";
 import { resolveMarkdownImageSrc } from "./imageSrc";
 import { attachAudioDurationFix } from "../media/audioDurationFix";
@@ -83,7 +84,7 @@ const TaskListContext = createContext<((offset: number, checked: boolean) => voi
   undefined,
 );
 
-const remarkPlugins = [remarkGfm, remarkMath, remarkAlerts];
+const remarkPlugins = [remarkGfm, remarkMath, remarkAlerts, remarkBreaks];
 const sanitizeSchema = {
   ...defaultSchema,
   // v1.2.8：录音在 Markdown 笔记里以 <audio> 标签内联播放。
