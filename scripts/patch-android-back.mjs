@@ -1138,6 +1138,7 @@ class MainActivity : TauriActivity() {
       setBackgroundColor(theme.paper)
       isClickable = false
       isFocusable = false
+      elevation = dp(999).toFloat()
       visibility = View.GONE
     }
 
@@ -1217,15 +1218,31 @@ class MainActivity : TauriActivity() {
       ).apply { bottomMargin = dp(24) },
     )
 
-    content.addView(
-      guard,
-      FrameLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.MATCH_PARENT,
-      ),
-    )
     launchEmblemContainer = emblemWrap
     frameGuard = guard
+    ensureFrameGuardAttached()
+  }
+
+  /**
+   * v2.3.1：WryActivity 会在 onCreate 之后调用 setContentView(webView)，其内部 removeAllViews()
+   * 会把先前挂入 android.R.id.content 的 frameGuard 摘掉！此处确保启动帘始终重新挂在
+   * android.R.id.content 最顶层（WebView 之上），绝不再被覆盖或丢失。
+   */
+  private fun ensureFrameGuardAttached() {
+    val content = findViewById<ViewGroup>(android.R.id.content) ?: return
+    val guard = frameGuard ?: return
+    val existingParent = guard.parent as? ViewGroup
+    if (existingParent !== content) {
+      existingParent?.removeView(guard)
+      content.addView(
+        guard,
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.MATCH_PARENT,
+        ),
+      )
+    }
+    guard.bringToFront()
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -1248,6 +1265,14 @@ class MainActivity : TauriActivity() {
       )
     } catch (error: Throwable) {
       NativeDiagLogger.error(this, TAG, "addJavascriptInterface failed", error)
+    }
+    // Wry 在 setContentView(webView) 后会清空旧子视图，立即把冷启动帘重新挂回 WebView 正上方并起播印徽浮现动画
+    if (coldLaunchActive) {
+      coldLaunchStartMs = SystemClock.uptimeMillis()
+      applyShowGuard(showLaunchEmblem = true)
+      Log.i(TAG, "coldLaunch veil re-attached on WebViewCreate")
+    } else {
+      ensureFrameGuardAttached()
     }
     injectStatusBarInset()
     findViewById<ViewGroup>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
@@ -1411,7 +1436,8 @@ class MainActivity : TauriActivity() {
     holdingForContent = false
     if (coldLaunchActive) {
       val elapsed = SystemClock.uptimeMillis() - coldLaunchStartMs
-      val extraHold = (340L - elapsed).coerceAtLeast(0L)
+      // 保障原生印徽至少完成 500ms 轻展停留，随后与 WebView 首屏入场同拍淡出，肉眼丝滑可感又绝不拖沓
+      val extraHold = (500L - elapsed).coerceAtLeast(0L)
       if (extraHold > 0L) {
         ui.post {
           pendingColdRelease?.let { ui.removeCallbacks(it) }
@@ -1434,6 +1460,7 @@ class MainActivity : TauriActivity() {
     safetyHide?.let { ui.removeCallbacks(it); safetyHide = null }
     pendingColdRelease?.let { ui.removeCallbacks(it); pendingColdRelease = null }
     val guard = frameGuard ?: return
+    ensureFrameGuardAttached()
     guard.animate().cancel()
     guard.alpha = 1f
     guard.scaleX = 1f
@@ -1450,16 +1477,16 @@ class MainActivity : TauriActivity() {
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         emblem.visibility = View.VISIBLE
         emblem.alpha = 0f
-        emblem.scaleX = 0.92f
-        emblem.scaleY = 0.92f
-        emblem.translationY = 10f * density
+        emblem.scaleX = 0.88f
+        emblem.scaleY = 0.88f
+        emblem.translationY = 16f * density
         emblem.animate()
           .alpha(1f)
           .scaleX(1f)
           .scaleY(1f)
           .translationY(0f)
-          .setDuration(260L)
-          .setInterpolator(DecelerateInterpolator(2.0f))
+          .setDuration(320L)
+          .setInterpolator(DecelerateInterpolator(2.2f))
           .start()
       } else {
         emblem.visibility = View.GONE
@@ -1491,26 +1518,29 @@ class MainActivity : TauriActivity() {
       }
       return
     }
+    Log.i(TAG, "coldLaunch veil dissolving after \${SystemClock.uptimeMillis() - coldLaunchStartMs}ms")
+    appWebView?.evaluateJavascript(
+      "(function(){ try { window.dispatchEvent(new Event('floral-launch-reveal')); } catch(e){} })()",
+      null,
+    )
     val density = resources.displayMetrics.density.coerceAtLeast(1f)
     val interp = DecelerateInterpolator(2.0f)
     launchEmblemContainer?.let { emblem ->
       emblem.animate().cancel()
       emblem.animate()
         .alpha(0f)
-        .scaleX(1.06f)
-        .scaleY(1.06f)
-        .translationY(-8f * density)
-        .setDuration(240L)
+        .scaleX(1.08f)
+        .scaleY(1.08f)
+        .translationY(-14f * density)
+        .setDuration(300L)
         .setInterpolator(interp)
         .start()
     }
     guard.animate().cancel()
     guard.animate()
       .alpha(0f)
-      .scaleX(1.03f)
-      .scaleY(1.03f)
-      .setDuration(300L)
-      .setInterpolator(interp)
+      .setDuration(380L)
+      .setInterpolator(DecelerateInterpolator(1.8f))
       .withEndAction {
         guard.visibility = View.GONE
         guard.alpha = 1f

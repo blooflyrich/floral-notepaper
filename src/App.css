@@ -1120,30 +1120,21 @@ input::placeholder {
   -webkit-backface-visibility: hidden;
 }
 
-/* v2.3.0：回收站 / 分类浏览全屏子页丝滑入场（与设置/关于手感一致） */
-@keyframes floral-subpage-enter {
-  from {
-    opacity: 0;
-    transform: translate3d(24px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-.floral-subpage-overlay {
-  animation: floral-subpage-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* v2.3.1：回收站 / 分类浏览全屏子页改用与设置/关于完全一致的纯 GPU transition（禁用 animation fill-mode，彻底解决左滑返回时 inline transform 被锁死的问题） */
+.floral-subpage-panel {
+  transition:
+    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms ease-out;
   will-change: transform, opacity;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
 
-/* v2.3.0：冷启动丝滑入场过渡（纯 GPU transform + opacity，与原生启动帘淡出严丝合缝，零额外等待） */
+/* v2.3.1：冷启动丝滑入场过渡（纯 GPU transform + opacity，与原生启动帘淡出同拍触发，视觉层次清晰舒展） */
 @keyframes floral-cold-bar-in {
   from {
     opacity: 0;
-    transform: translate3d(0, -8px, 0);
+    transform: translate3d(0, -12px, 0);
   }
   to {
     opacity: 1;
@@ -1154,7 +1145,7 @@ input::placeholder {
 @keyframes floral-cold-body-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.988);
+    transform: translate3d(0, 22px, 0) scale(0.975);
   }
   to {
     opacity: 1;
@@ -1165,7 +1156,7 @@ input::placeholder {
 @keyframes floral-cold-dock-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 22px, 0) scale(0.95);
+    transform: translate3d(0, 30px, 0) scale(0.92);
   }
   to {
     opacity: 1;
@@ -1174,15 +1165,15 @@ input::placeholder {
 }
 
 .floral-cold-entering .floral-titlebar {
-  animation: floral-cold-bar-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: floral-cold-bar-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .floral-cold-entering .floral-main-row {
-  animation: floral-cold-body-in 380ms cubic-bezier(0.22, 1, 0.36, 1) 20ms both;
+  animation: floral-cold-body-in 440ms cubic-bezier(0.22, 1, 0.36, 1) 25ms both;
 }
 
 .floral-cold-entering .floral-mobile-bottom-dock {
-  animation: floral-cold-dock-in 380ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+  animation: floral-cold-dock-in 440ms cubic-bezier(0.22, 1, 0.36, 1) 90ms both;
 }
 .floral-mobile .floral-side-panel aside {
   width: 100% !important;

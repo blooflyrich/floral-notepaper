@@ -632,9 +632,13 @@ export function MainWindow({
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [tagMultiSelect, setTagMultiSelect] = useState(false);
   const [quickTagNoteId, setQuickTagNoteId] = useState<string | null>(null);
-  /** v1.3.0：分类浏览 / 回收站覆盖层，桌面与手机共用一套 UI。 */
+  /** v1.3.0 / v2.3.1：分类浏览 / 回收站覆盖层，采用与设置/关于完全一致的状态驱动 GPU 进退场，确保左滑返回手感统一。 */
   const [categoryBrowserOpen, setCategoryBrowserOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [mountedSubpage, setMountedSubpage] = useState<"trash" | "categories" | null>(null);
+  const [subpageContentVisible, setSubpageContentVisible] = useState(false);
+  const mountedSubpageRef = useRef<"trash" | "categories" | null>(mountedSubpage);
+  mountedSubpageRef.current = mountedSubpage;
   const [showCategoryInput, setShowCategoryInput] = useState(false);
   const [categoryInputValue, setCategoryInputValue] = useState("");
   const [creatingSubcategoryParent, setCreatingSubcategoryParent] = useState<string | null>(null);
@@ -1370,6 +1374,41 @@ export function MainWindow({
     }, ABOUT_UPDATE_LABEL_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [aboutUpdateReminder.showText]);
+  const visibleSubpage: "trash" | "categories" | null = trashOpen
+    ? "trash"
+    : categoryBrowserOpen
+      ? "categories"
+      : null;
+
+  useEffect(() => {
+    if (visibleSubpage) {
+      setMountedSubpage(visibleSubpage);
+      setSubpageContentVisible(false);
+
+      let frame2 = 0;
+      const frame1 = window.requestAnimationFrame(() => {
+        frame2 = window.requestAnimationFrame(() => {
+          setSubpageContentVisible(true);
+        });
+      });
+
+      return () => {
+        window.cancelAnimationFrame(frame1);
+        if (frame2) window.cancelAnimationFrame(frame2);
+      };
+    }
+
+    setSubpageContentVisible(false);
+    const prevMounted = mountedSubpageRef.current;
+    if (!prevMounted) return;
+
+    const timer = window.setTimeout(() => {
+      setMountedSubpage((current) => (current === prevMounted ? null : current));
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [visibleSubpage]);
+
   const mountedSidePanelRef = useRef<SidePanelMode | null>(mountedSidePanel);
   mountedSidePanelRef.current = mountedSidePanel;
 
@@ -2699,7 +2738,7 @@ export function MainWindow({
     onClose: handleCloseSettings,
   });
   useMobileSwipeBack({
-    enabled: isMobile && (trashOpen || categoryBrowserOpen),
+    enabled: isMobile && visibleSubpage !== null && mountedSubpage === visibleSubpage,
     panelRef: subpageOverlayRef,
     onClose: handleCloseSubpageOverlay,
   });
@@ -4013,26 +4052,49 @@ export function MainWindow({
     return () => observer.disconnect();
   }, [scheduleScrollMeasurement, viewMode]);
 
-  // v2.3.0：冷启动首帧就绪后触发前端柔和入场过渡，并通知 Android 原生启动帘丝滑淡出
-  const coldLaunchStartedRef = useRef(false);
+  // v2.3.1：冷启动首帧就绪后通知 Android 原生启动帘淡出；移动端与原生淡出信号 floral-launch-reveal
+  // 严格同拍触发前端错峰入场，桌面端首帧就绪即刻触发，确保肉眼清晰可感且零多余等待。
+  const [coldLaunchArmed, setColdLaunchArmed] = useState(false);
   useEffect(() => {
-    if (isLoading || coldLaunchStartedRef.current) return;
-    coldLaunchStartedRef.current = true;
-    setColdLaunchPhase("entering");
-    if (isMobile) {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          releaseFrameGuard();
-        });
-      });
+    if (!isLoading && !coldLaunchArmed) {
+      setColdLaunchArmed(true);
     }
-  }, [isMobile, isLoading]);
+  }, [isLoading, coldLaunchArmed]);
+
+  useEffect(() => {
+    if (!coldLaunchArmed) return;
+    if (!isMobile) {
+      setColdLaunchPhase("entering");
+      return;
+    }
+
+    let triggered = false;
+    const triggerEnter = () => {
+      if (triggered) return;
+      triggered = true;
+      setColdLaunchPhase("entering");
+    };
+
+    window.addEventListener("floral-launch-reveal", triggerEnter, { once: true });
+    const fallbackTimer = window.setTimeout(triggerEnter, 950);
+
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        releaseFrameGuard();
+      });
+    });
+
+    return () => {
+      window.removeEventListener("floral-launch-reveal", triggerEnter);
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [coldLaunchArmed, isMobile]);
 
   useEffect(() => {
     if (coldLaunchPhase !== "entering") return;
     const timer = window.setTimeout(() => {
       setColdLaunchPhase("done");
-    }, 520);
+    }, 620);
     return () => window.clearTimeout(timer);
   }, [coldLaunchPhase]);
 
@@ -6880,12 +6942,16 @@ export function MainWindow({
               ) : null}
             </div>
           </div>
-          {trashOpen || categoryBrowserOpen ? (
+          {mountedSubpage ? (
             <div
               ref={subpageOverlayRef}
-              className="floral-subpage-overlay floral-paper-surface absolute inset-0 z-50 flex flex-col bg-paper"
+              className={`floral-subpage-panel floral-paper-surface absolute inset-0 z-50 flex flex-col bg-paper ${
+                subpageContentVisible && visibleSubpage === mountedSubpage
+                  ? "translate-x-0 opacity-100 pointer-events-auto"
+                  : "pointer-events-none translate-x-6 opacity-0"
+              }`}
             >
-              {trashOpen ? (
+              {mountedSubpage === "trash" ? (
                 <TrashPanel
                   onClose={() => setTrashOpen(false)}
                   onChanged={() => void refreshNotes()}
