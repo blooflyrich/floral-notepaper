@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -36,14 +36,14 @@ interface WallCardProps {
   searchQuery?: string;
   snippetOverride?: string;
   t: TFunction;
-  cardRef: (el: HTMLDivElement | null) => void;
+  onRegisterCard: (id: string, el: HTMLDivElement | null) => void;
   onSelect: (id: string) => void;
   onContextMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
   onTogglePin: (id: string) => void;
   onTagClick?: (tag: string, forceMulti: boolean) => void;
 }
 
-function WallCard({
+const WallCard = memo(function WallCard({
   note,
   isSelected,
   activeTagSet,
@@ -51,7 +51,7 @@ function WallCard({
   searchQuery,
   snippetOverride,
   t,
-  cardRef,
+  onRegisterCard,
   onSelect,
   onContextMenu,
   onTogglePin,
@@ -75,9 +75,16 @@ function WallCard({
   const visibleTags = tags.slice(0, 3);
   const extraTagCount = Math.max(0, tags.length - visibleTags.length);
 
+  const setCardRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      onRegisterCard(note.id, el);
+    },
+    [note.id, onRegisterCard],
+  );
+
   return (
     <div
-      ref={cardRef}
+      ref={setCardRef}
       role="button"
       tabIndex={0}
       onClick={() => onSelect(note.id)}
@@ -198,7 +205,7 @@ function WallCard({
       </div>
     </div>
   );
-}
+});
 
 interface NoteCardWallProps {
   notes: NoteMetadata[];
@@ -220,7 +227,7 @@ interface NoteCardWallProps {
  * - 显式按「置顶优先 → 最新更新时间倒序」排列，再按预估高度均衡分配左右两列；
  * - 切换印签/分类筛选时，保留卡片以弹簧曲线从旧列位滑行至新列位，新入场卡片错峰轻柔浮现。
  */
-export function NoteCardWall({
+export const NoteCardWall = memo(function NoteCardWall({
   notes,
   selectedId,
   activeTags = [],
@@ -240,6 +247,11 @@ export function NoteCardWall({
   const prevIdsRef = useRef<Set<string>>(new Set());
   const hasMountedRef = useRef(false);
   const cleanupTimerRef = useRef<number | null>(null);
+
+  const registerCard = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (el) cardNodesRef.current.set(id, el);
+    else cardNodesRef.current.delete(id);
+  }, []);
 
   const activeTagSet = useMemo(
     () => new Set(activeTags.map((tag) => tag.toLowerCase())),
@@ -283,11 +295,13 @@ export function NoteCardWall({
     const nextRects = new Map<string, DOMRect>();
     const nextIds = new Set<string>();
 
-    // 先重置行内变换，测出每张卡片的新目标位置
-    for (const [id, el] of nodes) {
+    // 读写严格分批：先批量清空行内变换，再批量测量坐标，避免 N 次交替读写触发 N 次强制同步回流
+    for (const el of nodes.values()) {
       el.style.transition = "none";
       el.style.transform = "";
       el.style.opacity = "";
+    }
+    for (const [id, el] of nodes) {
       nextRects.set(id, el.getBoundingClientRect());
       nextIds.add(id);
     }
@@ -403,10 +417,7 @@ export function NoteCardWall({
             searchQuery={searchQuery}
             snippetOverride={searchSnippets?.get(note.id)}
             t={t}
-            cardRef={(el) => {
-              if (el) cardNodesRef.current.set(note.id, el);
-              else cardNodesRef.current.delete(note.id);
-            }}
+            onRegisterCard={registerCard}
             onSelect={onSelectNote}
             onContextMenu={onOpenNoteMenu}
             onTogglePin={onTogglePin}
@@ -425,10 +436,7 @@ export function NoteCardWall({
             searchQuery={searchQuery}
             snippetOverride={searchSnippets?.get(note.id)}
             t={t}
-            cardRef={(el) => {
-              if (el) cardNodesRef.current.set(note.id, el);
-              else cardNodesRef.current.delete(note.id);
-            }}
+            onRegisterCard={registerCard}
             onSelect={onSelectNote}
             onContextMenu={onOpenNoteMenu}
             onTogglePin={onTogglePin}
@@ -438,4 +446,4 @@ export function NoteCardWall({
       </div>
     </div>
   );
-}
+});

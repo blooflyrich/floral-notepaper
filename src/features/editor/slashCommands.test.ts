@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
 import {
   MARKDOWN_SLASH_COMMANDS,
+  applySlashUsage,
   detectSlashTrigger,
   filterSlashCommands,
+  sortSlashCommandsByUsage,
 } from "./slashCommands";
 
 describe("slashCommands", () => {
@@ -24,5 +26,32 @@ describe("slashCommands", () => {
     expect(imgHits.some((item) => item.id === "image")).toBe(true);
     const todoHits = filterSlashCommands(MARKDOWN_SLASH_COMMANDS, "todo");
     expect(todoHits.map((item) => item.id)).toEqual(["todo"]);
+  });
+
+  test("dynamically boosts selected commands by frequency with recency tie-breaker", () => {
+    let usage = applySlashUsage({}, "todo", 1000);
+    // 选过一次待办后，待办立刻跃升第一位
+    expect(sortSlashCommandsByUsage(MARKDOWN_SLASH_COMMANDS, usage)[0]?.id).toBe("todo");
+
+    // 同为 1 次使用时，最近刚选的排最前
+    usage = applySlashUsage(usage, "table", 2000);
+    expect(
+      sortSlashCommandsByUsage(MARKDOWN_SLASH_COMMANDS, usage)
+        .slice(0, 2)
+        .map((i) => i.id),
+    ).toEqual(["table", "todo"]);
+
+    // 再选一次待办（count=2），待办稳居第一
+    usage = applySlashUsage(usage, "todo", 3000);
+    expect(
+      sortSlashCommandsByUsage(MARKDOWN_SLASH_COMMANDS, usage)
+        .slice(0, 2)
+        .map((i) => i.id),
+    ).toEqual(["todo", "table"]);
+
+    // 过滤查询同样遵循动态频次排序
+    const filtered = filterSlashCommands(MARKDOWN_SLASH_COMMANDS, "t", usage);
+    expect(filtered[0]?.id).toBe("todo");
+    expect(filtered[1]?.id).toBe("table");
   });
 });

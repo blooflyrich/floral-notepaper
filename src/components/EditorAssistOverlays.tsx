@@ -59,6 +59,7 @@ export function SelectionFormatBar({ rect, actions, onAction }: SelectionFormatB
 interface SlashCommandPopupProps<T extends string> {
   anchor: { left: number; top: number; height: number } | null;
   items: readonly SlashCommandItem<T>[];
+  usageCounts?: Readonly<Record<string, { count: number }>>;
   activeIndex: number;
   onActiveIndexChange: (index: number) => void;
   onSelect: (item: SlashCommandItem<T>) => void;
@@ -66,12 +67,13 @@ interface SlashCommandPopupProps<T extends string> {
 }
 
 /**
- * v1.8.0 `/` 斜杠快捷插入命令浮窗（借鉴 AFFiNE / Notion）：
- * 在行首或空格后键入 `/` 即刻锚定于光标旁，支持键盘上下回车与触控点选插入图片/录音/待办/提示块/表格/公式。
+ * `/` 斜杠快捷插入命令浮窗：
+ * 在行首或空格后键入 `/` 即刻锚定于光标旁，按个人使用频次自动前置常用项，支持键盘上下回车与触控点选。
  */
 export function SlashCommandPopup<T extends string>({
   anchor,
   items,
+  usageCounts,
   activeIndex,
   onActiveIndexChange,
   onSelect,
@@ -148,7 +150,14 @@ export function SlashCommandPopup<T extends string>({
                 {item.icon}
               </span>
               <div className="min-w-0 flex-1">
-                <div className="text-[12px] font-body font-medium truncate">{item.label}</div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[12px] font-body font-medium truncate">{item.label}</span>
+                  {(usageCounts?.[item.id]?.count ?? 0) > 0 && idx < 2 ? (
+                    <span className="shrink-0 text-[9px] font-body px-1.5 py-[1px] rounded-full bg-bamboo/12 text-bamboo leading-tight">
+                      常用
+                    </span>
+                  ) : null}
+                </div>
                 <div className="text-[10px] text-ink-ghost truncate">{item.hint}</div>
               </div>
             </button>

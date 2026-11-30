@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import { getTagStyleVars, type TagStat } from "../features/tags/tagUtils";
 
 interface TagFilterRibbonProps {
@@ -17,7 +17,7 @@ interface TagFilterRibbonProps {
  * - 单击即刻丝滑切换筛选（再次点击或点「全部」复位），配合 Ctrl/Cmd 或「多选」开关支持多标签交集；
  * - 桌面端滚轮自动横向平顺滚动，移动端单指惯性横滑，胶囊采用中国传统 8 色矿物雅色。
  */
-export function TagFilterRibbon({
+export const TagFilterRibbon = memo(function TagFilterRibbon({
   stats,
   totalNoteCount,
   activeTags,
@@ -149,4 +149,4 @@ export function TagFilterRibbon({
       </div>
     </div>
   );
-}
+});

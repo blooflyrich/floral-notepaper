@@ -88,6 +88,22 @@ describe("UpdateSettingsSection", () => {
     expect(markup).not.toContain("待更新版本：1.0.5");
   });
 
+  test("omits upstream download source and MirrorChyan controls when hideDownloadSource is set", () => {
+    const markup = renderToStaticMarkup(
+      <UpdateSettingsSection
+        initialSettings={settings}
+        initialStatus={status}
+        mode="settingsOnly"
+        hideDownloadSource
+      />,
+    );
+
+    expect(markup).toContain("自动检查更新");
+    expect(markup).toContain("检查频率");
+    expect(markup).not.toContain("下载源");
+    expect(markup).not.toContain("Mirror酱");
+  });
+
   test("preserves non-standard check interval values in the settings UI", () => {
     const markup = renderToStaticMarkup(
       <UpdateSettingsSection

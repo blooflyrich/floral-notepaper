@@ -96,4 +96,13 @@ describe("MarkdownPreview", () => {
     expect(resizedMarkup).toContain("width:72%");
     expect(resizedMarkup).toContain("asset:///notes/images/n1/a.png");
   });
+
+  test("renders task list checkboxes with aligned task list classes", () => {
+    const markup = renderToStaticMarkup(
+      <MarkdownPreview content={"- [ ] 待办事项\n- [x] 已完成事项"} />,
+    );
+    expect(markup).toContain("floral-task-list");
+    expect(markup).toContain("floral-task-item");
+    expect(markup).toContain("floral-task-checkbox");
+  });
 });

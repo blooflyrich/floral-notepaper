@@ -158,8 +158,8 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   const paperTextureOptions = useMemo<Array<{ value: PaperTexture; label: string }>>(
     () => [
       { value: "off", label: t("settings.paperTexture.off", { defaultValue: "素净" }) },
-      { value: "subtle", label: t("settings.paperTexture.subtle", { defaultValue: "轻雅宣纹" }) },
-      { value: "rich", label: t("settings.paperTexture.rich", { defaultValue: "浓郁纤丝" }) },
+      { value: "subtle", label: t("settings.paperTexture.subtle", { defaultValue: "轻雅帘纹" }) },
+      { value: "rich", label: t("settings.paperTexture.rich", { defaultValue: "古雅宣纹" }) },
     ],
     [t],
   );
@@ -295,7 +295,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
                 {t("settings.paperTexture.label", { defaultValue: "宣纸肌理质感" })}
               </label>
               <span className="text-[10px] font-body text-ink-ghost">
-                纸面细纹 · 桑皮纤丝
+                竹帘细纹 · 温润纸光
               </span>
             </div>
             <SlidingButtonGroup
@@ -822,7 +822,9 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             </div>
           )}
 
-          {capabilities.inAppUpdates && <UpdateSettingsSection mode="settingsOnly" />}
+          {capabilities.inAppUpdates && (
+            <UpdateSettingsSection mode="settingsOnly" hideDownloadSource />
+          )}
         </section>
 
         <section className="pt-1 pb-2 px-1">

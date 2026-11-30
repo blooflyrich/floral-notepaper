@@ -55,11 +55,16 @@ import {
   MARKDOWN_SLASH_COMMANDS,
   detectSlashTrigger,
   filterSlashCommands,
+  loadSlashUsage,
   measureTextareaCaret,
+  recordSlashUsage,
   type MarkdownSlashAction,
   type SlashCommandItem,
+  type SlashUsageMap,
 } from "../features/editor/slashCommands";
 import type { PosterNoteInput } from "../features/poster/posterRenderer";
+
+const TEXT_ENCODER = new TextEncoder();
 
 const MARKDOWN_SELECTION_ACTIONS: readonly SelectionFormatAction[] = [
   { id: "bold", label: "B", title: "粗体", className: "font-bold" },
@@ -554,9 +559,15 @@ export function MainWindow({
     anchor: { left: number; top: number; height: number };
   } | null>(null);
   const [mdSlashIndex, setMdSlashIndex] = useState(0);
+  const [mdSlashUsage, setMdSlashUsage] = useState<SlashUsageMap>(() =>
+    loadSlashUsage("markdown"),
+  );
   const mdSlashItems = useMemo(
-    () => (mdSlashMenu ? filterSlashCommands(MARKDOWN_SLASH_COMMANDS, mdSlashMenu.query) : []),
-    [mdSlashMenu],
+    () =>
+      mdSlashMenu
+        ? filterSlashCommands(MARKDOWN_SLASH_COMMANDS, mdSlashMenu.query, mdSlashUsage)
+        : [],
+    [mdSlashMenu, mdSlashUsage],
   );
   /** v1.7.0：顶栏静默同步呼吸微灯状态与浮窗。 */
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
@@ -580,7 +591,6 @@ export function MainWindow({
   /** 新建笔记时选择类型的下拉菜单。 */
   const [newNoteMenuOpen, setNewNoteMenuOpen] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [noteMenu, setNoteMenu] = useState<NoteMenuState | null>(null);
   const [noteMenuClosing, setNoteMenuClosing] = useState(false);
@@ -1031,9 +1041,28 @@ export function MainWindow({
   // 连续输入期间 React 会自动合并这些重计算，停顿时再追上
   const deferredContent = useDeferredValue(content);
 
+  // 分栏模式下对连续敲字增加 90ms 预览节流，避免每个按键都同步跑完整 Remark+KaTeX AST 解析；
+  // 切换笔记、切换视图、勾选待办或缩放图片时 0ms 立即同步。
+  const [splitPreviewContent, setSplitPreviewContent] = useState(content);
+  const splitPreviewNoteIdRef = useRef<string | null>(selectedId);
+  useEffect(() => {
+    const switchedNote = splitPreviewNoteIdRef.current !== selectedId;
+    splitPreviewNoteIdRef.current = selectedId;
+    if (viewMode !== "split" || switchedNote) {
+      setSplitPreviewContent(deferredContent);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSplitPreviewContent(deferredContent);
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [deferredContent, selectedId, viewMode]);
+
+  const effectivePreviewContent = viewMode === "split" ? splitPreviewContent : deferredContent;
+
   const lineCount = useMemo(() => deferredContent.split("\n").length, [deferredContent]);
   const byteSize = useMemo(
-    () => (new TextEncoder().encode(deferredContent).length / 1024).toFixed(1),
+    () => (TEXT_ENCODER.encode(deferredContent).length / 1024).toFixed(1),
     [deferredContent],
   );
   const charCount = useMemo(() => countNoteChars(deferredContent), [deferredContent]);
@@ -1729,6 +1758,8 @@ export function MainWindow({
 
   const saveCurrentNote = useCallback(
     (force = false): Promise<boolean> => {
+      // 普通笔记在高速打字期间防抖回写：任何保存或切笔记动作前先同步冲刷 DOM，确保零丢字
+      richEditorRef.current?.flush();
       const run = saveQueueRef.current.then(() => performSave(force));
       saveQueueRef.current = run.catch(() => undefined);
       return run;
@@ -2771,18 +2802,17 @@ export function MainWindow({
     }
   };
 
-  const handleOpenNoteMenu = (event: MouseEvent<HTMLElement>, noteId: string) => {
+  const handleOpenNoteMenu = useCallback((event: MouseEvent<HTMLElement>, noteId: string) => {
     event.preventDefault();
     event.stopPropagation();
 
     setNoteMenuClosing(false);
-    setHoveredId(noteId);
     setNoteMenu({
       x: event.clientX,
       y: event.clientY,
       noteId,
     });
-  };
+  }, []);
 
   const handleExportNote = async (note: NoteMetadata) => {
     try {
@@ -3595,6 +3625,7 @@ export function MainWindow({
 
   const applyMarkdownSlashCommand = useCallback(
     (item: SlashCommandItem<MarkdownSlashAction>) => {
+      setMdSlashUsage((prev) => recordSlashUsage("markdown", item.id, prev));
       const textarea = contentRef.current;
       const trigger = mdSlashMenu;
       setMdSlashMenu(null);
@@ -3759,15 +3790,23 @@ export function MainWindow({
     document.body.style.userSelect = "none";
     document.body.style.cursor = "col-resize";
 
+    let rafId = 0;
+    let latestX = 0;
     const onMouseMove = (e: globalThis.MouseEvent) => {
-      const newWidth = Math.min(Math.max(e.clientX, 180), 500);
-      setSidebarWidth(newWidth);
+      latestX = e.clientX;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const newWidth = Math.min(Math.max(latestX, 180), 500);
+        setSidebarWidth(newWidth);
+      });
     };
     const onMouseUp = () => setIsResizingSidebar(false);
 
     document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mouseup", onMouseUp);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mouseup", onMouseUp);
       document.body.style.userSelect = "";
@@ -3781,18 +3820,26 @@ export function MainWindow({
     document.body.style.userSelect = "none";
     document.body.style.cursor = "col-resize";
 
+    let rafId = 0;
+    let latestX = 0;
     const onMouseMove = (e: globalThis.MouseEvent) => {
-      const container = splitContainerRef.current;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const ratio = (e.clientX - rect.left) / rect.width;
-      setSplitRatio(Math.min(Math.max(ratio, 0.2), 0.8));
+      latestX = e.clientX;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const container = splitContainerRef.current;
+        if (!container) return;
+        const rect = container.getBoundingClientRect();
+        const ratio = (latestX - rect.left) / rect.width;
+        setSplitRatio(Math.min(Math.max(ratio, 0.2), 0.8));
+      });
     };
     const onMouseUp = () => setIsResizingSplit(false);
 
     document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mouseup", onMouseUp);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mouseup", onMouseUp);
       document.body.style.userSelect = "";
@@ -4059,6 +4106,64 @@ export function MainWindow({
   const handleClose = () => {
     void closeCurrentWindow();
   };
+  const handleClearTags = useCallback(() => setActiveTags([]), []);
+  const handleToggleTagMultiSelect = useCallback(
+    () => setTagMultiSelect((prev) => !prev),
+    [],
+  );
+  const handleSelectNoteRef = useRef(handleSelectNote);
+  handleSelectNoteRef.current = handleSelectNote;
+  const handleTogglePinRef = useRef(handleTogglePin);
+  handleTogglePinRef.current = handleTogglePin;
+  const handleDeleteNoteRef = useRef(handleDeleteNote);
+  handleDeleteNoteRef.current = handleDeleteNote;
+  const handleImageClickRef = useRef(handleImageClick);
+  handleImageClickRef.current = handleImageClick;
+  const handleOpenImageLightboxRef = useRef(handleOpenImageLightbox);
+  handleOpenImageLightboxRef.current = handleOpenImageLightbox;
+
+  const onSidebarSelectNote = useCallback((id: string) => {
+    void handleSelectNoteRef.current(id);
+  }, []);
+  const onSidebarTogglePin = useCallback((id: string) => {
+    void handleTogglePinRef.current(id);
+  }, []);
+  const onSidebarRequestMoveCategory = useCallback((id: string) => {
+    setSwipedNoteId(null);
+    setMobileMoveCategoryNoteId(id);
+  }, []);
+  const onSidebarRequestDelete = useCallback((id: string) => {
+    setSwipedNoteId(null);
+    void handleDeleteNoteRef.current(id);
+  }, []);
+  const onPreviewImageClick = useCallback((src: string) => {
+    handleOpenImageLightboxRef.current(src);
+  }, []);
+  const onPreviewImageEdit = useCallback((src: string) => {
+    void handleImageClickRef.current(src);
+  }, []);
+  const effectivePreviewContentRef = useRef(effectivePreviewContent);
+  effectivePreviewContentRef.current = effectivePreviewContent;
+  const markDirtyRef = useRef(markDirty);
+  markDirtyRef.current = markDirty;
+  const handleContentReadyRef = useRef(handleContentReady);
+  handleContentReadyRef.current = handleContentReady;
+
+  const onPreviewContentChange = useCallback((nextContent: string) => {
+    if (contentValueRef.current !== effectivePreviewContentRef.current) return;
+    contentValueRef.current = nextContent;
+    setContent(nextContent);
+    setSplitPreviewContent(nextContent);
+    markDirtyRef.current();
+  }, []);
+  const onPreviewContentReady = useCallback(() => {
+    if (contentValueRef.current === effectivePreviewContentRef.current) {
+      handleContentReadyRef.current();
+    }
+  }, []);
+
+  const menuTargetNoteId = noteMenu?.noteId ?? null;
+
   const aboutButtonLabel = t("settings.update.title", { defaultValue: "更新" });
   const aboutButtonExpanded = aboutUpdateReminder.showText;
   const aboutButtonTitle = aboutUpdateReminder.hasPendingUpdate
@@ -4074,7 +4179,7 @@ export function MainWindow({
       <div className="relative noise-bg bg-cloud overflow-hidden flex flex-col flex-1">
         <BackgroundLayer config={settingsConfig} />
         <div
-          className={`floral-titlebar relative z-20 flex items-center justify-between h-11 bg-paper/55 backdrop-blur-[1px] border-b border-paper-deep/30 shrink-0 select-none cursor-default ${
+          className={`floral-titlebar relative z-20 flex items-center justify-between h-11 bg-paper/92 border-b border-paper-deep/30 shrink-0 select-none cursor-default ${
             isMacOS ? "pl-20 pr-5" : "pl-5 pr-0"
           }`}
           onMouseDown={handleTitleBarMouseDown}
@@ -4683,43 +4788,6 @@ export function MainWindow({
                     : ""}
                 </span>
                 <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={toggleListLayout}
-                    className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
-                      listLayout === "wall"
-                        ? "text-bamboo bg-bamboo-mist/70"
-                        : "text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50"
-                    }`}
-                    title={listLayout === "wall" ? "切换为目录树清单" : "切换为双列图文卡片墙"}
-                    aria-label={listLayout === "wall" ? "切换为目录树清单" : "切换为双列图文卡片墙"}
-                  >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.1"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      {listLayout === "wall" ? (
-                        <>
-                          <line x1="4" y1="6" x2="20" y2="6" />
-                          <line x1="4" y1="12" x2="20" y2="12" />
-                          <line x1="4" y1="18" x2="20" y2="18" />
-                        </>
-                      ) : (
-                        <>
-                          <rect x="3" y="3" width="7.5" height="9" rx="1.5" />
-                          <rect x="13.5" y="3" width="7.5" height="6" rx="1.5" />
-                          <rect x="3" y="15" width="7.5" height="6" rx="1.5" />
-                          <rect x="13.5" y="12" width="7.5" height="9" rx="1.5" />
-                        </>
-                      )}
-                    </svg>
-                  </button>
                   {listLayout === "list" && allSidebarCategoryPaths.length > 0 && (
                     <button
                       type="button"
@@ -4760,6 +4828,43 @@ export function MainWindow({
                       </svg>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={toggleListLayout}
+                    className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                      listLayout === "wall"
+                        ? "text-bamboo bg-bamboo-mist/70"
+                        : "text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50"
+                    }`}
+                    title={listLayout === "wall" ? "切换为目录树清单" : "切换为双列图文卡片墙"}
+                    aria-label={listLayout === "wall" ? "切换为目录树清单" : "切换为双列图文卡片墙"}
+                  >
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      {listLayout === "wall" ? (
+                        <>
+                          <line x1="4" y1="6" x2="20" y2="6" />
+                          <line x1="4" y1="12" x2="20" y2="12" />
+                          <line x1="4" y1="18" x2="20" y2="18" />
+                        </>
+                      ) : (
+                        <>
+                          <rect x="3" y="3" width="7.5" height="9" rx="1.5" />
+                          <rect x="13.5" y="3" width="7.5" height="6" rx="1.5" />
+                          <rect x="3" y="15" width="7.5" height="6" rx="1.5" />
+                          <rect x="13.5" y="12" width="7.5" height="9" rx="1.5" />
+                        </>
+                      )}
+                    </svg>
+                  </button>
                   <button
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
@@ -4816,8 +4921,8 @@ export function MainWindow({
                 multiSelect={tagMultiSelect}
                 isWallLayout={listLayout === "wall"}
                 onToggleTag={handleToggleTagFilter}
-                onClearTags={() => setActiveTags([])}
-                onToggleMultiSelect={() => setTagMultiSelect((prev) => !prev)}
+                onClearTags={handleClearTags}
+                onToggleMultiSelect={handleToggleTagMultiSelect}
               />
 
               <div
@@ -4836,24 +4941,19 @@ export function MainWindow({
                       </div>
                       {externalFiles.map((file) => {
                         const isSelected = file.id === selectedId;
-                        const isHovered = file.id === hoveredId;
 
                         return (
                           <button
                             key={file.id}
                             onClick={() => void handleSelectExternalFile(file.id)}
-                            onMouseEnter={() => setHoveredId(file.id)}
-                            onMouseLeave={() => setHoveredId(null)}
-                            className={`w-full text-left rounded-xl px-3 py-2.5 transition-all duration-[600ms] cursor-pointer group relative ${
+                            className={`w-full text-left rounded-xl px-3 py-2.5 transition-colors duration-150 cursor-pointer group relative ${
                               isSelected
                                 ? "bg-bamboo-mist/70"
-                                : isHovered
-                                  ? "bg-paper-warm/70"
-                                  : "bg-transparent"
+                                : "bg-transparent hover:bg-paper-warm/70"
                             }`}
                           >
                             <div
-                              className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-bamboo/60 transition-all duration-[600ms] ${
+                              className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-bamboo/60 transition-all duration-150 ${
                                 isSelected ? "h-5 opacity-100" : "h-0 opacity-0"
                               }`}
                             />
@@ -4923,11 +5023,11 @@ export function MainWindow({
                       searchQuery={searchQuery}
                       searchSnippets={searchSnippets}
                       t={t}
-                      onSelectNote={(id) => void handleSelectNote(id)}
+                      onSelectNote={onSidebarSelectNote}
                       onOpenNoteMenu={handleOpenNoteMenu}
-                      onTogglePin={(id) => void handleTogglePin(id)}
+                      onTogglePin={onSidebarTogglePin}
                       onTagClick={handleToggleTagFilter}
-                      onClearTags={() => setActiveTags([])}
+                      onClearTags={handleClearTags}
                     />
                   ) : (
                     <>
@@ -4935,26 +5035,19 @@ export function MainWindow({
                     <PinnedNotesSection
                       notes={pinnedFilteredNotes}
                       selectedId={selectedId}
-                      hoveredId={hoveredId}
+                      hoveredId={menuTargetNoteId}
                       searchQuery={searchQuery}
                       searchSnippets={searchSnippets}
                       imageBaseDir={imageBaseDir ?? undefined}
                       isMobile={isMobile}
                       swipedNoteId={swipedNoteId}
                       onSwipeOpenChange={setSwipedNoteId}
-                      onTogglePin={(id) => void handleTogglePin(id)}
-                      onRequestMoveCategory={(id) => {
-                        setSwipedNoteId(null);
-                        setMobileMoveCategoryNoteId(id);
-                      }}
-                      onRequestDelete={(id) => {
-                        setSwipedNoteId(null);
-                        void handleDeleteNote(id);
-                      }}
+                      onTogglePin={onSidebarTogglePin}
+                      onRequestMoveCategory={onSidebarRequestMoveCategory}
+                      onRequestDelete={onSidebarRequestDelete}
                       t={t}
-                      onSelectNote={(id) => void handleSelectNote(id)}
+                      onSelectNote={onSidebarSelectNote}
                       onOpenNoteMenu={handleOpenNoteMenu}
-                      onHoverNoteChange={setHoveredId}
                     />
                   )}
 
@@ -4964,7 +5057,7 @@ export function MainWindow({
                         tree={sidebarTree}
                         notesByCategory={notesByCategory}
                         selectedId={selectedId}
-                        hoveredId={hoveredId}
+                        hoveredId={menuTargetNoteId}
                         activeCategory={activeCategory}
                         collapsedCategories={collapsedCategories}
                         forceExpandPaths={forceExpandPaths}
@@ -4979,15 +5072,9 @@ export function MainWindow({
                         imageBaseDir={imageBaseDir ?? undefined}
                         swipedNoteId={swipedNoteId}
                         onSwipeOpenChange={setSwipedNoteId}
-                        onTogglePin={(id) => void handleTogglePin(id)}
-                        onRequestMoveCategory={(id) => {
-                          setSwipedNoteId(null);
-                          setMobileMoveCategoryNoteId(id);
-                        }}
-                        onRequestDelete={(id) => {
-                          setSwipedNoteId(null);
-                          void handleDeleteNote(id);
-                        }}
+                        onTogglePin={onSidebarTogglePin}
+                        onRequestMoveCategory={onSidebarRequestMoveCategory}
+                        onRequestDelete={onSidebarRequestDelete}
                         t={t}
                         onToggleCollapse={toggleCategoryCollapse}
                         onToggleFilter={(path) =>
@@ -5022,9 +5109,8 @@ export function MainWindow({
                           setCreatingSubcategoryParent(null);
                           setSubcategoryInputValue("");
                         }}
-                        onSelectNote={(id) => void handleSelectNote(id)}
+                        onSelectNote={onSidebarSelectNote}
                         onOpenNoteMenu={handleOpenNoteMenu}
-                        onHoverNoteChange={setHoveredId}
                       />
                     </div>
                   )}
@@ -5066,7 +5152,7 @@ export function MainWindow({
                             key={note.id}
                             note={note}
                             isSelected={note.id === selectedId}
-                            isHovered={note.id === hoveredId}
+                            isHovered={note.id === menuTargetNoteId}
                             showCategoryBadge={false}
                             snippetOverride={searchSnippets.get(note.id)}
                             highlightQuery={searchQuery}
@@ -5074,19 +5160,12 @@ export function MainWindow({
                             isMobile={isMobile}
                             swipedOpen={swipedNoteId === note.id}
                             onSwipeOpenChange={setSwipedNoteId}
-                            onTogglePin={(id) => void handleTogglePin(id)}
-                            onRequestMoveCategory={(id) => {
-                              setSwipedNoteId(null);
-                              setMobileMoveCategoryNoteId(id);
-                            }}
-                            onRequestDelete={(id) => {
-                              setSwipedNoteId(null);
-                              void handleDeleteNote(id);
-                            }}
+                            onTogglePin={onSidebarTogglePin}
+                            onRequestMoveCategory={onSidebarRequestMoveCategory}
+                            onRequestDelete={onSidebarRequestDelete}
                             t={t}
-                            onSelect={(id) => void handleSelectNote(id)}
+                            onSelect={onSidebarSelectNote}
                             onContextMenu={handleOpenNoteMenu}
-                            onHoverChange={setHoveredId}
                           />
                         ))}
                       </div>
@@ -5811,6 +5890,7 @@ export function MainWindow({
                             ref={richEditorRef}
                             content={content}
                             onChange={(html) => {
+                              contentValueRef.current = html;
                               setContent(html);
                               markDirty();
                             }}
@@ -5835,13 +5915,17 @@ export function MainWindow({
                             value={content}
                             onChange={(event) => {
                               const nextVal = event.target.value;
-                              const prevImgs = (content.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length;
-                              const nextImgs = (nextVal.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length;
+                              const lengthJump = Math.abs(nextVal.length - content.length) > 3;
+                              const coalesce = !lengthJump
+                                ? true
+                                : (content.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length ===
+                                  (nextVal.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length;
                               markdownHistoryRef.current = pushRichHistory(
                                 markdownHistoryRef.current,
                                 nextVal,
-                                { coalesce: prevImgs === nextImgs },
+                                { coalesce },
                               );
+                              contentValueRef.current = nextVal;
                               setContent(nextVal);
                               markDirty();
 
@@ -6009,36 +6093,19 @@ export function MainWindow({
                       >
                         <div className={useGoldenMeasure ? "max-w-[760px] mx-auto w-full" : "w-full"}>
                         <MarkdownPreview
-                          content={deferredContent}
-                          onContentChange={
-                            selectedId
-                              ? (nextContent) => {
-                                  // 仅拦截过期预览的写入，不切换整组复选框的 disabled 状态，
-                                  // 避免延迟预览追上正文之前出现闪烁和键盘焦点丢失。
-                                  if (contentValueRef.current !== deferredContent) return;
-                                  contentValueRef.current = nextContent;
-                                  setContent(nextContent);
-                                  markDirty();
-                                }
-                              : undefined
-                          }
+                          content={effectivePreviewContent}
+                          onContentChange={selectedId ? onPreviewContentChange : undefined}
                           fontSize={settingsConfig?.fontSize ?? 14}
                           renderHtml={
                             settingsConfig?.renderHtmlMarkdown ||
                             /<\s*(?:div|span|table|br|p|center|font|u|mark|img|audio|source|section|blockquote|h[1-6])\b/i.test(
-                              deferredContent,
+                              effectivePreviewContent,
                             )
                           }
                           imageBaseDir={imageBaseDir ?? undefined}
-                          onImageClick={(src) => handleOpenImageLightbox(src)}
-                          onImageEdit={selectedId ? (src) => void handleImageClick(src) : undefined}
-                          onContentReady={() => {
-                            // 延迟预览追上正文之前不要撤罩，避免露出上一篇的预览帧；
-                            // 追上后由共用回调等两个 VSYNC（新帧提交）再撤，不再等大图。
-                            if (contentValueRef.current === deferredContent) {
-                              handleContentReady();
-                            }
-                          }}
+                          onImageClick={onPreviewImageClick}
+                          onImageEdit={selectedId ? onPreviewImageEdit : undefined}
+                          onContentReady={onPreviewContentReady}
                         />
                         </div>
                       </div>
@@ -6508,6 +6575,7 @@ export function MainWindow({
       <SlashCommandPopup<MarkdownSlashAction>
         anchor={!isPlainNote && mdSlashMenu ? mdSlashMenu.anchor : null}
         items={mdSlashItems}
+        usageCounts={mdSlashUsage}
         activeIndex={mdSlashIndex}
         onActiveIndexChange={setMdSlashIndex}
         onClose={() => setMdSlashMenu(null)}

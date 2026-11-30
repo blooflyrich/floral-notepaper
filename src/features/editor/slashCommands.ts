@@ -86,35 +86,150 @@ export function detectSlashTrigger(text: string, caret: number): SlashTrigger | 
   return { start: slashPos, end: caret, query };
 }
 
+export interface SlashUsageEntry {
+  count: number;
+  lastUsedAt: number;
+}
+
+export type SlashUsageMap = Record<string, SlashUsageEntry>;
+export type SlashCommandScope = "markdown" | "plain";
+
+const SLASH_USAGE_STORAGE_PREFIX = "floral-slash-usage-v1:";
+
+export function loadSlashUsage(scope: SlashCommandScope): SlashUsageMap {
+  try {
+    const raw = localStorage.getItem(`${SLASH_USAGE_STORAGE_PREFIX}${scope}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: SlashUsageMap = {};
+    for (const [id, entry] of Object.entries(parsed)) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof (entry as SlashUsageEntry).count === "number" &&
+        Number.isFinite((entry as SlashUsageEntry).count) &&
+        (entry as SlashUsageEntry).count > 0
+      ) {
+        out[id] = {
+          count: Math.floor((entry as SlashUsageEntry).count),
+          lastUsedAt:
+            typeof (entry as SlashUsageEntry).lastUsedAt === "number" &&
+            Number.isFinite((entry as SlashUsageEntry).lastUsedAt)
+              ? (entry as SlashUsageEntry).lastUsedAt
+              : 0,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function applySlashUsage(
+  prev: SlashUsageMap,
+  id: string,
+  now = Date.now(),
+): SlashUsageMap {
+  const existing = prev[id];
+  return {
+    ...prev,
+    [id]: {
+      count: (existing?.count ?? 0) + 1,
+      lastUsedAt: now,
+    },
+  };
+}
+
+export function recordSlashUsage(
+  scope: SlashCommandScope,
+  id: string,
+  prev?: SlashUsageMap,
+  now = Date.now(),
+): SlashUsageMap {
+  const base = prev ?? loadSlashUsage(scope);
+  const next = applySlashUsage(base, id, now);
+  try {
+    localStorage.setItem(`${SLASH_USAGE_STORAGE_PREFIX}${scope}`, JSON.stringify(next));
+  } catch {
+    // 忽略受限存储异常
+  }
+  return next;
+}
+
+/**
+ * 按「使用频次降序 → 最近使用时间降序 → 原始顺序」动态排序斜杠指令：
+ * - 首次选过「待办清单」后（count=1），下次输入 `/` 立刻排在第 1 位；
+ * - 多条指令有相同使用次数时，最近刚用过的排在最前。
+ */
+export function sortSlashCommandsByUsage<T extends string>(
+  commands: readonly SlashCommandItem<T>[],
+  usage?: SlashUsageMap | null,
+): SlashCommandItem<T>[] {
+  if (!usage || Object.keys(usage).length === 0) {
+    return [...commands];
+  }
+  return commands
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const ua = usage[a.item.id];
+      const ub = usage[b.item.id];
+      const countDiff = (ub?.count ?? 0) - (ua?.count ?? 0);
+      if (countDiff !== 0) return countDiff;
+      const recencyDiff = (ub?.lastUsedAt ?? 0) - (ua?.lastUsedAt ?? 0);
+      if (recencyDiff !== 0) return recencyDiff;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.item);
+}
+
 export function filterSlashCommands<T extends string>(
   commands: readonly SlashCommandItem<T>[],
   query: string,
+  usage?: SlashUsageMap | null,
 ): SlashCommandItem<T>[] {
   const q = query.trim().toLowerCase();
-  if (!q) return [...commands];
-  return commands.filter(
-    (item) =>
-      item.label.toLowerCase().includes(q) ||
-      item.hint.toLowerCase().includes(q) ||
-      item.keywords.toLowerCase().includes(q) ||
-      item.id.toLowerCase().includes(q),
-  );
+  const matched = !q
+    ? [...commands]
+    : commands.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          item.hint.toLowerCase().includes(q) ||
+          item.keywords.toLowerCase().includes(q) ||
+          item.id.toLowerCase().includes(q),
+      );
+  return sortSlashCommandsByUsage(matched, usage);
 }
 
-/** 计算 `<textarea>` 指定字符下标在视口中的像素坐标，供浮动格式条与斜杠菜单精准锚定。 */
+let cachedCaretMirror: HTMLDivElement | null = null;
+let cachedCaretMarker: HTMLSpanElement | null = null;
+
+/** 计算 `<textarea>` 指定字符下标在视口中的像素坐标，复用离屏镜像节点减少 DOM 抖动。 */
 export function measureTextareaCaret(
   textarea: HTMLTextAreaElement,
   position: number,
 ): { top: number; left: number; height: number } {
   const rect = textarea.getBoundingClientRect();
   const style = window.getComputedStyle(textarea);
-  const mirror = document.createElement("div");
-  mirror.style.position = "fixed";
-  mirror.style.visibility = "hidden";
-  mirror.style.pointerEvents = "none";
-  mirror.style.whiteSpace = "pre-wrap";
-  mirror.style.wordWrap = "break-word";
-  mirror.style.overflowWrap = "break-word";
+
+  if (!cachedCaretMirror || !cachedCaretMirror.isConnected) {
+    cachedCaretMirror = document.createElement("div");
+    cachedCaretMirror.style.position = "fixed";
+    cachedCaretMirror.style.top = "-9999px";
+    cachedCaretMirror.style.left = "-9999px";
+    cachedCaretMirror.style.visibility = "hidden";
+    cachedCaretMirror.style.pointerEvents = "none";
+    cachedCaretMirror.style.whiteSpace = "pre-wrap";
+    cachedCaretMirror.style.wordWrap = "break-word";
+    cachedCaretMirror.style.overflowWrap = "break-word";
+    cachedCaretMarker = document.createElement("span");
+    cachedCaretMarker.textContent = "\u200b";
+    document.body.appendChild(cachedCaretMirror);
+  }
+  const mirror = cachedCaretMirror;
+  const marker = cachedCaretMarker!;
+
   mirror.style.boxSizing = style.boxSizing;
   mirror.style.width = `${textarea.clientWidth}px`;
   mirror.style.fontFamily = style.fontFamily;
@@ -128,17 +243,12 @@ export function measureTextareaCaret(
   mirror.style.paddingLeft = style.paddingLeft;
   mirror.style.tabSize = style.tabSize;
 
-  const before = textarea.value.slice(0, position);
-  mirror.textContent = before;
-  const marker = document.createElement("span");
-  marker.textContent = "\u200b";
+  mirror.textContent = textarea.value.slice(0, position);
   mirror.appendChild(marker);
-  document.body.appendChild(mirror);
 
   const left = rect.left + marker.offsetLeft - textarea.scrollLeft;
   const top = rect.top + marker.offsetTop - textarea.scrollTop;
   const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6 || 22;
-  document.body.removeChild(mirror);
 
   return {
     top: Math.max(rect.top, Math.min(rect.bottom - lineHeight, top)),

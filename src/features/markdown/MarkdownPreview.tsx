@@ -1,4 +1,13 @@
-import { createContext, useContext, useState, useCallback, useMemo, useLayoutEffect, useRef } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useState,
+  useCallback,
+  useMemo,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import type { InputHTMLAttributes } from "react";
 import { useTranslation } from "react-i18next";
 import Markdown, { defaultUrlTransform } from "react-markdown";
@@ -243,17 +252,39 @@ const staticComponents: Components = {
   strong: ({ children }) => <strong className="font-semibold text-ink">{children}</strong>,
   em: ({ children }) => <em className="italic text-bamboo-light">{children}</em>,
   blockquote: Blockquote,
-  ul: ({ children }) => (
-    <ul className="ml-4 text-ink-soft leading-[1.9] list-disc list-outside marker:text-bamboo/40">
-      {children}
-    </ul>
-  ),
+  ul: ({ children, className }) => {
+    const isTaskList = className?.includes("contains-task-list");
+    return (
+      <ul
+        className={
+          isTaskList
+            ? "floral-task-list my-1.5 pl-0 list-none text-ink-soft leading-[1.9] space-y-0.5"
+            : "ml-4 text-ink-soft leading-[1.9] list-disc list-outside marker:text-bamboo/40"
+        }
+      >
+        {children}
+      </ul>
+    );
+  },
   ol: ({ children }) => (
     <ol className="ml-4 text-ink-soft leading-[1.9] list-decimal list-outside marker:text-bamboo/50 marker:font-mono marker:text-[0.85em]">
       {children}
     </ol>
   ),
-  li: ({ children }) => <li className="text-ink-soft leading-[1.9]">{children}</li>,
+  li: ({ children, className }) => {
+    const isTaskItem = className?.includes("task-list-item");
+    return (
+      <li
+        className={
+          isTaskItem
+            ? "floral-task-item relative pl-[1.65em] text-ink-soft leading-[1.9]"
+            : "text-ink-soft leading-[1.9]"
+        }
+      >
+        {children}
+      </li>
+    );
+  },
   hr: () => (
     <hr className="my-6 border-none h-px bg-gradient-to-r from-transparent via-paper-deep to-transparent" />
   ),
@@ -340,12 +371,12 @@ function TaskCheckbox({
       onChange={(event) => {
         if (typeof offset === "number") onToggle?.(offset, event.target.checked);
       }}
-      className="mr-1.5 accent-bamboo"
+      className="floral-task-checkbox"
     />
   );
 }
 
-export function MarkdownPreview({
+export const MarkdownPreview = memo(function MarkdownPreview({
   content,
   fontSize = 14,
   renderHtml = false,
@@ -626,4 +657,4 @@ export function MarkdownPreview({
       />
     </TaskListContext.Provider>
   );
-}
+});

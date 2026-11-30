@@ -380,17 +380,7 @@ function drawCornerMarks(
   ctx.restore();
 }
 
-function createSeededRandom(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** 在海报纸卡内绘制确定性宣纸微颗粒与手工桑皮纤丝。 */
+/** 在海报纸卡内绘制洁净通透的传统手工宣纸「竹帘细纹 + 竖向水线 + 柔光漫射」。 */
 function drawXuanPaperTexture(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -398,54 +388,46 @@ function drawXuanPaperTexture(
   w: number,
   h: number,
   isDark: boolean,
+  paperDeep: string,
 ) {
   ctx.save();
   drawRoundedRect(ctx, x, y, w, h, 18);
   ctx.clip();
 
-  const rand = createSeededRandom(0x464c4f52); // "FLOR"
-  const areaUnits = Math.max(1, Math.round((w * h) / 60000));
-
-  // 1. 宣纸细颗粒（生宣纸面细纹）
-  const speckCount = Math.min(4800, areaUnits * 210);
-  for (let i = 0; i < speckCount; i += 1) {
-    const sx = x + rand() * w;
-    const sy = y + rand() * h;
-    const size = 0.7 + rand() * 1.3;
-    const warm = rand() > 0.45;
-    if (isDark) {
-      ctx.fillStyle = warm
-        ? `rgba(225, 215, 198, ${(0.018 + rand() * 0.024).toFixed(3)})`
-        : `rgba(0, 0, 0, ${(0.04 + rand() * 0.04).toFixed(3)})`;
-    } else {
-      ctx.fillStyle = warm
-        ? `rgba(128, 102, 70, ${(0.025 + rand() * 0.032).toFixed(3)})`
-        : `rgba(85, 68, 48, ${(0.016 + rand() * 0.022).toFixed(3)})`;
-    }
-    ctx.fillRect(sx, sy, size, size);
+  // 1. 顶部温润漫射天光（让纯色底卡产生真实纸张呼吸感，绝不发灰脏污）
+  const sheen = ctx.createRadialGradient(x + w * 0.5, y, 20, x + w * 0.5, y + h * 0.25, Math.max(w, 640));
+  if (isDark) {
+    sheen.addColorStop(0, "rgba(255, 255, 255, 0.032)");
+    sheen.addColorStop(1, "rgba(255, 255, 255, 0)");
+  } else {
+    sheen.addColorStop(0, "rgba(255, 255, 255, 0.28)");
+    sheen.addColorStop(1, "rgba(255, 255, 255, 0)");
   }
+  ctx.fillStyle = sheen;
+  ctx.fillRect(x, y, w, h);
 
-  // 2. 桑皮短纤丝（柔和微弧）
-  const fiberCount = Math.min(260, areaUnits * 13);
-  ctx.lineCap = "round";
-  for (let i = 0; i < fiberCount; i += 1) {
-    const fx = x + rand() * w;
-    const fy = y + rand() * h;
-    const len = 10 + rand() * 24;
-    const angle = (rand() - 0.5) * Math.PI;
-    const endX = fx + Math.cos(angle) * len;
-    const endY = fy + Math.sin(angle) * len;
-    const ctrlX = (fx + endX) / 2 + (rand() - 0.5) * 6;
-    const ctrlY = (fy + endY) / 2 + (rand() - 0.5) * 6;
-    ctx.beginPath();
-    ctx.moveTo(fx, fy);
-    ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
-    ctx.lineWidth = 0.55 + rand() * 0.55;
-    ctx.strokeStyle = isDark
-      ? `rgba(222, 214, 196, ${(0.032 + rand() * 0.03).toFixed(3)})`
-      : `rgba(120, 96, 66, ${(0.042 + rand() * 0.038).toFixed(3)})`;
-    ctx.stroke();
+  // 2. 手工竹帘细横纹（帘纹，每 6px 一道极清透同色系细线）
+  ctx.save();
+  ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.025)" : paperDeep;
+  ctx.globalAlpha = isDark ? 1 : 0.22;
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  for (let ly = y + 6; ly < y + h; ly += 6) {
+    ctx.moveTo(x, ly);
+    ctx.lineTo(x + w, ly);
   }
+  ctx.stroke();
+
+  // 3. 宣纸传统竖向水线（链线，每 48px 一道极淡竖丝）
+  ctx.globalAlpha = isDark ? 0.65 : 0.14;
+  ctx.lineWidth = 0.6;
+  ctx.beginPath();
+  for (let lx = x + 36; lx < x + w; lx += 48) {
+    ctx.moveTo(lx, y);
+    ctx.lineTo(lx, y + h);
+  }
+  ctx.stroke();
+  ctx.restore();
 
   ctx.restore();
 }
@@ -692,7 +674,7 @@ export async function renderNotePoster(
   ctx.restore();
 
   if (opts.showPaperTexture) {
-    drawXuanPaperTexture(ctx, cardX, outerPad, cardW, cardH, isDark);
+    drawXuanPaperTexture(ctx, cardX, outerPad, cardW, cardH, isDark, theme.paperDeep);
   }
 
   drawRoundedRect(ctx, cardX, outerPad, cardW, cardH, 18);

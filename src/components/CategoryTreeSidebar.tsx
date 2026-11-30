@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -43,7 +43,7 @@ const SWIPE_ACTION_WIDTH = 172;
 interface NoteListCardProps {
   note: NoteMetadata;
   isSelected: boolean;
-  isHovered: boolean;
+  isHovered?: boolean;
   compact?: boolean;
   showCategoryBadge?: boolean;
   snippetOverride?: string;
@@ -58,19 +58,19 @@ interface NoteListCardProps {
   t: TFunction;
   onSelect: (id: string) => void;
   onContextMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
-  onHoverChange: (id: string | null) => void;
+  onHoverChange?: (id: string | null) => void;
 }
 
 /**
- * 侧栏单篇笔记卡片（v1.6.0 升级）：
+ * 侧栏单篇笔记卡片（v1.6.0 / v2.1.0 性能优化）：
  * - 含图笔记右侧自动渲染柔和圆角首图缩略图；
  * - 置顶笔记显示细腻竹青图钉标识；
- * - 移动端支持 Apple Notes / Bear 风格左滑跟手展开「置顶 / 分类 / 删除」操作条。
+ * - 纯 CSS hover 与 React.memo 隔离悬停及打字期整树重渲染，动态按需启用 will-change。
  */
-export function NoteListCard({
+export const NoteListCard = memo(function NoteListCard({
   note,
   isSelected,
-  isHovered,
+  isHovered = false,
   compact = false,
   showCategoryBadge = false,
   snippetOverride,
@@ -85,7 +85,6 @@ export function NoteListCard({
   t,
   onSelect,
   onContextMenu,
-  onHoverChange,
 }: NoteListCardProps) {
   const previewText =
     displayPreview(snippetOverride ?? note.preview) ||
@@ -227,19 +226,18 @@ export function NoteListCard({
         onSelect(note.id);
       }}
       onContextMenu={(event) => onContextMenu(event, note.id)}
-      onMouseEnter={() => onHoverChange(note.id)}
-      onMouseLeave={() => onHoverChange(null)}
       style={
         swipeEnabled
           ? {
+              contain: "layout style",
               transform: `translate3d(${translateX}px, 0, 0)`,
               transition:
                 dragOffset !== null
                   ? "none"
                   : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
-              willChange: "transform",
+              willChange: dragOffset !== null ? "transform" : undefined,
             }
-          : undefined
+          : { contain: "layout style" }
       }
       className={`w-full text-left rounded-xl transition-colors duration-150 ease-out cursor-pointer group relative ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
@@ -442,12 +440,12 @@ export function NoteListCard({
       {cardInner}
     </div>
   );
-}
+});
 
 interface PinnedNotesSectionProps {
   notes: NoteMetadata[];
   selectedId: string | null;
-  hoveredId: string | null;
+  hoveredId?: string | null;
   searchQuery?: string;
   searchSnippets?: Map<string, string>;
   imageBaseDir?: string;
@@ -460,14 +458,14 @@ interface PinnedNotesSectionProps {
   t: TFunction;
   onSelectNote: (id: string) => void;
   onOpenNoteMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
-  onHoverNoteChange: (id: string | null) => void;
+  onHoverNoteChange?: (id: string | null) => void;
 }
 
 /** v1.6.0 置顶笔记独立分组：停驻列表最上方，双端同步。 */
-export function PinnedNotesSection({
+export const PinnedNotesSection = memo(function PinnedNotesSection({
   notes,
   selectedId,
-  hoveredId,
+  hoveredId = null,
   searchQuery,
   searchSnippets,
   imageBaseDir,
@@ -521,7 +519,7 @@ export function PinnedNotesSection({
       </div>
     </div>
   );
-}
+});
 
 interface CategoryBreadcrumbBarProps {
   activeCategory: string;
@@ -602,7 +600,7 @@ interface CategoryTreeSectionProps {
   tree: CategoryNode[];
   notesByCategory: Map<string, NoteMetadata[]>;
   selectedId: string | null;
-  hoveredId: string | null;
+  hoveredId?: string | null;
   activeCategory: string;
   collapsedCategories: Set<string>;
   forceExpandPaths: Set<string>;
@@ -635,17 +633,17 @@ interface CategoryTreeSectionProps {
   onCancelCreateSubcategory: () => void;
   onSelectNote: (id: string) => void;
   onOpenNoteMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
-  onHoverNoteChange: (id: string | null) => void;
+  onHoverNoteChange?: (id: string | null) => void;
 }
 
 /**
  * v1.3.8 / v1.6.0：嵌套式分类目录树（含首图缩略图、置顶标与移动端左滑快捷操作）。
  */
-export function CategoryTreeSection({
+export const CategoryTreeSection = memo(function CategoryTreeSection({
   tree,
   notesByCategory,
   selectedId,
-  hoveredId,
+  hoveredId = null,
   activeCategory,
   collapsedCategories,
   forceExpandPaths,
@@ -965,4 +963,4 @@ export function CategoryTreeSection({
   };
 
   return <div className="space-y-0.5 px-1">{tree.map((node) => renderNode(node))}</div>;
-}
+});

@@ -26,8 +26,11 @@ import {
   PLAIN_SLASH_COMMANDS,
   detectSlashTrigger,
   filterSlashCommands,
+  loadSlashUsage,
+  recordSlashUsage,
   type PlainSlashAction,
   type SlashCommandItem,
+  type SlashUsageMap,
 } from "../editor/slashCommands";
 import {
   SelectionFormatBar,
@@ -54,6 +57,8 @@ export interface RichTextEditorHandle {
   focus: () => void;
   undo: () => boolean;
   redo: () => boolean;
+  /** 立即冲刷尚未回写的防抖打字内容，确保保存或切笔记前零丢字。 */
+  flush: () => void;
 }
 
 const TRAILING_LINE_ATTR = "data-floral-trailing";
@@ -324,10 +329,18 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       anchor: { left: number; top: number; height: number };
     } | null>(null);
     const [slashIndex, setSlashIndex] = useState(0);
+    const [plainSlashUsage, setPlainSlashUsage] = useState<SlashUsageMap>(() =>
+      loadSlashUsage("plain"),
+    );
+    const pendingReadBackTimerRef = useRef<number | null>(null);
+    const pendingReadBackDirtyRef = useRef(false);
 
     const slashItems = useMemo(
-      () => (slashMenu ? filterSlashCommands(PLAIN_SLASH_COMMANDS, slashMenu.query) : []),
-      [slashMenu],
+      () =>
+        slashMenu
+          ? filterSlashCommands(PLAIN_SLASH_COMMANDS, slashMenu.query, plainSlashUsage)
+          : [],
+      [slashMenu, plainSlashUsage],
     );
 
     const updateSelectionBar = useCallback(() => {
@@ -467,8 +480,17 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       [positionToolbarForAudio],
     );
 
+    const cancelPendingReadBack = useCallback(() => {
+      if (pendingReadBackTimerRef.current !== null) {
+        window.clearTimeout(pendingReadBackTimerRef.current);
+        pendingReadBackTimerRef.current = null;
+      }
+      pendingReadBackDirtyRef.current = false;
+    }, []);
+
     const readBack = useCallback(
       (options?: { coalesce?: boolean; recordHistory?: boolean }) => {
+        cancelPendingReadBack();
         const el = divRef.current;
         if (!el) return;
         const lastEl = el.lastElementChild;
@@ -496,8 +518,38 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         lastEmitted.current = { stored, base: imageBaseDir };
         onChange(stored);
       },
-      [imageBaseDir, onChange],
+      [cancelPendingReadBack, imageBaseDir, onChange],
     );
+
+    const flushPendingReadBack = useCallback(() => {
+      if (pendingReadBackDirtyRef.current) {
+        readBack({ coalesce: true, recordHistory: true });
+      }
+    }, [readBack]);
+
+    /** 高频连续输入期间合并 110ms 内的 innerHTML 序列化与父级同步，保持零延迟打字手感。 */
+    const scheduleTypingReadBack = useCallback(() => {
+      pendingReadBackDirtyRef.current = true;
+      if (pendingReadBackTimerRef.current !== null) {
+        window.clearTimeout(pendingReadBackTimerRef.current);
+      }
+      pendingReadBackTimerRef.current = window.setTimeout(() => {
+        pendingReadBackTimerRef.current = null;
+        if (pendingReadBackDirtyRef.current) {
+          pendingReadBackDirtyRef.current = false;
+          readBack({ coalesce: true, recordHistory: true });
+        }
+      }, 110);
+    }, [readBack]);
+
+    useEffect(() => {
+      return () => {
+        if (pendingReadBackTimerRef.current !== null) {
+          window.clearTimeout(pendingReadBackTimerRef.current);
+          pendingReadBackTimerRef.current = null;
+        }
+      };
+    }, []);
 
     const removeMediaElement = useCallback(
       (media: RichMediaElement) => {
@@ -579,21 +631,23 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
 
     const performUndo = useCallback((): boolean => {
       if (disabled) return false;
+      flushPendingReadBack();
       const result = undoRichHistory(historyRef.current);
       if (result.html === null) return false;
       historyRef.current = result.state;
       applySnapshotToDom(result.html);
       return true;
-    }, [applySnapshotToDom, disabled]);
+    }, [applySnapshotToDom, disabled, flushPendingReadBack]);
 
     const performRedo = useCallback((): boolean => {
       if (disabled) return false;
+      flushPendingReadBack();
       const result = redoRichHistory(historyRef.current);
       if (result.html === null) return false;
       historyRef.current = result.state;
       applySnapshotToDom(result.html);
       return true;
-    }, [applySnapshotToDom, disabled]);
+    }, [applySnapshotToDom, disabled, flushPendingReadBack]);
 
     // 全局兜底监听 Ctrl+Z / Ctrl+Y：点击图片悬浮栏「删除」后焦点可能落在编辑区外，
     // 只要当前焦点不在标题栏/搜索框等原生输入框内，就能直接按撤销键恢复图片或录音。
@@ -679,7 +733,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         return;
       }
       clearSelectedMedia();
-      // 仅当正文确实与当前历史栈顶不同（例如切笔记或对端同步拉回新版本）才重置历史栈；
+      cancelPendingReadBack();
       // 若只是 imageBaseDir 延迟就绪或保存后事件回流同一内容，严禁清空撤销历史！
       const currentTop = historyRef.current.stack[historyRef.current.index];
       if (currentTop !== content) {
@@ -764,8 +818,20 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         redo() {
           return performRedo();
         },
+        flush() {
+          flushPendingReadBack();
+        },
       }),
-      [imageBaseDir, disabled, clearSelectedMedia, hydrateAudios, readBack, performUndo, performRedo],
+      [
+        imageBaseDir,
+        disabled,
+        clearSelectedMedia,
+        hydrateAudios,
+        readBack,
+        performUndo,
+        performRedo,
+        flushPendingReadBack,
+      ],
     );
 
     return (
@@ -785,15 +851,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             const nextMediaCount = divRef.current?.querySelectorAll("img, audio").length ?? 0;
             const mediaChanged = nextMediaCount !== mediaCountRef.current;
             mediaCountRef.current = nextMediaCount;
-            // 一旦图片或录音数量变化（如浏览器原生 Backspace/剪切删图），禁止与先前打字合并，
-            // 强制独占一步撤销记录，确保按撤销键可 100% 恢复被删图片。
-            readBack({ coalesce: !mediaChanged, recordHistory: true });
+            if (mediaChanged) {
+              // 一旦图片或录音数量变化（如浏览器原生 Backspace/剪切删图），禁止与先前打字合并，
+              // 强制立即独占一步撤销记录，确保按撤销键可 100% 恢复被删图片。
+              readBack({ coalesce: false, recordHistory: true });
+            } else {
+              scheduleTypingReadBack();
+            }
             detectPlainSlash();
           }}
           onBlur={() => {
             setSelectionBarRect(null);
             setSlashMenu(null);
-            readBack({ coalesce: false, recordHistory: false });
+            flushPendingReadBack();
           }}
           onKeyDown={(event) => {
             if (disabled) return;
@@ -1026,10 +1096,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         <SlashCommandPopup<PlainSlashAction>
           anchor={slashMenu ? slashMenu.anchor : null}
           items={slashItems}
+          usageCounts={plainSlashUsage}
           activeIndex={slashIndex}
           onActiveIndexChange={setSlashIndex}
           onClose={() => setSlashMenu(null)}
           onSelect={(item: SlashCommandItem<PlainSlashAction>) => {
+            setPlainSlashUsage((prev) => recordSlashUsage("plain", item.id, prev));
             const target = slashMenu;
             setSlashMenu(null);
             divRef.current?.focus();

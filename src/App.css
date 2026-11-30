@@ -361,13 +361,73 @@ input::placeholder {
   cursor: default;
 }
 
+/* v2.1.0：Markdown 待办清单勾选框与汉字/英文严格水平居中对齐（全字号 8–30px 与双端一致） */
+.markdown-selectable ul.floral-task-list {
+  list-style: none;
+  margin-left: 0;
+  padding-left: 0;
+}
+.markdown-selectable ul.floral-task-list ul.floral-task-list {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+  margin-left: 1.4em;
+}
+.markdown-selectable li.floral-task-item {
+  position: relative;
+  padding-left: 1.65em;
+}
+.markdown-selectable li.floral-task-item > p:first-child {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.markdown-selectable .floral-task-checkbox {
+  -webkit-appearance: none;
+  appearance: none;
+  position: absolute;
+  left: 0;
+  top: 0.425em;
+  width: 1.05em;
+  height: 1.05em;
+  margin: 0;
+  padding: 0;
+  border-radius: 0.26em;
+  border: 1.5px solid color-mix(in srgb, var(--color-ink-faint) 52%, transparent);
+  background: color-mix(in srgb, var(--color-paper) 78%, var(--color-cloud));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.markdown-selectable .floral-task-checkbox:disabled {
+  cursor: default;
+}
+.markdown-selectable .floral-task-checkbox:not(:disabled):hover {
+  border-color: var(--color-bamboo);
+  background: var(--color-bamboo-mist);
+}
+.markdown-selectable .floral-task-checkbox:not(:disabled):active {
+  transform: scale(0.9);
+}
+.markdown-selectable .floral-task-checkbox:checked {
+  border-color: var(--color-bamboo);
+  background-color: var(--color-bamboo);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.3 6.2L4.9 8.7L9.7 3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 74% 74%;
+}
+
 .markdown-selectable button,
 .markdown-selectable svg {
   -webkit-user-select: none;
   user-select: none;
 }
 
-/* Noise texture overlay for paper feel */
+/* Soft paper sheen (replaced heavy feTurbulence numOctaves=4 filter for clean visuals & 60/120fps scrolling) */
 .noise-bg {
   position: relative;
   isolation: isolate;
@@ -376,9 +436,11 @@ input::placeholder {
   content: "";
   position: absolute;
   inset: 0;
-  opacity: 0.025;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 200px 200px;
+  background-image: radial-gradient(
+    ellipse 90% 60% at 50% 0%,
+    rgba(255, 255, 255, 0.14) 0%,
+    transparent 72%
+  );
   pointer-events: none;
   border-radius: inherit;
   z-index: -1;
@@ -875,7 +937,11 @@ input::placeholder {
 .floral-mobile .overflow-y-auto,
 .floral-mobile .overflow-x-auto {
   -webkit-overflow-scrolling: touch;
-  scroll-behavior: smooth;
+}
+
+/* 列表与瀑布流卡片隔离布局/样式重算范围，降低滚动与编辑期重排开销 */
+.floral-wall-card {
+  contain: layout style;
 }
 
 .floral-mobile .floral-titlebar {
@@ -1179,7 +1245,7 @@ input::placeholder {
   will-change: transform, opacity;
 }
 
-/* v2.0.0：东方宣纸手工肌理质感（程序化微米级纸纹噪点 + 桑皮纤丝，零网络、零滚动重绘开销） */
+/* v2.1.0：洁净通透的宣纸竹帘纹与温润纸光（零灰点、零噪点滤镜、零 mix-blend-mode 滚动重混合开销） */
 .app-window-shell {
   position: relative;
 }
@@ -1190,28 +1256,70 @@ input::placeholder {
   z-index: 9980;
   pointer-events: none;
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23g)' opacity='0.14'/%3E%3Cg fill='none' stroke='%236c5e48' stroke-linecap='round' opacity='0.11'%3E%3Cpath d='M16 34 C38 28, 52 44, 74 39' stroke-width='0.65'/%3E%3Cpath d='M138 20 C156 26, 178 16, 198 25' stroke-width='0.55'/%3E%3Cpath d='M28 118 C46 108, 72 126, 94 114' stroke-width='0.6'/%3E%3Cpath d='M154 96 C176 104, 192 92, 218 102' stroke-width='0.55'/%3E%3Cpath d='M12 192 C36 184, 58 202, 84 190' stroke-width='0.6'/%3E%3Cpath d='M124 176 C148 168, 172 184, 206 172' stroke-width='0.55'/%3E%3Cpath d='M92 64 C104 82, 96 104, 108 122' stroke-width='0.45'/%3E%3Cpath d='M212 132 C202 156, 216 176, 206 204' stroke-width='0.45'/%3E%3C/g%3E%3C/svg%3E");
-  background-repeat: repeat;
-  background-size: 240px 240px;
-  mix-blend-mode: multiply;
-  opacity: 0.45;
-  transition: opacity 260ms ease;
+    radial-gradient(ellipse 90% 70% at 50% 0%, rgba(255, 255, 255, 0.22) 0%, transparent 70%),
+    repeating-linear-gradient(
+      0deg,
+      transparent 0px,
+      transparent 5px,
+      color-mix(in srgb, var(--color-paper-deep) 24%, transparent) 5px,
+      color-mix(in srgb, var(--color-paper-deep) 24%, transparent) 6px
+    );
+  opacity: 0.42;
+  transition: opacity 220ms ease;
 }
 :root[data-theme="dark"] .app-window-shell::after {
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cfilter id='gd'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23gd)' opacity='0.11'/%3E%3Cg fill='none' stroke='%23d8cbb6' stroke-linecap='round' opacity='0.08'%3E%3Cpath d='M16 34 C38 28, 52 44, 74 39' stroke-width='0.6'/%3E%3Cpath d='M138 20 C156 26, 178 16, 198 25' stroke-width='0.5'/%3E%3Cpath d='M28 118 C46 108, 72 126, 94 114' stroke-width='0.55'/%3E%3Cpath d='M154 96 C176 104, 192 92, 218 102' stroke-width='0.5'/%3E%3Cpath d='M12 192 C36 184, 58 202, 84 190' stroke-width='0.55'/%3E%3Cpath d='M124 176 C148 168, 172 184, 206 172' stroke-width='0.5'/%3E%3C/g%3E%3C/svg%3E");
-  mix-blend-mode: screen;
-  opacity: 0.36;
+    radial-gradient(ellipse 90% 70% at 50% 0%, rgba(255, 255, 255, 0.03) 0%, transparent 72%),
+    repeating-linear-gradient(
+      0deg,
+      transparent 0px,
+      transparent 5px,
+      rgba(255, 255, 255, 0.022) 5px,
+      rgba(255, 255, 255, 0.022) 6px
+    );
+  opacity: 0.65;
 }
 :root[data-paper-texture="off"] .app-window-shell::after {
   opacity: 0;
   display: none;
 }
 :root[data-paper-texture="rich"] .app-window-shell::after {
-  opacity: 0.92;
+  background-image:
+    radial-gradient(ellipse 90% 70% at 50% 0%, rgba(255, 255, 255, 0.26) 0%, transparent 68%),
+    repeating-linear-gradient(
+      0deg,
+      transparent 0px,
+      transparent 4px,
+      color-mix(in srgb, var(--color-paper-deep) 34%, transparent) 4px,
+      color-mix(in srgb, var(--color-paper-deep) 34%, transparent) 5px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      transparent 0px,
+      transparent 41px,
+      color-mix(in srgb, var(--color-paper-deep) 22%, transparent) 41px,
+      color-mix(in srgb, var(--color-paper-deep) 22%, transparent) 42px
+    );
+  opacity: 0.62;
 }
 :root[data-theme="dark"][data-paper-texture="rich"] .app-window-shell::after {
-  opacity: 0.72;
+  background-image:
+    radial-gradient(ellipse 90% 70% at 50% 0%, rgba(255, 255, 255, 0.04) 0%, transparent 70%),
+    repeating-linear-gradient(
+      0deg,
+      transparent 0px,
+      transparent 4px,
+      rgba(255, 255, 255, 0.032) 4px,
+      rgba(255, 255, 255, 0.032) 5px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      transparent 0px,
+      transparent 41px,
+      rgba(255, 255, 255, 0.022) 41px,
+      rgba(255, 255, 255, 0.022) 42px
+    );
+  opacity: 0.82;
 }
 
 /* v2.0.0：移动端软键盘弹出态紧凑布局，确保顶栏稳贴状态栏下方、编辑区紧贴键盘无大留白 */
