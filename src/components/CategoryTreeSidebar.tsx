@@ -239,20 +239,20 @@ export const NoteListCard = memo(function NoteListCard({
             }
           : { contain: "layout style" }
       }
-      className={`w-full text-left rounded-xl transition-colors duration-150 ease-out cursor-pointer group relative ${
+      className={`w-full text-left rounded-2xl transition-all duration-150 ease-out cursor-pointer group relative ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
       } ${
         isSelected
           ? swipeEnabled
-            ? "bg-bamboo-mist ring-1 ring-bamboo/20 shadow-[0_1px_2px_var(--color-shadow)]"
-            : "bg-bamboo-mist/90 ring-1 ring-bamboo/18 shadow-[0_1px_2px_var(--color-shadow)]"
+            ? "bg-bamboo-mist/92 ring-1 ring-bamboo/22 shadow-[0_3px_12px_rgba(45,90,61,0.10)]"
+            : "bg-bamboo-mist/88 ring-1 ring-bamboo/20 shadow-[0_2px_10px_rgba(45,90,61,0.08)]"
           : isHovered
             ? swipeEnabled
-              ? "bg-paper-warm"
-              : "bg-paper-warm/85"
+              ? "bg-cloud/90 shadow-[0_2px_8px_var(--color-shadow)]"
+              : "bg-cloud/78 shadow-[0_2px_8px_var(--color-shadow)]"
             : swipeEnabled
-              ? "bg-paper"
-              : "bg-transparent hover:bg-paper-warm/65"
+              ? "floral-apple-card"
+              : "bg-transparent hover:bg-cloud/70"
       }`}
     >
       <div
@@ -364,7 +364,7 @@ export const NoteListCard = memo(function NoteListCard({
   }
 
   return (
-    <div className="relative overflow-hidden rounded-xl">
+    <div className="relative overflow-hidden rounded-2xl">
       <div
         aria-hidden={!revealSwipeActions}
         className="absolute inset-y-0 right-0 flex items-stretch gap-1 pl-2 pr-1 py-0.5 transition-opacity duration-120"

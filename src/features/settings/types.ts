@@ -6,6 +6,8 @@ export type PaperThemeId = "xuan" | "frost" | "bamboo-mist" | "parchment-dark" |
 
 export type PaperTexture = "off" | "subtle" | "rich";
 
+export type DefaultNoteKind = "markdown" | "plain";
+
 export type ReadingWidth = "comfortable" | "full";
 
 export type TileColorMode = "system" | "custom";
@@ -25,6 +27,7 @@ export interface AppConfig {
   theme: ThemeOption;
   paperTheme?: PaperThemeId;
   paperTexture?: PaperTexture;
+  defaultNoteKind?: DefaultNoteKind;
   readingWidth?: ReadingWidth;
   fontSize: number;
   surfaceFontSize: number;

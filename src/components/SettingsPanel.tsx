@@ -17,6 +17,7 @@ import {
 import type {
   AppConfig,
   BackgroundFit,
+  DefaultNoteKind,
   PaperTexture,
   PaperThemeId,
   ReadingWidth,
@@ -155,6 +156,19 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
     ],
     [t],
   );
+  const defaultNoteKindOptions = useMemo<Array<{ value: DefaultNoteKind; label: string }>>(
+    () => [
+      {
+        value: "plain",
+        label: t("settings.defaultNoteKind.plain", { defaultValue: "富文本（普通）" }),
+      },
+      {
+        value: "markdown",
+        label: t("settings.defaultNoteKind.markdown", { defaultValue: "Markdown" }),
+      },
+    ],
+    [t],
+  );
   const paperTextureOptions = useMemo<Array<{ value: PaperTexture; label: string }>>(
     () => [
       { value: "off", label: t("settings.paperTexture.off", { defaultValue: "素净" }) },
@@ -208,7 +222,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
 
       <div className="flex-1 overflow-y-auto scrollbar-hidden px-3.5 py-3.5 space-y-3.5">
         {/* 一、外观与宣纸质感 */}
-        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-3">
+        <section className="floral-apple-card rounded-2xl p-3.5 space-y-3">
           <SectionHeader
             title="外观与宣纸质感"
             subtitle="纸色、肌理与版心实时生效"
@@ -484,11 +498,27 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
         </section>
 
         {/* 二、写作与阅读 */}
-        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-2.5">
+        <section className="floral-apple-card rounded-2xl p-3.5 space-y-2.5">
           <SectionHeader
             title="写作与阅读"
-            subtitle="字号、默认视图与编辑体验"
+            subtitle="默认类型、字号与编辑体验"
           />
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="block text-[11px] font-body text-ink-faint">
+                {t("settings.defaultNoteKind.label", { defaultValue: "默认新建笔记类型" })}
+              </label>
+              <span className="text-[10px] font-body text-ink-ghost">
+                点「+ 新建」默认使用
+              </span>
+            </div>
+            <SlidingButtonGroup
+              options={defaultNoteKindOptions}
+              value={config.defaultNoteKind === "plain" ? "plain" : "markdown"}
+              onChange={(v: DefaultNoteKind) => setConfigValue("defaultNoteKind", v)}
+            />
+          </div>
 
           <div className="space-y-1.5">
             <label className="block text-[11px] font-body text-ink-faint">
@@ -548,7 +578,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
 
         {/* 三、桌面便签、磁贴与快捷键（仅 Windows 桌面端） */}
         {capabilities.desktopFeatures && (
-          <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-2.5">
+          <section className="floral-apple-card rounded-2xl p-3.5 space-y-2.5">
             <SectionHeader
               title="桌面窗口、磁贴与快捷键"
               subtitle="全局呼出、托盘驻留与置顶便签"
@@ -716,7 +746,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
 
         {/* 四、悬浮速记（仅 Android 移动端） */}
         {capabilities.mobile && isFloatingBubbleSupported() && (
-          <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-2.5">
+          <section className="floral-apple-card rounded-2xl p-3.5 space-y-2.5">
             <SectionHeader
               title="悬浮速记与快捷截屏"
               subtitle="随记随开，免弹窗截屏插图"
@@ -762,7 +792,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
         )}
 
         {/* 五、同步、备份与存储 */}
-        <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/30 p-3.5 space-y-3">
+        <section className="floral-apple-card rounded-2xl p-3.5 space-y-3">
           <SectionHeader
             title="同步、备份与存储"
             subtitle="纯本地文件管理 · 局域网端到端加密"

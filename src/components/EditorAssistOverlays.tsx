@@ -117,7 +117,7 @@ export function SlashCommandPopup<T extends string>({
       ref={listRef}
       role="listbox"
       aria-label="斜杠快捷插入菜单"
-      className="animate-menu-enter fixed z-[9991] w-[248px] max-h-[280px] overflow-y-auto rounded-2xl bg-paper/97 backdrop-blur-md border border-paper-deep/70 shadow-[0_14px_38px_rgba(0,0,0,0.2)] p-1.5 select-none"
+      className="animate-menu-enter floral-glass-pill fixed z-[9991] w-[248px] max-h-[280px] overflow-y-auto rounded-2xl p-1.5 select-none"
       style={{ left: `${left}px`, top: `${top}px` }}
       onMouseDown={(e) => e.preventDefault()}
     >

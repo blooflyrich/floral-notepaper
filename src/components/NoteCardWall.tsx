@@ -95,10 +95,10 @@ const WallCard = memo(function WallCard({
         }
       }}
       onContextMenu={(e) => onContextMenu(e, note.id)}
-      className={`floral-wall-card group relative rounded-2xl overflow-hidden text-left border transition-colors duration-150 cursor-pointer flex flex-col ${
+      className={`floral-wall-card group relative rounded-[18px] overflow-hidden text-left border transition-all duration-150 cursor-pointer flex flex-col ${
         isSelected
-          ? "bg-bamboo-mist border-bamboo/45 shadow-[0_3px_12px_var(--color-shadow)]"
-          : "bg-paper-warm/72 border-paper-deep/55 hover:border-bamboo/35 hover:bg-paper-warm shadow-[0_1px_4px_var(--color-shadow)]"
+          ? "bg-bamboo-mist/92 border-bamboo/35 shadow-[0_6px_20px_rgba(45,90,61,0.12)]"
+          : "floral-apple-card hover:border-bamboo/30 hover:shadow-[0_6px_18px_var(--color-shadow)]"
       }`}
     >
       {showCover && (
