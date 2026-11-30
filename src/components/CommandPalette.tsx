@@ -37,6 +37,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onSelectNote: (id: string) => void;
   onNewNote: (kind: "markdown" | "plain") => void;
+  onQuickVoiceRecord?: () => void;
   onImportNote: () => void;
   onExportBackup: () => void;
   onExportPoster?: () => void;
@@ -91,6 +92,7 @@ export function CommandPalette({
   onClose,
   onSelectNote,
   onNewNote,
+  onQuickVoiceRecord,
   onImportNote,
   onExportBackup,
   onExportPoster,
@@ -201,12 +203,23 @@ export function CommandPalette({
         keywords: "backup zip export 备份 导出",
         onRun: onExportBackup,
       },
+      ...(onQuickVoiceRecord
+        ? [
+            {
+              id: "cmd-quick-voice",
+              label: "快速语音速记",
+              hint: "原地开始录音并自动生成语音随记",
+              keywords: "voice audio record mic 语音 录音 速记 麦克风",
+              onRun: onQuickVoiceRecord,
+            },
+          ]
+        : []),
       ...(onExportPoster
         ? [
             {
               id: "cmd-poster",
               label: "生成当前笔记长图海报",
-              hint: "花笺纸墨排版 · 高清 PNG 保存或复制",
+              hint: "素记纸墨排版 · 高清 PNG 保存或复制",
               keywords: "poster share image png 长图 海报 分享 图片",
               onRun: onExportPoster,
             },
@@ -257,6 +270,7 @@ export function CommandPalette({
     onOpenCategories,
     onOpenSettings,
     onOpenTrash,
+    onQuickVoiceRecord,
     onSelectPaperTheme,
     onToggleReadingWidth,
     onTriggerSync,

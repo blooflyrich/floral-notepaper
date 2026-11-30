@@ -1380,8 +1380,8 @@ mod tests {
         let manifest = format!(
             r#"{{
   "schemaVersion": 1,
-  "appId": "com.floral-notepaper.app",
-  "productName": "花笺",
+  "appId": "com.suji.notes",
+  "productName": "素记",
   "channel": "stable",
   "version": "1.0.5",
   "tag": "v1.0.5",
@@ -1448,8 +1448,8 @@ mod tests {
         let manifest = format!(
             r#"{{
   "schemaVersion": 1,
-  "appId": "com.floral-notepaper.app",
-  "productName": "花笺",
+  "appId": "com.suji.notes",
+  "productName": "素记",
   "channel": "stable",
   "version": "1.0.5",
   "tag": "v1.0.5",
@@ -1506,8 +1506,8 @@ mod tests {
         let manifest = format!(
             r#"{{
   "schemaVersion": 1,
-  "appId": "com.floral-notepaper.app",
-  "productName": "花笺",
+  "appId": "com.suji.notes",
+  "productName": "素记",
   "channel": "stable",
   "version": "1.0.5",
   "tag": "v1.0.5",

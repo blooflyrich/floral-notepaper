@@ -155,12 +155,12 @@ export function PosterExportModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="花笺长图海报"
+        aria-label="素记长图海报"
         className="animate-menu-enter w-full max-w-[560px] max-h-full rounded-2xl bg-paper border border-paper-deep/70 shadow-[0_24px_64px_rgba(0,0,0,0.35)] overflow-hidden flex flex-col"
       >
         <div className="flex items-center justify-between px-4 h-12 border-b border-paper-deep/40 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[14px] font-serif font-bold text-ink">花笺长图</span>
+            <span className="text-[14px] font-serif font-bold text-ink">素记长图</span>
             {posterSize && (
               <span className="text-[10px] font-mono text-ink-ghost tabular-nums">
                 {posterSize.width} × {posterSize.height}
@@ -248,7 +248,7 @@ export function PosterExportModal({
                   type="text"
                   value={options.footerText}
                   maxLength={48}
-                  placeholder="例如：@你的署名 · 写于花笺"
+                  placeholder="例如：@你的署名 · 写于素记"
                   onChange={(e) => updateOption("footerText", e.target.value)}
                   className="w-full h-8 px-2.5 rounded-lg bg-paper border border-paper-deep/50 text-[11.5px] text-ink outline-none focus:border-bamboo"
                 />
@@ -309,7 +309,7 @@ export function PosterExportModal({
                           watermarkEnabled: nextEnabled,
                           watermarkText:
                             nextEnabled && !prev.watermarkText.trim()
-                              ? "花笺 · 仅限交流分享"
+                              ? "素记 · 仅限交流分享"
                               : prev.watermarkText,
                         };
                         savePosterOptions(next);
@@ -402,7 +402,7 @@ export function PosterExportModal({
           ) : posterUrl ? (
             <img
               src={posterUrl}
-              alt="花笺长图预览"
+              alt="素记长图预览"
               className={`w-full max-w-[420px] h-auto self-start rounded-xl shadow-md transition-opacity duration-200 ${
                 rendering ? "opacity-60" : "opacity-100"
               }`}

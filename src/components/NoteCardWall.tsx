@@ -69,8 +69,9 @@ const WallCard = memo(function WallCard({
 
   const previewText =
     displayPreview(snippetOverride ?? note.preview) ||
-    t("common.blankNote", { defaultValue: "空白笔记" });
+    (note.hasAudio ? "语音记录" : t("common.blankNote", { defaultValue: "空白笔记" }));
   const showCover = Boolean(coverUrl && !imgFailed);
+  const isVoiceOnlyCard = Boolean(note.hasAudio && !showCover && !displayPreview(snippetOverride ?? note.preview));
   const tags = note.tags ?? [];
   const visibleTags = tags.slice(0, 3);
   const extraTagCount = Math.max(0, tags.length - visibleTags.length);
@@ -150,13 +151,32 @@ const WallCard = memo(function WallCard({
           </button>
         </div>
 
-        <p
-          className={`text-[11px] text-ink-faint leading-relaxed ${
-            showCover ? "line-clamp-2" : "line-clamp-4"
-          }`}
-        >
-          {highlightText(previewText, searchQuery)}
-        </p>
+        {isVoiceOnlyCard ? (
+          <div className="my-1 px-2.5 py-2 rounded-xl bg-bamboo-mist/55 border border-bamboo/15 flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-bamboo/90 text-cloud flex items-center justify-center shrink-0">
+              <svg width="10" height="10" viewBox="0 0 14 14" fill="currentColor" className="translate-x-[0.5px]">
+                <path d="M3 2.1c0-.76.82-1.23 1.48-.85l7.4 4.28a.98.98 0 0 1 0 1.7l-7.4 4.28A.98.98 0 0 1 3 10.66V2.1Z" />
+              </svg>
+            </span>
+            <span className="flex-1 flex items-center gap-[3px] h-4" aria-hidden="true">
+              {[0.38, 0.72, 0.5, 0.95, 0.62, 0.85, 0.42, 0.76, 0.52, 0.68, 0.35].map((h, i) => (
+                <span
+                  key={i}
+                  className="flex-1 rounded-full bg-bamboo/55"
+                  style={{ height: `${Math.round(h * 14)}px` }}
+                />
+              ))}
+            </span>
+          </div>
+        ) : (
+          <p
+            className={`text-[11px] text-ink-faint leading-relaxed ${
+              showCover ? "line-clamp-2" : "line-clamp-4"
+            }`}
+          >
+            {highlightText(previewText, searchQuery)}
+          </p>
+        )}
 
         {visibleTags.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -190,7 +210,21 @@ const WallCard = memo(function WallCard({
         )}
 
         <div className="flex items-center justify-between gap-1 pt-1 mt-0.5 border-t border-paper-deep/30 text-[9.5px] font-mono text-ink-ghost">
-          <span className="tabular-nums shrink-0">{formatShortDate(note.updatedAt)}</span>
+          <div className="flex items-center gap-1 min-w-0">
+            <span className="tabular-nums shrink-0">{formatShortDate(note.updatedAt)}</span>
+            {note.hasAudio ? (
+              <span
+                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/85 text-bamboo font-body text-[9px] shrink-0"
+                title="包含语音录音"
+              >
+                <svg width="8.5" height="8.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                </svg>
+                <span>语音</span>
+              </span>
+            ) : null}
+          </div>
           {note.category ? (
             <span
               className="truncate max-w-[92px] px-1.5 py-[1px] rounded bg-paper-deep/45 font-body text-bamboo/80"

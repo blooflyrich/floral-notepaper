@@ -36,7 +36,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const APP_ID: &str = "com.floral-notepaper.app";
+pub const APP_ID: &str = "com.suji.notes";
 
 pub(super) fn sha256_hex(path: &Path) -> Result<String, std::io::Error> {
     use sha2::{Digest, Sha256};

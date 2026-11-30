@@ -5,8 +5,8 @@
     "feedback": "反饋問題",
     "github": "GitHub",
     "license": "許可證",
-    "productName": "花箋",
-    "summary": "輕量、優雅、現代化的本地便箋工具",
+    "productName": "素記",
+    "summary": "素紙輕記 · 純粹本地",
     "tipPrefix": "您知道嗎：",
     "title": "關於",
     "version": "版本：v{{version}}"

@@ -21,6 +21,7 @@ interface NativeFloatingBridge {
   requestPermission?: () => void;
   collapseToBubble?: () => boolean;
   takePendingQuickNotes?: () => string;
+  takePendingShortcut?: () => string;
   readClipboardImage?: () => string | null;
   shareBackupFile?: (filePath: string) => boolean;
   sharePosterImage?: (filePath: string) => boolean;
@@ -148,6 +149,19 @@ export function collapseToFloatingBubble(): boolean {
     return Boolean(getBridge()?.collapseToBubble?.());
   } catch {
     return false;
+  }
+}
+
+export type AndroidShortcutAction = "quick_voice" | "quick_new_note";
+
+/** v3.0.0：取出 Android 桌面图标长按快捷方式待执行动作（冷启动兜底消费）。 */
+export function takePendingAndroidShortcut(): AndroidShortcutAction | null {
+  try {
+    const raw = getBridge()?.takePendingShortcut?.();
+    if (raw === "quick_voice" || raw === "quick_new_note") return raw;
+    return null;
+  } catch {
+    return null;
   }
 }
 

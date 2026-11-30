@@ -71,6 +71,17 @@ impl AttachmentStore {
             }
             return Ok(fs::read(self.data_dir.join("images").join(rel))?);
         }
+        // v3.0.0：放行 audio/<note_id>/<uuid>.<ext>，供自定义清透宣纸语音条通过 Blob URL 播放，
+        // 彻底绕开 Android WebView asset:// 协议 Range 206 卡死在 0:00 的系统局限。
+        if let Some(rel) = normalized.strip_prefix("audio/") {
+            if rel.is_empty() || rel.ends_with('/') {
+                return Err(DataError::new(
+                    "invalidAttachmentRef",
+                    format!("非法的音频引用: {reference}"),
+                ));
+            }
+            return Ok(fs::read(self.data_dir.join("audio").join(rel))?);
+        }
         let name = normalized.rsplit('/').next().unwrap_or("");
         if !is_safe_file_name(name) {
             return Err(DataError::new(

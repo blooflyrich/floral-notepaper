@@ -264,7 +264,7 @@ pub fn export_backup_zip(
     }
 
     let manifest = serde_json::json!({
-        "app": "花笺 (Floral Notepaper)",
+        "app": "素记 (Suji)",
         "appVersion": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "exportedAt": chrono::Local::now().to_rfc3339(),

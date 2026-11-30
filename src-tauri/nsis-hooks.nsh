@@ -19,15 +19,15 @@
 ; 规则名刻意使用 ASCII：NSIS 传参给 netsh 时的编码不受系统区域设置影响，
 ; 也方便用户用 `netsh advfirewall firewall show rule name=...` 自行核对/删除。
 !macro NSIS_HOOK_POSTINSTALL
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Floral LAN Sync UDP 17320" dir=in action=allow protocol=UDP localport=17320 profile=any'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync UDP 17320" dir=in action=allow protocol=UDP localport=17320 profile=any'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Floral LAN Sync TCP 17321" dir=in action=allow protocol=TCP localport=17321 profile=any'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync TCP 17321" dir=in action=allow protocol=TCP localport=17321 profile=any'
   Pop $0
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Floral LAN Sync UDP 17320"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Suji LAN Sync UDP 17320"'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Floral LAN Sync TCP 17321"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Suji LAN Sync TCP 17321"'
   Pop $0
 !macroend

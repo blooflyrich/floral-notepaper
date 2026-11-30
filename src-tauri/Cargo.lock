@@ -1265,45 +1265,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "floral-notepaper"
-version = "2.4.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "block2",
- "chacha20poly1305",
- "chrono",
- "dirs 6.0.0",
- "keyring",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "raw-window-handle",
- "reqwest 0.12.28",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-cli",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tokio",
- "trash",
- "uuid",
- "webview2-com",
- "windows-core 0.61.2",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4058,6 +4019,45 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "suji"
+version = "3.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "block2",
+ "chacha20poly1305",
+ "chrono",
+ "dirs 6.0.0",
+ "keyring",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "raw-window-handle",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-cli",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "trash",
+ "uuid",
+ "webview2-com",
+ "windows-core 0.61.2",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "swift-rs"

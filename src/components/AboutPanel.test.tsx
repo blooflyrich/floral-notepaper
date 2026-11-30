@@ -29,7 +29,7 @@ describe("AboutPanel", () => {
     const markup = renderToStaticMarkup(<AboutPanel onClose={vi.fn()} />);
 
     expect(markup).toContain("关于");
-    expect(markup).toContain("花笺");
+    expect(markup).toContain("素记");
     expect(markup).toContain("纯本地、无账号、无云端");
     expect(markup).toContain("更新");
     expect(markup).toContain("正在读取更新设置");

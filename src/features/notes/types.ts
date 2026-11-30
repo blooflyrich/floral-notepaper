@@ -20,6 +20,8 @@ export interface NoteMetadata {
   coverImage?: string | null;
   /** v1.9.0 印签（标签）：支持显式增删与正文 `#标签` 自动解析，跨端同步。 */
   tags?: string[];
+  /** v3.0.0 是否包含语音录音（用于列表与瀑布流卡片显示声波徽章）。 */
+  hasAudio?: boolean;
 }
 
 export interface Note extends Omit<NoteMetadata, "preview" | "coverImage"> {

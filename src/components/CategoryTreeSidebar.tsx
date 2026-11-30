@@ -321,6 +321,18 @@ export const NoteListCard = memo(function NoteListCard({
                 defaultValue: "{{count}} 字",
               })}
             </span>
+            {note.hasAudio ? (
+              <span
+                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[9px] font-body bg-bamboo-mist/85 text-bamboo shrink-0"
+                title="包含语音录音"
+              >
+                <svg width="8.5" height="8.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                </svg>
+                <span>语音</span>
+              </span>
+            ) : null}
             {isPlain ? (
               <span
                 className="px-1.5 py-[1px] rounded text-[9px] font-body bg-bamboo/10 text-bamboo/75 shrink-0"

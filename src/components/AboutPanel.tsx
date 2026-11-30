@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { useRuntimeCapabilities } from "../features/platform/capabilities";
 import contributorsData from "../generated/contributors.json";
+import { SujiLogo } from "./SujiLogo";
 
 interface Contributor {
   login: string;
@@ -125,13 +126,11 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
         <section className="floral-apple-card relative rounded-2xl p-4 space-y-3 overflow-hidden">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-bamboo-mist border border-bamboo/35 flex items-center justify-center shrink-0 shadow-xs">
-                <span className="font-serif font-bold text-[19px] text-bamboo leading-none">笺</span>
-              </div>
+              <SujiLogo size={44} className="shrink-0 drop-shadow-[0_3px_8px_rgba(32,58,42,0.14)]" />
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-[18px] font-serif font-bold text-ink tracking-wide leading-tight">
-                    {t("about.productName", { defaultValue: "花笺" })}
+                    {t("about.productName", { defaultValue: "素记" })}
                   </h3>
                   {version && (
                     <span className="px-1.5 py-[2px] rounded-md bg-bamboo/12 text-bamboo text-[10px] font-mono tabular-nums font-medium">
@@ -140,7 +139,7 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
                   )}
                 </div>
                 <p className="text-[11px] text-ink-faint font-body mt-0.5">
-                  Floral Notepaper · {capabilities.mobile ? "Android 端" : "Windows 桌面端"}
+                  Suji · 素纸轻记 · {capabilities.mobile ? "Android 端" : "Windows 桌面端"}
                 </p>
               </div>
             </div>
@@ -269,7 +268,7 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
         </section>
 
         <p className="text-[10px] text-center text-ink-ghost/80 font-body pb-1">
-          Copyright © 2026 Floral Notepaper · MIT License
+          Copyright © 2026 Suji (素记) · MIT License
         </p>
       </div>
 

@@ -47,8 +47,8 @@ export interface PosterOptions {
 }
 
 export const DEFAULT_POSTER_OPTIONS: PosterOptions = {
-  footerText: "由 花笺 · 纯本地笔记 排版生成",
-  sealText: "花笺",
+  footerText: "素记 · 纯粹本地",
+  sealText: "素记",
   sealStyle: "cinnabar",
   watermarkEnabled: false,
   watermarkText: "",

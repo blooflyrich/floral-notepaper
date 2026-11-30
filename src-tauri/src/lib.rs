@@ -255,7 +255,7 @@ fn backup_export(
                 .app_cache_dir()
                 .unwrap_or_else(|_| store.data_dir().to_path_buf());
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            base.join("backups").join(format!("花笺备份-{stamp}.zip"))
+            base.join("backups").join(format!("素记备份-{stamp}.zip"))
         }
     };
     let result = services::backup::export_backup_zip(store.data_dir(), &dest)?;
@@ -296,7 +296,7 @@ fn poster_export_png(
                 .app_cache_dir()
                 .unwrap_or_else(|_| store.data_dir().to_path_buf());
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            base.join("posters").join(format!("花笺长图-{stamp}.png"))
+            base.join("posters").join(format!("素记长图-{stamp}.png"))
         }
     };
     if let Some(parent) = dest.parent() {
@@ -899,7 +899,7 @@ fn flush_attached_console_stdout() {
 fn print_cli_version() {
     let _ = writeln!(
         std::io::stdout(),
-        "floral-notepaper {}",
+        "suji {}",
         env!("CARGO_PKG_VERSION")
     );
     flush_attached_console_stdout();
@@ -909,7 +909,7 @@ fn print_cli_version() {
 fn print_cli_help() {
     let _ = writeln!(
         std::io::stdout(),
-        "floral-notepaper {}\nFloral Notepaper - lightweight local note app\n\nUSAGE:\n    floral-notepaper [OPTIONS]\n\nOPTIONS:\n    -V, --version\n            Print version\n    -h, --help\n            Print help",
+        "suji {}\nSuji - lightweight local note app\n\nUSAGE:\n    suji [OPTIONS]\n\nOPTIONS:\n    -V, --version\n            Print version\n    -h, --help\n            Print help",
         env!("CARGO_PKG_VERSION"),
     );
     flush_attached_console_stdout();
@@ -1169,8 +1169,8 @@ pub fn run() {
             // 否则 create_dir_all/write 会报 "Read-only file system (os error 30)"。
             if let Ok(data_dir) = app.path().app_data_dir() {
                 let _ = std::fs::create_dir_all(&data_dir);
-                std::env::set_var("FLORAL_NOTEPAPER_DATA_DIR", &data_dir);
-                std::env::set_var("FLORAL_NOTEPAPER_CONFIG_DIR", data_dir.join("config"));
+                std::env::set_var("SUJI_DATA_DIR", &data_dir);
+                std::env::set_var("SUJI_CONFIG_DIR", data_dir.join("config"));
                 app_log::init_file_logging(data_dir.clone());
                 app_log::info(format!("Android 数据目录设置为: {data_dir:?}"));
             } else {

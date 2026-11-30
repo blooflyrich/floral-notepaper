@@ -26,8 +26,8 @@ import remarkBreaks from "./remarkBreaks";
 import rehypeTaskLists from "./rehypeTaskLists";
 import { resolveMarkdownImageSrc } from "./imageSrc";
 import { parseImageWidthPercent, updateMarkdownImageWidth } from "./imageResize";
-import { attachAudioDurationFix } from "../media/audioDurationFix";
 import { InlineImageResizeOverlay } from "../../components/InlineImageResizeOverlay";
+import { SujiAudioPlayer } from "../../components/SujiAudioPlayer";
 
 function CodeBlock({ children, language }: { children: React.ReactNode; language?: string }) {
   const { t } = useTranslation();
@@ -518,17 +518,11 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   const components = useMemo<Components>(
     () => ({
       ...staticComponents,
-      // 录音与图片共用同一套相对路径 → asset URL 解析，并静默修复历史 WebM 缺失时长。
-      audio: ({ src, node: _node, ...props }) => (
-        <audio
-          controls
-          preload="metadata"
-          src={resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc)}
-          className="w-full max-w-[420px] my-2 block"
-          ref={(el) => {
-            if (el) attachAudioDurationFix(el);
-          }}
-          {...props}
+      // v3.0.0：统一渲染「清透宣纸语音条」，经内存 Blob URL 播放彻底解决卡在 0:00 的问题。
+      audio: ({ src }) => (
+        <SujiAudioPlayer
+          rawSrc={src ?? ""}
+          fallbackUrl={resolveMarkdownImageSrc(src, imageBaseDir, convertFileSrc)}
         />
       ),
       source: ({ src, node: _node, ...props }) => (

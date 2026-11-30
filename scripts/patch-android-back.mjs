@@ -15,9 +15,9 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const buildDir = process.env.FLORAL_ANDROID_BUILD_DIR || "E:/android-build";
-const pkgDir = "app/src/main/java/com/floral_notepaper/app";
+const pkgDir = "app/src/main/java/com/suji/notes";
 
-const nativeDiagLoggerKotlin = `package com.floral_notepaper.app
+const nativeDiagLoggerKotlin = `package com.suji.notes
 
 import android.content.Context
 import android.util.Log
@@ -118,7 +118,7 @@ object NativeDiagLogger {
 }
 `;
 
-const accessibilityServiceKotlin = `package com.floral_notepaper.app
+const accessibilityServiceKotlin = `package com.suji.notes
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
@@ -196,7 +196,7 @@ class FloralAccessibilityService : AccessibilityService() {
 
     fun isReady(): Boolean = isSupported() && activeService != null
 
-    /** 检测系统设置里是否已开启「花笺快捷截屏」开关（用于区分「未开启」与「已开但被系统休眠暂停」）。 */
+    /** 检测系统设置里是否已开启「素记快捷截屏」开关（用于区分「未开启」与「已开但被系统休眠暂停」）。 */
     fun isEnabledInSystemSettings(context: Context): Boolean {
       return try {
         val enabled = Settings.Secure.getString(
@@ -229,9 +229,9 @@ class FloralAccessibilityService : AccessibilityService() {
         Toast.makeText(
           context,
           if (stalled) {
-            "「花笺快捷截屏」被系统休眠暂停：请先关闭再重新开启一次（建议同时将花笺电池设为不受限制）"
+            "「素记快捷截屏」被系统休眠暂停：请先关闭再重新开启一次（建议同时将素记电池设为不受限制）"
           } else {
-            "请开启「已安装的应用 → 花笺快捷截屏」（三星若置灰：应用信息右上角⋮→允许受限设置）"
+            "请开启「已安装的应用 → 素记快捷截屏」（三星若置灰：应用信息右上角⋮→允许受限设置）"
           },
           Toast.LENGTH_LONG,
         ).show()
@@ -250,7 +250,7 @@ class FloralAccessibilityService : AccessibilityService() {
       }
       val svc = activeService
       if (svc == null) {
-        onFailed("尚未开启「花笺快捷截屏」无障碍服务")
+        onFailed("尚未开启「素记快捷截屏」无障碍服务")
         return
       }
       try {
@@ -315,7 +315,7 @@ class FloralAccessibilityService : AccessibilityService() {
             override fun onFailure(errorCode: Int) {
               val reason = when (errorCode) {
                 ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截屏太频繁，请间隔 1 秒后再试"
-                ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "请重新授权「花笺快捷截屏」"
+                ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "请重新授权「素记快捷截屏」"
                 ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前页面禁止系统截屏（受保护窗口）"
                 else -> "系统截屏失败（代码 $errorCode）"
               }
@@ -333,7 +333,7 @@ class FloralAccessibilityService : AccessibilityService() {
 }
 `;
 
-const floatingMediaPickerKotlin = `package com.floral_notepaper.app
+const floatingMediaPickerKotlin = `package com.suji.notes
 
 import android.Manifest
 import android.app.Activity
@@ -498,7 +498,7 @@ class FloatingMediaPickerActivity : Activity() {
 }
 `;
 
-const screenCaptureServiceKotlin = `package com.floral_notepaper.app
+const screenCaptureServiceKotlin = `package com.suji.notes
 
 import android.app.Activity
 import android.app.Notification
@@ -618,7 +618,7 @@ class ScreenCaptureService : Service() {
     val timeout = Runnable {
       if (finished.compareAndSet(false, true)) {
         cleanupResources()
-        Toast.makeText(this, "截屏超时，建议开启「花笺快捷截屏」无障碍服务", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "截屏超时，建议开启「素记快捷截屏」无障碍服务", Toast.LENGTH_SHORT).show()
         FloatingBubbleService.onScreenshotCancelled()
         stopSelf()
       }
@@ -631,7 +631,7 @@ class ScreenCaptureService : Service() {
   private fun startCaptureForeground() {
     val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val ch = NotificationChannel(CHANNEL_ID, "花笺截屏速记", NotificationManager.IMPORTANCE_LOW)
+      val ch = NotificationChannel(CHANNEL_ID, "素记截屏速记", NotificationManager.IMPORTANCE_LOW)
       ch.setShowBadge(false)
       nm.createNotificationChannel(ch)
     }
@@ -818,12 +818,18 @@ class ScreenCaptureService : Service() {
 }
 `;
 
-const mainActivityKotlin = `package com.floral_notepaper.app
+const mainActivityKotlin = `package com.suji.notes
 
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -905,6 +911,9 @@ class FloatingBubbleBridge(
   fun takePendingQuickNotes(): String = FloatingBubbleStore.takePendingJson(activity)
 
   @JavascriptInterface
+  fun takePendingShortcut(): String = activity.consumePendingShortcut()
+
+  @JavascriptInterface
   fun readClipboardImage(): String = activity.readClipboardImageJson()
 
   @JavascriptInterface
@@ -950,6 +959,117 @@ class FloatingBubbleBridge(
   }
 }
 
+/**
+ * v3.0.0：素记 (Suji) 冷启动原生矢量印徽视图（零文字，叠层素纸 + 右上角竹青折角），
+ * 与桌面/手机应用图标几何完全一致，自动适配深浅五套东方纸色。
+ */
+private class SujiLaunchEmblemView(
+  context: Context,
+  private val theme: FloatingThemePalette,
+) : View(context) {
+  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+  private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+  private val rect = RectF()
+  private val path = Path()
+
+  override fun onDraw(canvas: Canvas) {
+    super.onDraw(canvas)
+    val s = minOf(width, height).toFloat()
+    if (s <= 4f) return
+    val ox = (width - s) / 2f
+    val oy = (height - s) / 2f
+
+    // 1. 圆角温润底座
+    val pad = s * 0.03f
+    rect.set(ox + pad, oy + pad, ox + s - pad, oy + s - pad)
+    val plateR = (s - pad * 2f) * 0.24f
+    fillPaint.shader = LinearGradient(
+      rect.left, rect.top, rect.right, rect.bottom,
+      if (theme.isDark) Color.parseColor("#2A2F2C") else Color.parseColor("#FBF9F4"),
+      if (theme.isDark) Color.parseColor("#1F2422") else Color.parseColor("#ECE6D8"),
+      Shader.TileMode.CLAMP,
+    )
+    canvas.drawRoundRect(rect, plateR, plateR, fillPaint)
+    fillPaint.shader = null
+    strokePaint.color = Color.argb(42, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent))
+    strokePaint.strokeWidth = (s * 0.018f).coerceAtLeast(1f)
+    canvas.drawRoundRect(rect, plateR, plateR, strokePaint)
+
+    // 2. 后层微倾素纸
+    canvas.save()
+    canvas.rotate(-6f, ox + s * 0.45f, oy + s * 0.53f)
+    rect.set(ox + s * 0.22f, oy + s * 0.26f, ox + s * 0.69f, oy + s * 0.82f)
+    fillPaint.color = if (theme.isDark) Color.parseColor("#343B37") else Color.parseColor("#E4DED0")
+    canvas.drawRoundRect(rect, s * 0.08f, s * 0.08f, fillPaint)
+    canvas.restore()
+
+    // 3. 前层主纸（右上角斜折切角）
+    val fx0 = ox + s * 0.28f
+    val fy0 = oy + s * 0.19f
+    val fx1 = ox + s * 0.78f
+    val fy1 = oy + s * 0.82f
+    val fold = s * 0.175f
+    val fr = s * 0.082f
+
+    path.reset()
+    path.moveTo(fx0 + fr, fy0)
+    path.lineTo(fx1 - fold, fy0)
+    path.lineTo(fx1, fy0 + fold)
+    path.lineTo(fx1, fy1 - fr)
+    path.quadTo(fx1, fy1, fx1 - fr, fy1)
+    path.lineTo(fx0 + fr, fy1)
+    path.quadTo(fx0, fy1, fx0, fy1 - fr)
+    path.lineTo(fx0, fy0 + fr)
+    path.quadTo(fx0, fy0, fx0 + fr, fy0)
+    path.close()
+
+    fillPaint.shader = LinearGradient(
+      fx0, fy0, fx1, fy1,
+      if (theme.isDark) Color.parseColor("#3B423E") else Color.WHITE,
+      if (theme.isDark) Color.parseColor("#2E3531") else Color.parseColor("#F5F1E7"),
+      Shader.TileMode.CLAMP,
+    )
+    canvas.drawPath(path, fillPaint)
+    fillPaint.shader = null
+    strokePaint.color = Color.argb(46, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent))
+    strokePaint.strokeWidth = (s * 0.015f).coerceAtLeast(1f)
+    canvas.drawPath(path, strokePaint)
+
+    // 4. 三条极简墨线
+    val lx = fx0 + s * 0.09f
+    val lh = s * 0.036f
+    fillPaint.color = Color.argb(215, Color.red(theme.accent), Color.green(theme.accent), Color.blue(theme.accent))
+    rect.set(lx, fy0 + s * 0.23f, lx + (fx1 - fx0) * 0.36f, fy0 + s * 0.23f + lh)
+    canvas.drawRoundRect(rect, lh / 2f, lh / 2f, fillPaint)
+
+    val softInk = if (theme.isDark) Color.parseColor("#98ADA0") else Color.parseColor("#466853")
+    fillPaint.color = Color.argb(95, Color.red(softInk), Color.green(softInk), Color.blue(softInk))
+    rect.set(lx, fy0 + s * 0.34f, lx + (fx1 - fx0) * 0.62f, fy0 + s * 0.34f + lh * 0.85f)
+    canvas.drawRoundRect(rect, lh / 2f, lh / 2f, fillPaint)
+
+    fillPaint.color = Color.argb(65, Color.red(softInk), Color.green(softInk), Color.blue(softInk))
+    rect.set(lx, fy0 + s * 0.43f, lx + (fx1 - fx0) * 0.48f, fy0 + s * 0.43f + lh * 0.85f)
+    canvas.drawRoundRect(rect, lh / 2f, lh / 2f, fillPaint)
+
+    // 5. 标志性竹青折角
+    val flapR = s * 0.048f
+    path.reset()
+    path.moveTo(fx1 - fold, fy0)
+    path.lineTo(fx1, fy0 + fold)
+    path.lineTo(fx1 - fold + flapR, fy0 + fold)
+    path.quadTo(fx1 - fold, fy0 + fold, fx1 - fold, fy0 + fold - flapR)
+    path.close()
+    fillPaint.shader = LinearGradient(
+      fx1 - fold, fy0, fx1, fy0 + fold,
+      Color.parseColor("#4C9166"),
+      theme.accent,
+      Shader.TileMode.CLAMP,
+    )
+    canvas.drawPath(path, fillPaint)
+    fillPaint.shader = null
+  }
+}
+
 class MainActivity : TauriActivity() {
   private var appWebView: WebView? = null
   private var frameGuard: FrameLayout? = null
@@ -970,6 +1090,8 @@ class MainActivity : TauriActivity() {
   private var pendingEnableOverlay = false
   @Volatile
   private var lastBackHandledMs = 0L
+  @Volatile
+  private var pendingShortcutAction: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     NativeDiagLogger.installUncaughtExceptionHandler(applicationContext)
@@ -990,6 +1112,7 @@ class MainActivity : TauriActivity() {
     armSafetyHide(2200L)
     installBackDispatcherGuard()
     handleIncomingShareIntent(intent)
+    handleShortcutIntent(intent)
     reactivateFloatingBubbleIfEnabled(showImmediately = false)
   }
 
@@ -1031,8 +1154,42 @@ class MainActivity : TauriActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleIncomingShareIntent(intent)
+    handleShortcutIntent(intent)
     FloatingBubbleService.setBubbleVisible(false)
     dispatchPendingQuickNotesToJs()
+  }
+
+  private fun handleShortcutIntent(intent: Intent?) {
+    val action = intent?.action ?: return
+    val mapped = when (action) {
+      ACTION_QUICK_VOICE -> "quick_voice"
+      ACTION_QUICK_NEW_NOTE -> "quick_new_note"
+      else -> return
+    }
+    intent.action = null
+    pendingShortcutAction = mapped
+    NativeDiagLogger.log(this, TAG, "received app shortcut -> $mapped")
+    dispatchPendingShortcutToJs(mapped)
+  }
+
+  fun consumePendingShortcut(): String {
+    val current = pendingShortcutAction ?: return ""
+    pendingShortcutAction = null
+    return current
+  }
+
+  private fun dispatchPendingShortcutToJs(action: String) {
+    ui.post {
+      val view = appWebView ?: return@post
+      if (isFinishing || isDestroyed) return@post
+      view.evaluateJavascript(
+        "(function(){ try { if (window.__sujiShortcut) { return window.__sujiShortcut('$action') === true; } } catch(e){} return false; })()",
+      ) { result ->
+        if (result == "true" && pendingShortcutAction == action) {
+          pendingShortcutAction = null
+        }
+      }
+    }
   }
 
   private fun handleIncomingShareIntent(intent: Intent?) {
@@ -1136,7 +1293,7 @@ class MainActivity : TauriActivity() {
           putExtra(Intent.EXTRA_SUBJECT, file.name)
           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(sendIntent, "保存或分享花笺全量备份"))
+        startActivity(Intent.createChooser(sendIntent, "保存或分享素记全量备份"))
       } catch (err: Throwable) {
         NativeDiagLogger.error(this, TAG, "shareBackupZipFile failed", err)
         Toast.makeText(this, "备份已生成，调起系统分享失败", Toast.LENGTH_SHORT).show()
@@ -1160,7 +1317,7 @@ class MainActivity : TauriActivity() {
           putExtra(Intent.EXTRA_SUBJECT, file.name)
           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(sendIntent, "保存或分享花笺长图"))
+        startActivity(Intent.createChooser(sendIntent, "保存或分享素记长图"))
       } catch (err: Throwable) {
         NativeDiagLogger.error(this, TAG, "sharePosterImageFile failed", err)
         Toast.makeText(this, "长图已生成，调起系统分享失败", Toast.LENGTH_SHORT).show()
@@ -1189,35 +1346,17 @@ class MainActivity : TauriActivity() {
       visibility = View.GONE
     }
 
-    val strokeColor = Color.argb(
-      82,
-      Color.red(theme.accent),
-      Color.green(theme.accent),
-      Color.blue(theme.accent),
-    )
-    val sealBg = GradientDrawable().apply {
-      shape = GradientDrawable.RECTANGLE
-      cornerRadius = dp(18).toFloat()
-      setColor(theme.accentMist)
-      setStroke(dp(1).coerceAtLeast(1), strokeColor)
+    val emblemView = SujiLaunchEmblemView(this, theme).apply {
+      elevation = dp(6).toFloat()
     }
-    val sealGlyph = TextView(this).apply {
-      text = "笺"
-      setTextColor(theme.accent)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-      typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-      gravity = Gravity.CENTER
-      background = sealBg
-      elevation = dp(4).toFloat()
-    }
-    emblemWrap.addView(sealGlyph, LinearLayout.LayoutParams(dp(66), dp(66)))
+    emblemWrap.addView(emblemView, LinearLayout.LayoutParams(dp(74), dp(74)))
 
     val brandTitle = TextView(this).apply {
-      text = "花笺"
+      text = "素记"
       setTextColor(theme.ink)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
       typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-      letterSpacing = 0.22f
+      letterSpacing = 0.24f
       gravity = Gravity.CENTER
     }
     emblemWrap.addView(
@@ -1229,7 +1368,7 @@ class MainActivity : TauriActivity() {
     )
 
     val brandSub = TextView(this).apply {
-      text = "纸墨轻记 · 纯粹本地"
+      text = "素纸轻记 · 纯粹本地"
       setTextColor(
         Color.argb(
           180,
@@ -1719,6 +1858,8 @@ class MainActivity : TauriActivity() {
 
   companion object {
     const val TAG = "FloralFrameGuard"
+    const val ACTION_QUICK_VOICE = "com.suji.notes.ACTION_QUICK_VOICE"
+    const val ACTION_QUICK_NEW_NOTE = "com.suji.notes.ACTION_QUICK_NEW_NOTE"
     @Volatile
     private var activeInstance: WeakReference<MainActivity>? = null
 
@@ -1733,7 +1874,7 @@ class MainActivity : TauriActivity() {
 }
 `;
 
-const floatingServiceKotlin = `package com.floral_notepaper.app
+const floatingServiceKotlin = `package com.suji.notes
 
 import android.Manifest
 import android.animation.ValueAnimator
@@ -1788,6 +1929,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -1811,7 +1954,7 @@ data class FloatingLoadedNoteBody(
 )
 
 /**
- * 直接只读读取花笺本地 metadata.json 与 notes/ 文件，供悬浮窗内「笔记列表」秒开浏览与检索，
+ * 直接只读读取素记本地 metadata.json 与 notes/ 文件，供悬浮窗内「笔记列表」秒开浏览与检索，
  * 写入一律走 FloatingBubbleStore -> MainActivity -> Rust NoteStore，避免并发写冲突。
  */
 object FloatingLocalNoteReader {
@@ -2171,7 +2314,12 @@ private class BubbleButtonView(context: Context) : View(context) {
     strokeCap = Paint.Cap.ROUND
     strokeJoin = Paint.Join.ROUND
   }
-  private val penPath = Path()
+  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = Color.WHITE
+    style = Paint.Style.FILL
+  }
+  private val pagePath = Path()
+  private val flapPath = Path()
 
   init {
     val bg = GradientDrawable(
@@ -2182,23 +2330,53 @@ private class BubbleButtonView(context: Context) : View(context) {
     bg.setStroke((1.5f * dp).toInt().coerceAtLeast(1), Color.parseColor("#E8F0EB"))
     background = bg
     elevation = 6f * dp
-    contentDescription = "花笺速记悬浮球"
+    contentDescription = "素记速记悬浮球"
   }
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    val cx = width / 2f
-    val cy = height / 2f
-    val r = width * 0.23f
-    penPath.reset()
-    penPath.moveTo(cx - r * 0.75f, cy + r * 0.75f)
-    penPath.lineTo(cx - r * 0.55f, cy + r * 0.15f)
-    penPath.lineTo(cx + r * 0.45f, cy - r * 0.85f)
-    penPath.lineTo(cx + r * 0.85f, cy - r * 0.45f)
-    penPath.lineTo(cx - r * 0.15f, cy + r * 0.55f)
-    penPath.close()
-    canvas.drawPath(penPath, strokePaint)
-    canvas.drawLine(cx + r * 0.1f, cy + r * 0.85f, cx + r * 0.9f, cy + r * 0.85f, strokePaint)
+    val w = width.toFloat()
+    val h = height.toFloat()
+    val s = minOf(w, h)
+    // 素记极简折角素纸白标（无文字，与主图标统一视觉基因）
+    val px0 = (w - s * 0.42f) / 2f
+    val py0 = (h - s * 0.50f) / 2f
+    val px1 = px0 + s * 0.42f
+    val py1 = py0 + s * 0.50f
+    val fold = s * 0.14f
+    val r = s * 0.06f
+
+    pagePath.reset()
+    pagePath.moveTo(px0 + r, py0)
+    pagePath.lineTo(px1 - fold, py0)
+    pagePath.lineTo(px1, py0 + fold)
+    pagePath.lineTo(px1, py1 - r)
+    pagePath.quadTo(px1, py1, px1 - r, py1)
+    pagePath.lineTo(px0 + r, py1)
+    pagePath.quadTo(px0, py1, px0, py1 - r)
+    pagePath.lineTo(px0, py0 + r)
+    pagePath.quadTo(px0, py0, px0 + r, py0)
+    pagePath.close()
+
+    strokePaint.strokeWidth = 1.9f * dp
+    canvas.drawPath(pagePath, strokePaint)
+
+    // 实心白色折角
+    flapPath.reset()
+    flapPath.moveTo(px1 - fold, py0)
+    flapPath.lineTo(px1, py0 + fold)
+    flapPath.lineTo(px1 - fold, py0 + fold)
+    flapPath.close()
+    fillPaint.alpha = 235
+    canvas.drawPath(flapPath, fillPaint)
+
+    // 两条简约纸线
+    val lx = px0 + s * 0.08f
+    val ly1 = py0 + s * 0.24f
+    val ly2 = py0 + s * 0.34f
+    strokePaint.strokeWidth = 1.6f * dp
+    canvas.drawLine(lx, ly1, lx + s * 0.16f, ly1, strokePaint)
+    canvas.drawLine(lx, ly2, lx + s * 0.24f, ly2, strokePaint)
   }
 }
 
@@ -2223,7 +2401,7 @@ private class ResizeGripView(context: Context) : View(context) {
   }
 }
 
-/** 自绘四大编辑器图标（图片 / 剪贴板图片 / 音频文件 / 麦克风录音），风格与花笺主编辑器一致。 */
+/** 自绘四大编辑器图标（图片 / 剪贴板图片 / 音频文件 / 麦克风录音），风格与素记主编辑器一致。 */
 private class ToolbarIconView(
   context: Context,
   private val iconType: Int,
@@ -2412,6 +2590,13 @@ class FloatingBubbleService : Service() {
   private var isRecordingAudio: Boolean = false
   private var recTickRunnable: Runnable? = null
 
+  // v3.0.0：悬浮球一级菜单「快速录音」原地胶囊状态
+  private var quickVoicePillView: View? = null
+  private var quickVoiceTimerText: TextView? = null
+  private var quickVoiceDotView: View? = null
+  private var quickVoiceDotAnimator: ValueAnimator? = null
+  private var pendingQuickVoiceAfterMic: Boolean = false
+
   private val ui = Handler(Looper.getMainLooper())
   private var idleDimRunnable: Runnable? = null
   private var snapAnimator: ValueAnimator? = null
@@ -2447,10 +2632,10 @@ class FloatingBubbleService : Service() {
     return START_STICKY
   }
 
-  private fun startAsForeground() {
+  private fun startAsForeground(requireMic: Boolean = false) {
     val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val ch = NotificationChannel(CHANNEL_ID, "花笺速记悬浮球", NotificationManager.IMPORTANCE_LOW)
+      val ch = NotificationChannel(CHANNEL_ID, "素记速记悬浮球", NotificationManager.IMPORTANCE_LOW)
       ch.setShowBadge(false)
       nm.createNotificationChannel(ch)
     }
@@ -2481,8 +2666,8 @@ class FloatingBubbleService : Service() {
 
     val notification = builder
       .setSmallIcon(android.R.drawable.ic_menu_edit)
-      .setContentTitle("花笺悬浮速记已就绪")
-      .setContentText("点击悬浮球可呼出可调大小悬浮窗、截屏插图或录音")
+      .setContentTitle(if (requireMic) "素记正在录音…" else "素记悬浮速记已就绪")
+      .setContentText("点击悬浮球可呼出可调大小悬浮窗、快速录音或无弹窗截屏")
       .setContentIntent(openPi)
       .setOngoing(true)
       .addAction(stopAction)
@@ -2490,14 +2675,24 @@ class FloatingBubbleService : Service() {
 
     try {
       if (Build.VERSION.SDK_INT >= 34) {
-        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        val hasMicPerm = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val fgsType = if (requireMic && hasMicPerm) {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        }
+        startForeground(NOTIFICATION_ID, notification, fgsType)
       } else {
         startForeground(NOTIFICATION_ID, notification)
       }
     } catch (error: Throwable) {
-      NativeDiagLogger.error(this, TAG, "startForeground fallback", error)
+      NativeDiagLogger.error(this, TAG, "startForeground fallback (requireMic=$requireMic)", error)
       try {
-        startForeground(NOTIFICATION_ID, notification)
+        if (Build.VERSION.SDK_INT >= 34) {
+          startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+          startForeground(NOTIFICATION_ID, notification)
+        }
       } catch (_: Throwable) {
       }
     }
@@ -2518,10 +2713,11 @@ class FloatingBubbleService : Service() {
       if (!visible) {
         dismissQuickMenu()
         dismissFloatingCard(restoreBubble = false)
+        dismissQuickVoicePill(restoreBubble = false)
       }
       val v = bubbleView ?: return@post
       if (visible) {
-        if (floatingCardView == null) {
+        if (floatingCardView == null && quickVoicePillView == null) {
           v.visibility = View.VISIBLE
           v.alpha = 1f
           scheduleIdleDim()
@@ -2713,20 +2909,26 @@ class FloatingBubbleService : Service() {
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
     )
     menuCard.addView(
+      makeMenuItem("🎙️", "快速录音", highlight = false) { startQuickVoiceOverlay() },
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = itemGap
+      },
+    )
+    menuCard.addView(
       makeMenuItem("📸", "截图速记", highlight = false) { triggerScreenshotCapture(fromCard = false) },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         topMargin = itemGap
       },
     )
     menuCard.addView(
-      makeMenuItem("⤢", "全屏花笺", highlight = false) { openFullEditorWithDraft() },
+      makeMenuItem("⤢", "全屏素记", highlight = false) { openFullEditorWithDraft() },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         topMargin = itemGap
       },
     )
 
-    val menuWidth = dp(142f)
-    val menuHeightEst = dp(158f)
+    val menuWidth = dp(146f)
+    val menuHeightEst = dp(208f)
     val bubbleSize = dp(48f)
     val onRightHalf = bp.x + bubbleSize / 2 > dm.widthPixels / 2
     val targetX = if (onRightHalf) {
@@ -2769,7 +2971,7 @@ class FloatingBubbleService : Service() {
 
   /**
    * v1.5.1 重做截屏方案（兼容三星 S24U / Android 11–16）：
-   * 1. Android 11+ 已开启「花笺快捷截屏」无障碍服务 → 隐藏悬浮元素 180ms 后直接抓取全屏，零弹窗不黑屏！
+   * 1. Android 11+ 已开启「素记快捷截屏」无障碍服务 → 隐藏悬浮元素 180ms 后直接抓取全屏，零弹窗不黑屏！
    * 2. Android 11+ 未开启无障碍服务 → 不再弹三星反复授权+黑屏的 MediaProjection，而是弹出卡片并展开
    *    轻量引导条（一键去开启无弹窗截屏 / 立刻粘贴系统刚截的图 / 从相册选图）；
    * 3. Android 7–10（API < 30）→ 走带跳黑帧修复的 ScreenCaptureActivity。
@@ -2852,6 +3054,18 @@ class FloatingBubbleService : Service() {
 
   private fun handleMicPermissionResult(granted: Boolean) {
     ui.post {
+      if (pendingQuickVoiceAfterMic) {
+        pendingQuickVoiceAfterMic = false
+        if (granted) {
+          startQuickVoiceOverlay()
+        } else {
+          bubbleView?.visibility = View.VISIBLE
+          bubbleView?.alpha = 1f
+          scheduleIdleDim()
+          Toast.makeText(this, "未授予麦克风权限，无法快速录音", Toast.LENGTH_SHORT).show()
+        }
+        return@post
+      }
       showFloatingNoteCard(showShotGuide = false)
       if (granted) {
         startVoiceRecording()
@@ -2859,6 +3073,229 @@ class FloatingBubbleService : Service() {
         Toast.makeText(this, "未授予麦克风权限，无法录音", Toast.LENGTH_SHORT).show()
       }
     }
+  }
+
+  private fun defaultVoiceNoteTitle(): String {
+    return try {
+      "语音随记 " + SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
+    } catch (_: Throwable) {
+      "语音随记"
+    }
+  }
+
+  /**
+   * v3.0.0：悬浮球一级菜单「快速录音」——留在当前应用上方弹出轻盈录音胶囊，
+   * 支持随时取消、展开悬浮窗补充文字/截屏，或一键静默保存为新语音随记。
+   */
+  private fun startQuickVoiceOverlay() {
+    dismissQuickMenu()
+    if (isRecordingAudio && quickVoicePillView != null) return
+    if (isRecordingAudio) stopVoiceRecording(save = true)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+      checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+    ) {
+      pendingQuickVoiceAfterMic = true
+      bubbleView?.visibility = View.GONE
+      cancelIdleDim()
+      FloatingMediaPickerActivity.requestMic(this)
+      return
+    }
+
+    dismissFloatingCard(restoreBubble = false)
+    bubbleView?.visibility = View.GONE
+    cancelIdleDim()
+    startAsForeground(requireMic = true)
+    if (!startVoiceRecording(showToast = false)) {
+      bubbleView?.visibility = View.VISIBLE
+      bubbleView?.alpha = 1f
+      scheduleIdleDim()
+      return
+    }
+    showQuickVoicePill()
+  }
+
+  private fun showQuickVoicePill() {
+    dismissQuickVoicePill(restoreBubble = false)
+    val wm = windowManager ?: return
+    val th = FloatingBubbleStore.loadThemePalette(this)
+    val pillBgColor = (th.paper and 0x00FFFFFF) or 0xF7000000.toInt()
+
+    val root = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(dp(16f), dp(14f), dp(16f), dp(13f))
+      background = GradientDrawable().apply {
+        setColor(pillBgColor)
+        cornerRadius = dp(22f).toFloat()
+        setStroke(dp(1f).coerceAtLeast(1), th.paperDeep)
+      }
+      elevation = dp(14f).toFloat()
+      alpha = 0f
+      translationY = dp(16f).toFloat()
+    }
+
+    // 顶部状态行：呼吸朱砂红点 + 正在录音 + 实时计时器
+    val topRow = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    val dot = View(this).apply {
+      background = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.parseColor("#D93829"))
+      }
+    }
+    quickVoiceDotView = dot
+    topRow.addView(dot, LinearLayout.LayoutParams(dp(9f), dp(9f)))
+
+    topRow.addView(
+      TextView(this).apply {
+        text = "素记 · 正在录音"
+        setTextColor(th.ink)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(8f), 0, 0, 0)
+      },
+      LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+    )
+
+    val timerView = TextView(this).apply {
+      text = "00:00"
+      setTextColor(Color.parseColor("#D93829"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+      typeface = Typeface.MONOSPACE
+    }
+    quickVoiceTimerText = timerView
+    topRow.addView(timerView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    root.addView(topRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    // 操作按钮行：取消 / 展开补充 / 保存
+    val btnRow = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(0, dp(12f), 0, 0)
+    }
+    fun makePillAction(label: String, bgColor: Int, textColor: Int, weight: Float, onClick: () -> Unit): TextView {
+      return TextView(this).apply {
+        text = label
+        setTextColor(textColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+        background = GradientDrawable().apply {
+          setColor(bgColor)
+          cornerRadius = dp(12f).toFloat()
+        }
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight)
+      }
+    }
+
+    val cancelBtn = makePillAction("取消", th.paperWarm, th.inkSoft, 0.9f) {
+      finishQuickVoiceOverlay("cancel")
+    }
+    val expandBtn = makePillAction("展开补充", th.accentMist, th.accent, 1.15f) {
+      finishQuickVoiceOverlay("expand")
+    }.apply {
+      (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(8f)
+    }
+    val saveBtn = makePillAction("✓ 保存", th.accent, Color.WHITE, 1.05f) {
+      finishQuickVoiceOverlay("save")
+    }.apply {
+      (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(8f)
+    }
+
+    btnRow.addView(cancelBtn)
+    btnRow.addView(expandBtn)
+    btnRow.addView(saveBtn)
+    root.addView(btnRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    val dm = resources.displayMetrics
+    val pillW = (dm.widthPixels - dp(32f)).coerceAtMost(dp(320f)).coerceAtLeast(dp(260f))
+    val params = WindowManager.LayoutParams(
+      pillW,
+      WindowManager.LayoutParams.WRAP_CONTENT,
+      overlayWindowType(),
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+      y = dp(92f)
+    }
+
+    try {
+      wm.addView(root, params)
+      quickVoicePillView = root
+      root.animate().alpha(1f).translationY(0f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start()
+      quickVoiceDotAnimator?.cancel()
+      quickVoiceDotAnimator = ValueAnimator.ofFloat(1f, 0.25f, 1f).apply {
+        duration = 1100L
+        repeatCount = ValueAnimator.INFINITE
+        addUpdateListener { anim ->
+          quickVoiceDotView?.alpha = anim.animatedValue as Float
+        }
+        start()
+      }
+    } catch (err: Throwable) {
+      NativeDiagLogger.error(this, TAG, "showQuickVoicePill failed", err)
+      finishQuickVoiceOverlay("cancel")
+    }
+  }
+
+  private fun dismissQuickVoicePill(restoreBubble: Boolean) {
+    quickVoiceDotAnimator?.cancel()
+    quickVoiceDotAnimator = null
+    quickVoiceDotView = null
+    quickVoiceTimerText = null
+    val view = quickVoicePillView
+    quickVoicePillView = null
+    if (view != null) {
+      try { windowManager?.removeView(view) } catch (_: Throwable) {}
+    }
+    if (restoreBubble && floatingCardView == null) {
+      bubbleView?.visibility = View.VISIBLE
+      bubbleView?.alpha = 1f
+      scheduleIdleDim()
+    }
+  }
+
+  private fun finishQuickVoiceOverlay(mode: String) {
+    if (mode == "cancel") {
+      stopVoiceRecording(save = false, addToDraft = false)
+      startAsForeground(requireMic = false)
+      dismissQuickVoicePill(restoreBubble = true)
+      Toast.makeText(this, "已取消录音", Toast.LENGTH_SHORT).show()
+      return
+    }
+    val audioPath = stopVoiceRecording(save = true, addToDraft = false)
+    startAsForeground(requireMic = false)
+    if (audioPath == null) {
+      dismissQuickVoicePill(restoreBubble = true)
+      Toast.makeText(this, "录音为空，未保存", Toast.LENGTH_SHORT).show()
+      return
+    }
+    if (mode == "expand") {
+      dismissQuickVoicePill(restoreBubble = false)
+      if (draftTitle.isBlank()) draftTitle = defaultVoiceNoteTitle()
+      draftAudios.add(audioPath)
+      showFloatingNoteCard(showShotGuide = false)
+      return
+    }
+    // mode == "save"：原地静默入库，不离开当前应用
+    dismissQuickVoicePill(restoreBubble = true)
+    FloatingBubbleStore.enqueueQuickNote(
+      context = this,
+      targetNoteId = null,
+      updateMode = null,
+      title = defaultVoiceNoteTitle(),
+      text = "",
+      imagePaths = emptyList(),
+      audioPaths = listOf(audioPath),
+      openEditor = false,
+    )
+    MainActivity.tryDispatchPendingQuickNotes()
+    Toast.makeText(this, "已保存语音随记 ✓", Toast.LENGTH_SHORT).show()
   }
 
   /** 在悬浮窗内直接从 Android 剪贴板粘贴图片（兼容三星截屏后自动入剪贴板）。 */
@@ -2919,8 +3356,9 @@ class FloatingBubbleService : Service() {
     startVoiceRecording()
   }
 
-  private fun startVoiceRecording() {
-    if (isRecordingAudio) return
+  private fun startVoiceRecording(showToast: Boolean = true): Boolean {
+    if (isRecordingAudio) return true
+    startAsForeground(requireMic = true)
     val outFile = File(cacheDir, "float_rec_\${System.currentTimeMillis()}.m4a")
     try {
       val recorder = if (Build.VERSION.SDK_INT >= 31) {
@@ -2943,15 +3381,19 @@ class FloatingBubbleService : Service() {
       isRecordingAudio = true
       updateMicButtonUi()
       startRecordingTimer()
-      Toast.makeText(this, "开始录音，再次点击麦克风结束", Toast.LENGTH_SHORT).show()
+      if (showToast) {
+        Toast.makeText(this, "开始录音，再次点击麦克风结束", Toast.LENGTH_SHORT).show()
+      }
+      return true
     } catch (err: Throwable) {
       NativeDiagLogger.error(this, TAG, "startVoiceRecording failed", err)
       try { outFile.delete() } catch (_: Throwable) {}
       Toast.makeText(this, "启动录音失败，请检查麦克风权限", Toast.LENGTH_SHORT).show()
+      return false
     }
   }
 
-  private fun stopVoiceRecording(save: Boolean) {
+  private fun stopVoiceRecording(save: Boolean, addToDraft: Boolean = true): String? {
     recTickRunnable?.let { ui.removeCallbacks(it); recTickRunnable = null }
     val recorder = mediaRecorder
     val file = activeRecordingFile
@@ -2965,12 +3407,16 @@ class FloatingBubbleService : Service() {
     }
     updateMicButtonUi()
     if (save && file != null && file.exists() && file.length() > 0L) {
-      draftAudios.add(file.absolutePath)
-      refreshAttachmentsStrip()
-      Toast.makeText(this, "录音已添加 ✓", Toast.LENGTH_SHORT).show()
+      if (addToDraft) {
+        draftAudios.add(file.absolutePath)
+        refreshAttachmentsStrip()
+        Toast.makeText(this, "录音已添加 ✓", Toast.LENGTH_SHORT).show()
+      }
+      return file.absolutePath
     } else if (file != null) {
       try { file.delete() } catch (_: Throwable) {}
     }
+    return null
   }
 
   private fun startRecordingTimer() {
@@ -2979,8 +3425,10 @@ class FloatingBubbleService : Service() {
       override fun run() {
         if (!isRecordingAudio) return
         val secs = ((System.currentTimeMillis() - recordingStartedAtMs) / 1000L).coerceAtLeast(0L)
-        micTimerText?.text = String.format(Locale.US, "%02d:%02d", secs / 60, secs % 60)
-        ui.postDelayed(this, 500L)
+        val formatted = String.format(Locale.US, "%02d:%02d", secs / 60, secs % 60)
+        micTimerText?.text = formatted
+        quickVoiceTimerText?.text = formatted
+        ui.postDelayed(this, 300L)
       }
     }
     recTickRunnable = tick
@@ -3108,7 +3556,7 @@ class FloatingBubbleService : Service() {
     )
 
     val hTitle = TextView(this).apply {
-      text = "花笺悬浮窗"
+      text = "素记悬浮窗"
       setTextColor(th.inkSoft)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.DEFAULT_BOLD
@@ -3352,9 +3800,9 @@ class FloatingBubbleService : Service() {
     }
     shotGuide.addView(TextView(this).apply {
       text = if (shotStalled) {
-        "「花笺快捷截屏」系统开关已开但被系统休眠暂停：关闭再重开一次即可恢复（建议把花笺电池设为不受限制），也可直接贴刚截的图。"
+        "「素记快捷截屏」系统开关已开但被系统休眠暂停：关闭再重开一次即可恢复（建议把素记电池设为不受限制），也可直接贴刚截的图。"
       } else {
-        "免弹窗不黑屏截屏（兼容三星 S24U）：开启「花笺快捷截屏」一次授权即可永久一键截屏，也可直接贴系统刚截的图。"
+        "免弹窗不黑屏截屏（兼容三星 S24U）：开启「素记快捷截屏」一次授权即可永久一键截屏，也可直接贴系统刚截的图。"
       }
       setTextColor(th.inkSoft)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
@@ -3688,7 +4136,7 @@ class FloatingBubbleService : Service() {
     headerTitleText?.text = when {
       isAppend -> "追加到已有笔记"
       isReplace -> "编辑已有笔记"
-      else -> "花笺悬浮窗"
+      else -> "素记悬浮窗"
     }
     saveBtnText?.text = when {
       isAppend -> "追加保存"
@@ -4099,7 +4547,7 @@ class FloatingBubbleService : Service() {
     draftAudios.clear()
     dismissFloatingCard(restoreBubble = true)
     MainActivity.tryDispatchPendingQuickNotes()
-    Toast.makeText(this, if (targetId != null) "已更新原笔记 ✓" else "已保存至花笺 ✓", Toast.LENGTH_SHORT).show()
+    Toast.makeText(this, if (targetId != null) "已更新原笔记 ✓" else "已保存至素记 ✓", Toast.LENGTH_SHORT).show()
   }
 
   private fun openFullEditorWithDraft() {
@@ -4182,7 +4630,7 @@ class FloatingBubbleService : Service() {
 
   private fun dismissTemporarilyByDrag() {
     FloatingBubbleStore.setTemporarilyDismissed(this, true)
-    Toast.makeText(this, "已关闭悬浮球，下次打开花笺时自动恢复", Toast.LENGTH_SHORT).show()
+    Toast.makeText(this, "已关闭悬浮球，下次打开素记时自动恢复", Toast.LENGTH_SHORT).show()
     stopSelf()
   }
 
@@ -4224,6 +4672,7 @@ class FloatingBubbleService : Service() {
     cancelIdleDim()
     snapAnimator?.cancel()
     dismissQuickMenu()
+    dismissQuickVoicePill(restoreBubble = false)
     dismissFloatingCard(restoreBubble = false)
     hideTrashZone()
     bubbleView?.let {
@@ -4237,7 +4686,7 @@ class FloatingBubbleService : Service() {
     private const val TAG = "FloralFloatingBubble"
     private const val CHANNEL_ID = "floral_quick_bubble"
     private const val NOTIFICATION_ID = 17322
-    private const val ACTION_STOP = "com.floral_notepaper.app.ACTION_STOP_FLOATING"
+    private const val ACTION_STOP = "com.suji.notes.ACTION_STOP_FLOATING"
     private const val EXTRA_SHOW_BUBBLE = "show_bubble"
     private const val PAGE_EDITOR = 0
     private const val PAGE_LIST = 1
@@ -4310,7 +4759,7 @@ class FloatingBubbleService : Service() {
 }
 `;
 
-const floatingImageEditorKotlin = `package com.floral_notepaper.app
+const floatingImageEditorKotlin = `package com.suji.notes
 
 import android.content.Context
 import android.graphics.Bitmap

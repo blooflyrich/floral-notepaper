@@ -1,10 +1,10 @@
 [package]
-name = "floral-notepaper"
-version = "2.4.0"
-description = "A lightweight cross-platform desktop note app"
-authors = ["Achilng"]
+name = "suji"
+version = "3.0.0"
+description = "Suji - lightweight local-first cross-platform note app"
+authors = ["Suji Contributors"]
 edition = "2021"
-default-run = "floral-notepaper"
+default-run = "suji"
 
 [features]
 # Android 打包必须启用：让 Tauri 用内嵌的 tauri:// 协议加载 assets，而不是连 devUrl(localhost:1420)。
@@ -17,7 +17,7 @@ custom-protocol = ["tauri/custom-protocol"]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "floral_notepaper_lib"
+name = "suji_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

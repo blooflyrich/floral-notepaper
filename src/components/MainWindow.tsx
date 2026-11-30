@@ -103,8 +103,13 @@ import {
   isFloatingBubbleSupported,
   quickTextToPlainHtml,
   readClipboardImageFiles,
+  takePendingAndroidShortcut,
   takePendingQuickNotes,
+  type AndroidShortcutAction,
 } from "../features/platform/floatingBubble";
+import { useMobileRubberBand } from "../features/platform/useMobileRubberBand";
+import { RecordingPill } from "./RecordingPill";
+import { SujiLogo } from "./SujiLogo";
 import {
   createNote,
   createCategory,
@@ -2424,7 +2429,21 @@ export function MainWindow({
    * 出现 window.__floralBack 被短暂 delete 导致误退回桌面的竞态。
    */
   const backHandlerRef = useRef<() => boolean>(() => false);
+  const recordingGuardRef = useRef<{ isRecording: boolean; elapsedMs: number; cancel: () => void }>({
+    isRecording: false,
+    elapsedMs: 0,
+    cancel: () => {},
+  });
   backHandlerRef.current = () => {
+    if (recordingGuardRef.current.isRecording) {
+      if (recordingGuardRef.current.elapsedMs < 3000) {
+        recordingGuardRef.current.cancel();
+        showToast("已取消录音", "info");
+      } else {
+        showToast("正在录音中，请点击底部「完成」或「取消」", "info");
+      }
+      return true;
+    }
     if (imageEditSession) { setImageEditSession(null); return true; }
     if (posterNote) { setPosterNote(null); return true; }
     if (quickTagNoteId) { setQuickTagNoteId(null); return true; }
@@ -3546,9 +3565,27 @@ export function MainWindow({
   );
 
   const recorder = useAudioRecorder();
+  const [recordingMode, setRecordingMode] = useState<"append_note" | "quick_new">("append_note");
+  const recordingModeRef = useRef<"append_note" | "quick_new">("append_note");
+  recordingModeRef.current = recordingMode;
+
+  recordingGuardRef.current = {
+    isRecording: recorder.isRecording,
+    elapsedMs: recorder.elapsedMs,
+    cancel: recorder.cancel,
+  };
+
   useEffect(() => {
     if (recorder.error) showToast(recorder.error, "error");
   }, [recorder.error]);
+
+  const mobileListScrollRef = useRef<HTMLDivElement>(null);
+  const mobileListContentRef = useRef<HTMLDivElement>(null);
+  useMobileRubberBand({
+    enabled: isMobile && mobilePane === "list",
+    scrollRef: mobileListScrollRef,
+    contentRef: mobileListContentRef,
+  });
 
   /** 两类笔记都能插入录音：普通笔记内联 <audio>，Markdown 笔记插入独立 HTML 块。 */
   const insertAudioPaths = useCallback(
@@ -3608,22 +3645,141 @@ export function MainWindow({
     [selectedId, ensureNoteSaved, insertAudioPaths],
   );
 
+  const formatVoiceNoteTitle = useCallback(() => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `语音随记 ${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  }, []);
+
+  const handleFinishRecording = useCallback(async () => {
+    if (!recorder.isRecording) return;
+    const mode = recordingModeRef.current;
+    const result = await recorder.stop();
+    if (!result) return;
+    try {
+      if (mode === "quick_new") {
+        // 方案 A：原地快速录音，自动新建「语音随记」并落盘刷新列表，不打断当前页面浏览
+        const voiceTitle = formatVoiceNoteTitle();
+        const kind: NoteKind = defaultNoteKind === "plain" ? "plain" : "markdown";
+        const created = await createNote({
+          title: voiceTitle,
+          content: "",
+          category: activeCategory,
+          kind,
+        });
+        const audioPath = await saveAudio(created.id, result.bytes, result.extension);
+        const body =
+          kind === "plain"
+            ? `${mediaSnippet("audio", audioPath)}<p><br></p>`
+            : `<audio controls src="${audioPath}"></audio>\n`;
+        const updated = await updateNote(created.id, {
+          title: voiceTitle,
+          content: body,
+          category: activeCategory,
+          kind,
+        });
+        const refreshed = await listNotes();
+        setNotes(refreshed);
+        // 桌面端若尚未选中任何笔记，自动打开刚录好的语音随记；移动端停留在列表顶部展示新卡片
+        if (!isMobile && !selectedId) {
+          applyNote(updated);
+        }
+        showToast("已保存语音随记 ✓", "info");
+        return;
+      }
+
+      const id = selectedId ?? (await ensureNoteSaved());
+      if (!id) return;
+      const path = await saveAudio(id, result.bytes, result.extension);
+      insertAudioPaths([path]);
+      // 若处于 Markdown 预览页直接追加录音，立刻落盘并刷新左侧/瀑布流 hasAudio 标记
+      if (renderMode === "preview" && !isPlainNote) {
+        requestAnimationFrame(() => {
+          void saveCurrentNote(true);
+        });
+      }
+    } catch (error) {
+      showToast(getErrorMessage(error), "error");
+    }
+  }, [
+    recorder,
+    formatVoiceNoteTitle,
+    defaultNoteKind,
+    activeCategory,
+    isMobile,
+    selectedId,
+    applyNote,
+    ensureNoteSaved,
+    insertAudioPaths,
+    renderMode,
+    isPlainNote,
+    saveCurrentNote,
+  ]);
+
+  const handleCancelRecording = useCallback(() => {
+    recorder.cancel();
+    showToast("已取消录音", "info");
+  }, [recorder]);
+
+  const handleStartQuickVoice = useCallback(async () => {
+    if (recorder.isRecording) {
+      await handleFinishRecording();
+      return;
+    }
+    setRecordingMode("quick_new");
+    recordingModeRef.current = "quick_new";
+    await recorder.start();
+  }, [recorder, handleFinishRecording]);
+
   const handleToggleRecording = useCallback(async () => {
     if (recorder.isRecording) {
-      const result = await recorder.stop();
-      if (!result) return;
-      try {
-        const id = selectedId ?? (await ensureNoteSaved());
-        if (!id) return;
-        const path = await saveAudio(id, result.bytes, result.extension);
-        insertAudioPaths([path]);
-      } catch (error) {
-        showToast(getErrorMessage(error), "error");
-      }
-    } else {
-      await recorder.start();
+      await handleFinishRecording();
+      return;
     }
-  }, [recorder, selectedId, ensureNoteSaved, insertAudioPaths]);
+    setRecordingMode("append_note");
+    recordingModeRef.current = "append_note";
+    await recorder.start();
+  }, [recorder, handleFinishRecording]);
+
+  // v3.0.0：Android 桌面图标长按快捷方式监听（快速录音 / 新建笔记，冷启动与热启动双兜底）
+  const shortcutHandlerRef = useRef<(action: AndroidShortcutAction) => boolean>(() => false);
+  shortcutHandlerRef.current = (action: AndroidShortcutAction) => {
+    setSettingsOpen(false);
+    setAboutOpen(false);
+    setTrashOpen(false);
+    setCategoryBrowserOpen(false);
+    setCommandPaletteOpen(false);
+    setMobileFabMenuOpen(false);
+    if (action === "quick_voice") {
+      if (isMobile) setMobilePane("list");
+      void handleStartQuickVoice();
+      return true;
+    }
+    if (action === "quick_new_note") {
+      void handleNewNote();
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const host = window as Window & {
+      __sujiShortcut?: (action: AndroidShortcutAction) => boolean;
+    };
+    host.__sujiShortcut = (action) => shortcutHandlerRef.current(action);
+    const pending = takePendingAndroidShortcut();
+    let timer: number | null = null;
+    if (pending) {
+      timer = window.setTimeout(() => {
+        shortcutHandlerRef.current(pending);
+      }, 280);
+    }
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      delete host.__sujiShortcut;
+    };
+  }, [isMobile]);
 
   const {
     handlePaste: imagePasteHandler,
@@ -4539,7 +4695,7 @@ export function MainWindow({
                         }}
                         className="w-full px-3.5 py-2.5 border-t border-paper-deep/20 text-left text-[13px] text-ink-soft hover:bg-bamboo-mist/50 flex items-center justify-between cursor-pointer disabled:opacity-40"
                       >
-                        <span>生成花笺长图</span>
+                        <span>生成素记长图</span>
                         <span className="text-[11px] text-ink-ghost">分享海报</span>
                       </button>
                       {selectedId && !isExternal && (
@@ -4682,7 +4838,8 @@ export function MainWindow({
             </>
           ) : (
             <>
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <SujiLogo size={isMobile ? 24 : 20} className="shrink-0" />
                 <span
                   className={
                     isMobile
@@ -4690,7 +4847,7 @@ export function MainWindow({
                       : "text-[15px] font-serif font-medium text-ink-soft tracking-wide leading-none"
                   }
                 >
-                  花笺
+                  素记
                 </span>
                 {!isMobile ? (
                   <>
@@ -5178,6 +5335,31 @@ export function MainWindow({
                     >
                       ▾
                     </button>
+                    <button
+                      type="button"
+                      title={recorder.isRecording ? "结束语音速记" : "快速语音速记"}
+                      aria-label={recorder.isRecording ? "结束语音速记" : "快速语音速记"}
+                      onClick={() => void handleStartQuickVoice()}
+                      className={`w-7 h-7 shrink-0 flex items-center justify-center rounded-xl transition-all cursor-pointer ${
+                        recorder.isRecording
+                          ? "bg-red-500 text-cloud shadow-xs"
+                          : "text-bamboo hover:bg-bamboo-mist/60"
+                      }`}
+                    >
+                      <svg
+                        width="13.5"
+                        height="13.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <rect x="9" y="2" width="6" height="12" rx="3" />
+                        <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                      </svg>
+                    </button>
                   </div>
                   {newNoteMenuOpen && (
                     <div className="animate-menu-enter floral-glass-pill absolute left-0 right-0 top-full mt-1 z-40 rounded-2xl py-1 overflow-hidden">
@@ -5395,14 +5577,15 @@ export function MainWindow({
               />
 
               <div
-                className={`flex-1 overflow-y-auto px-2 ${isMobile ? "pb-24" : "pb-2"}`}
+                ref={mobileListScrollRef}
+                className={`suji-rubber-scroll flex-1 overflow-y-auto px-2 ${isMobile ? "pb-24" : "pb-2"}`}
                 onScroll={() => {
                   if (swipedNoteId) setSwipedNoteId(null);
                   if (noteMenu) setNoteMenuClosing(true);
                   if (categoryMenu) setCategoryMenuClosing(true);
                 }}
               >
-                <div className="space-y-0.5">
+                <div ref={mobileListContentRef} className="space-y-0.5">
                   {externalFiles.length > 0 && (
                     <>
                       <div className="px-3 py-1.5 text-[10px] text-ink-ghost/50 font-mono tracking-wider uppercase">
@@ -5720,7 +5903,11 @@ export function MainWindow({
                       </button>
                     </div>
                   )}
-                  <div className="w-full flex items-center gap-2.5 pointer-events-auto">
+                  <div
+                    className={`w-full flex items-center gap-2 pointer-events-auto transition-all duration-200 ${
+                      recorder.isRecording ? "opacity-0 translate-y-4 pointer-events-none" : "opacity-100 translate-y-0"
+                    }`}
+                  >
                     <div className="floral-glass-pill floral-dock-pill flex-1 min-w-0 h-12 rounded-full pl-3.5 pr-1.5 flex items-center gap-2">
                       <svg
                         width="14"
@@ -5796,6 +5983,28 @@ export function MainWindow({
                         </span>
                       </button>
                     </div>
+                    {/* v3.0.0 布局 1：独立圆形液态玻璃快速语音按钮（方案 A：原地开始录音不跳页） */}
+                    <button
+                      type="button"
+                      onClick={() => void handleStartQuickVoice()}
+                      className="floral-glass-pill w-12 h-12 rounded-full inline-flex items-center justify-center text-bamboo hover:bg-bamboo-mist/70 active:scale-94 transition-all cursor-pointer shrink-0"
+                      title="快速录音"
+                      aria-label="快速录音"
+                    >
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <rect x="9" y="2" width="6" height="12" rx="3" />
+                        <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                      </svg>
+                    </button>
                     <div className="floral-fab-btn h-12 rounded-full text-cloud inline-flex items-center shrink-0 overflow-hidden">
                       <button
                         type="button"
@@ -6015,8 +6224,8 @@ export function MainWindow({
                   onClick={() => void handleOpenPosterForNote()}
                   disabled={!selectedId}
                   className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
-                  title="生成花笺长图海报"
-                  aria-label="生成花笺长图海报"
+                  title="生成素记长图海报"
+                  aria-label="生成素记长图海报"
                 >
                   <svg
                     width="13.5"
@@ -6166,10 +6375,19 @@ export function MainWindow({
                     markDirty();
                   }}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") {
+                    if (
+                      event.key === "Enter" ||
+                      (event.key === "Tab" && !event.shiftKey && !event.nativeEvent.isComposing)
+                    ) {
                       event.preventDefault();
-                      if (isPlainNote) richEditorRef.current?.focus();
-                      else contentRef.current?.focus();
+                      if (isPlainNote) {
+                        richEditorRef.current?.focus();
+                      } else if (viewMode === "preview") {
+                        setViewMode("edit");
+                        requestAnimationFrame(() => contentRef.current?.focus());
+                      } else {
+                        contentRef.current?.focus();
+                      }
                     }
                   }}
                   placeholder={t("common.untitledNote", { defaultValue: "无标题笔记" })}
@@ -6645,6 +6863,58 @@ export function MainWindow({
               (isPlainNote || renderMode === "edit") && (
                 <div className="floral-ime-toolbar shrink-0 h-11 px-2 items-center gap-1.5 border-t border-paper-deep/30 bg-cloud/92 backdrop-blur-md z-25">
                   <div className="floral-ime-toolbar-scroll flex-1 min-w-0 flex items-center gap-1 overflow-x-auto py-1">
+                    {/* v3.0.0：将录音与插图前置到高频黄金位，一键直达 */}
+                    {!isPlainNote && (
+                      <button
+                        type="button"
+                        title="插入待办清单"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (contentRef.current) {
+                            applyFormat(contentRef.current, "todo", t, setContent, markDirty);
+                          }
+                        }}
+                        className="h-8 px-2.5 rounded-lg text-[12px] font-medium text-bamboo bg-bamboo-mist/75 hover:bg-bamboo-mist flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <span>☑</span>
+                        <span>待办</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title={
+                        recorder.isRecording
+                          ? t("main.toolbar.stopRecording", { defaultValue: "停止录音" })
+                          : t("main.toolbar.startRecording", { defaultValue: "开始录音" })
+                      }
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleToggleRecording()}
+                      className={`min-w-[34px] h-8 px-2 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
+                        recorder.isRecording
+                          ? "bg-red-500 text-cloud"
+                          : "text-bamboo bg-bamboo-mist/65 hover:bg-bamboo-mist"
+                      }`}
+                      aria-label={recorder.isRecording ? "停止录音" : "开始录音"}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="9" y="2" width="6" height="12" rx="3" />
+                        <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      title={t("main.toolbar.insertImage", { defaultValue: "插入图片" })}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={handlePickImages}
+                      className="min-w-[34px] h-8 px-2 rounded-lg text-ink-soft bg-paper-warm/65 hover:bg-bamboo-mist/60 flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label={t("main.toolbar.insertImage", { defaultValue: "插入图片" })}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="3" width="18" height="18" rx="2" />
+                        <circle cx="8.5" cy="8.5" r="1.5" />
+                        <path d="m21 15-5-5L5 21" />
+                      </svg>
+                    </button>
                     {isPlainNote ? (
                       (
                         [
@@ -6675,59 +6945,29 @@ export function MainWindow({
                         </button>
                       ))
                     ) : (
-                      <>
+                      toolbarButtons.map((button) => (
                         <button
+                          key={`ime-${button.label}`}
                           type="button"
-                          title="插入待办清单"
+                          title={button.title}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             if (contentRef.current) {
-                              applyFormat(contentRef.current, "todo", t, setContent, markDirty);
+                              applyFormat(
+                                contentRef.current,
+                                button.action,
+                                t,
+                                setContent,
+                                markDirty,
+                              );
                             }
                           }}
-                          className="h-8 px-2.5 rounded-lg text-[12px] font-medium text-bamboo bg-bamboo-mist/75 hover:bg-bamboo-mist flex items-center gap-1 shrink-0 cursor-pointer"
+                          className={`min-w-[34px] h-8 px-2 rounded-lg text-[12.5px] text-ink-soft bg-paper-warm/65 hover:bg-bamboo-mist/60 flex items-center justify-center shrink-0 cursor-pointer ${button.style}`}
                         >
-                          <span>☑</span>
-                          <span>待办</span>
+                          {button.label}
                         </button>
-                        {toolbarButtons.map((button) => (
-                          <button
-                            key={`ime-${button.label}`}
-                            type="button"
-                            title={button.title}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              if (contentRef.current) {
-                                applyFormat(
-                                  contentRef.current,
-                                  button.action,
-                                  t,
-                                  setContent,
-                                  markDirty,
-                                );
-                              }
-                            }}
-                            className={`min-w-[34px] h-8 px-2 rounded-lg text-[12.5px] text-ink-soft bg-paper-warm/65 hover:bg-bamboo-mist/60 flex items-center justify-center shrink-0 cursor-pointer ${button.style}`}
-                          >
-                            {button.label}
-                          </button>
-                        ))}
-                      </>
+                      ))
                     )}
-                    <button
-                      type="button"
-                      title={t("main.toolbar.insertImage", { defaultValue: "插入图片" })}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={handlePickImages}
-                      className="min-w-[34px] h-8 px-2 rounded-lg text-ink-soft bg-paper-warm/65 hover:bg-bamboo-mist/60 flex items-center justify-center shrink-0 cursor-pointer"
-                      aria-label={t("main.toolbar.insertImage", { defaultValue: "插入图片" })}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <rect x="3" y="3" width="18" height="18" rx="2" />
-                        <circle cx="8.5" cy="8.5" r="1.5" />
-                        <path d="m21 15-5-5L5 21" />
-                      </svg>
-                    </button>
                     <button
                       type="button"
                       title={t("main.toolbar.pasteImage", { defaultValue: "粘贴剪贴板图片" })}
@@ -6740,27 +6980,6 @@ export function MainWindow({
                         <rect x="8" y="2" width="8" height="4" rx="1" />
                         <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
                         <path d="m8 16 2.5-2.5 2 2 3.5-3.5 2 2" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      title={
-                        recorder.isRecording
-                          ? t("main.toolbar.stopRecording", { defaultValue: "停止录音" })
-                          : t("main.toolbar.startRecording", { defaultValue: "开始录音" })
-                      }
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void handleToggleRecording()}
-                      className={`min-w-[34px] h-8 px-2 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
-                        recorder.isRecording
-                          ? "bg-red-500 text-cloud"
-                          : "text-ink-soft bg-paper-warm/65 hover:bg-bamboo-mist/60"
-                      }`}
-                      aria-label={recorder.isRecording ? "停止录音" : "开始录音"}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <rect x="9" y="2" width="6" height="12" rx="3" />
-                        <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
                       </svg>
                     </button>
                   </div>
@@ -6787,7 +7006,7 @@ export function MainWindow({
               renderMode === "preview" && (
                 <div
                   className={`floral-floating-capsule absolute bottom-4 left-1/2 -translate-x-1/2 z-20 transition-[transform,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    mobilePreviewCapsuleHidden
+                    mobilePreviewCapsuleHidden || recorder.isRecording
                       ? "translate-y-[84px] opacity-0 pointer-events-none"
                       : "translate-y-0 opacity-100 pointer-events-auto"
                   }`}
@@ -6815,6 +7034,27 @@ export function MainWindow({
                         <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
                       </svg>
                       <span>{t("settings.defaultView.edit", { defaultValue: "编辑" })}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleRecording()}
+                      className="w-9 h-9 rounded-full text-bamboo hover:bg-bamboo-mist/70 inline-flex items-center justify-center cursor-pointer"
+                      title={t("main.toolbar.startRecording", { defaultValue: "追加语音录音" })}
+                      aria-label={t("main.toolbar.startRecording", { defaultValue: "追加语音录音" })}
+                    >
+                      <svg
+                        width="14.5"
+                        height="14.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <rect x="9" y="2" width="6" height="12" rx="3" />
+                        <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                      </svg>
                     </button>
                     <button
                       type="button"
@@ -7264,6 +7504,7 @@ export function MainWindow({
         onClose={() => setCommandPaletteOpen(false)}
         onSelectNote={(id) => void handleSelectNote(id)}
         onNewNote={(kind) => void handleNewNote(kind)}
+        onQuickVoiceRecord={() => void handleStartQuickVoice()}
         onImportNote={() => void handleImportNote()}
         onExportBackup={() => void handleQuickExportBackup()}
         onExportPoster={selectedId ? () => void handleOpenPosterForNote() : undefined}
@@ -7327,6 +7568,19 @@ export function MainWindow({
           onCancel={() => setImageEditSession(null)}
           onRestoreOriginal={imageEditSession.hasOriginal ? handleImageEditorRestore : undefined}
         />
+      )}
+
+      {createPortal(
+        <RecordingPill
+          visible={recorder.isRecording}
+          elapsedMs={recorder.elapsedMs}
+          levels={recorder.levels}
+          mode={recordingMode}
+          isMobile={isMobile}
+          onCancel={handleCancelRecording}
+          onFinish={() => void handleFinishRecording()}
+        />,
+        document.body,
       )}
     </div>
   );

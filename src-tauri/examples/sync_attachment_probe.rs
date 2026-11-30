@@ -13,18 +13,18 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use floral_notepaper_lib::data::hash::sha256_hex;
-use floral_notepaper_lib::data::model::AttachmentMeta;
-use floral_notepaper_lib::sync::diag::DiagLog;
-use floral_notepaper_lib::sync::engine::SyncEngine;
-use floral_notepaper_lib::sync::error::SyncError;
-use floral_notepaper_lib::sync::fs_store::FsSyncStore;
-use floral_notepaper_lib::sync::model::{SyncResult, SyncSettings};
-use floral_notepaper_lib::sync::store::SyncDataStore;
-use floral_notepaper_lib::transport::channel::Channel;
-use floral_notepaper_lib::transport::discovery::{Connector, Discovery};
-use floral_notepaper_lib::transport::error::TransportError;
-use floral_notepaper_lib::transport::peer::Peer;
+use suji_lib::data::hash::sha256_hex;
+use suji_lib::data::model::AttachmentMeta;
+use suji_lib::sync::diag::DiagLog;
+use suji_lib::sync::engine::SyncEngine;
+use suji_lib::sync::error::SyncError;
+use suji_lib::sync::fs_store::FsSyncStore;
+use suji_lib::sync::model::{SyncResult, SyncSettings};
+use suji_lib::sync::store::SyncDataStore;
+use suji_lib::transport::channel::Channel;
+use suji_lib::transport::discovery::{Connector, Discovery};
+use suji_lib::transport::error::TransportError;
+use suji_lib::transport::peer::Peer;
 
 struct MemChannel {
     tx: mpsc::UnboundedSender<Vec<u8>>,

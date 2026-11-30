@@ -183,7 +183,7 @@ pub fn all() -> Vec<LogEntry> {
 /// 生成纯文本诊断报告：系统信息 + 崩溃记录 + 原生层日志 + 持久化历史日志 + 当次应用日志。
 pub fn report(extra: &str) -> String {
     let mut out = String::new();
-    out.push_str("===== 花笺 诊断报告 =====\n");
+    out.push_str("===== 素记 诊断报告 =====\n");
     out.push_str(&format!("生成时间: {}\n", now_str()));
     out.push_str(&format!("应用版本: {}\n", env!("CARGO_PKG_VERSION")));
     out.push_str(&format!(

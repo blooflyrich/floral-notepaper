@@ -158,6 +158,9 @@ pub struct NoteMetadata {
     /// v1.9.1：标记该笔记已完成标签初始化或人工编辑；一旦置 true，清空全部标签也不会再被旧文 `#标签` 自动复活。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tags_initialized: bool,
+    /// v3.0.0：笔记是否包含语音录音（用于瀑布流/列表卡片渲染音频小徽章与声波视觉标识）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_audio: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -282,20 +285,20 @@ pub fn default_store() -> Result<NoteStore, AppError> {
 }
 
 pub(crate) fn default_config_dir() -> Result<PathBuf, AppError> {
-    if let Ok(path) = env::var("FLORAL_NOTEPAPER_CONFIG_DIR") {
+    if let Ok(path) = env::var("SUJI_CONFIG_DIR").or_else(|_| env::var("FLORAL_NOTEPAPER_CONFIG_DIR")) {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
         }
     }
     if let Some(dir) = dirs::config_dir() {
-        return Ok(dir.join("floral-notepaper"));
+        return Ok(dir.join("suji"));
     }
-    Ok(env::current_dir()?.join("floral-notepaper"))
+    Ok(env::current_dir()?.join("suji"))
 }
 
 fn default_data_dir() -> Result<PathBuf, AppError> {
-    if let Ok(path) = env::var("FLORAL_NOTEPAPER_DATA_DIR") {
+    if let Ok(path) = env::var("SUJI_DATA_DIR").or_else(|_| env::var("FLORAL_NOTEPAPER_DATA_DIR")) {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
@@ -304,18 +307,18 @@ fn default_data_dir() -> Result<PathBuf, AppError> {
 
     #[cfg(target_os = "macos")]
     if let Some(dir) = dirs::data_dir() {
-        return Ok(dir.join("花笺"));
+        return Ok(dir.join("素记"));
     }
 
     if let Some(dir) = dirs::document_dir() {
-        return Ok(dir.join("花笺"));
+        return Ok(dir.join("素记"));
     }
 
     Ok(env::current_dir()?.join("data"))
 }
 
 fn resolve_data_dir(config_dir: &Path) -> Result<PathBuf, AppError> {
-    if let Ok(path) = env::var("FLORAL_NOTEPAPER_DATA_DIR") {
+    if let Ok(path) = env::var("SUJI_DATA_DIR").or_else(|_| env::var("FLORAL_NOTEPAPER_DATA_DIR")) {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
@@ -874,14 +877,17 @@ impl NoteStore {
                     .note_path_in_category(&note.file_name, &note.category)
                     .exists()
         });
-        // v1.6.0 / v1.9.1：对存量旧 metadata.json 自动补齐首图封面与未初始化笔记的正文 `#标签` 索引。
+        // v1.6.0 / v1.9.1 / v3.0.0：对存量旧 metadata.json 自动补齐首图封面、语音标记与正文 `#标签` 索引。
         for note in &mut metadata {
             let needs_tags = !note.tags_initialized && note.tags.is_empty();
-            if note.cover_image.is_none() || needs_tags {
+            if note.cover_image.is_none() || needs_tags || !note.has_audio {
                 let path = self.note_path_in_category(&note.file_name, &note.category);
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if note.cover_image.is_none() {
                         note.cover_image = extract_cover_image(&raw);
+                    }
+                    if !note.has_audio && extract_has_audio(&raw) {
+                        note.has_audio = true;
                     }
                     if needs_tags {
                         let inline = extract_inline_tags(&raw);
@@ -1046,6 +1052,7 @@ impl NoteStore {
             cover_image: extract_cover_image(&request.content),
             tags: inline_tags.clone(),
             tags_initialized: true,
+            has_audio: extract_has_audio(&request.content),
         };
 
         fs::write(&note_path, &request.content)?;
@@ -1104,6 +1111,7 @@ impl NoteStore {
         note.word_count = word_count;
         note.preview = preview(&request.content);
         note.cover_image = extract_cover_image(&request.content);
+        note.has_audio = extract_has_audio(&request.content);
         note.tags = merge_manual_and_inline_tags(&note.tags, &prev_inline_tags, &next_inline_tags);
         note.tags_initialized = true;
         // 旧前端不传 kind（空串），此时保持原类型，避免把普通笔记降级成 Markdown。
@@ -1409,6 +1417,7 @@ impl NoteStore {
             let new_word_count = count_words(content);
             let new_preview: String = plain.chars().take(80).collect();
             let new_cover = extract_cover_image(content);
+            let new_has_audio = extract_has_audio(content);
             if note.word_count != new_word_count {
                 note.word_count = new_word_count;
                 dirty_metadata = true;
@@ -1419,6 +1428,10 @@ impl NoteStore {
             }
             if note.cover_image != new_cover {
                 note.cover_image = new_cover;
+                dirty_metadata = true;
+            }
+            if note.has_audio != new_has_audio {
+                note.has_audio = new_has_audio;
                 dirty_metadata = true;
             }
 
@@ -1523,6 +1536,7 @@ impl NoteStore {
                     .map(|m| normalize_tags(m.tags.clone()))
                     .unwrap_or_else(|| extract_inline_tags(content)),
                 tags_initialized: true,
+                has_audio: extract_has_audio(content),
             });
             dirty_metadata = true;
             self.note_path_in_category(&file_name, &category)
@@ -2637,6 +2651,7 @@ impl NoteStore {
                 cover_image: extract_cover_image(&content),
                 tags: extract_inline_tags(&content),
                 tags_initialized: true,
+                has_audio: extract_has_audio(&content),
             });
         }
         Ok(())
@@ -3208,6 +3223,12 @@ fn extract_cover_image(content: &str) -> Option<String> {
         i += 1;
     }
     None
+}
+
+/// v3.0.0：判断正文是否包含内嵌语音录音（`<audio ...>` 标签或 `audio/...` 本地录音引用）。
+fn extract_has_audio(content: &str) -> bool {
+    let lower = content.to_ascii_lowercase();
+    lower.contains("<audio") || lower.contains("audio/")
 }
 
 /// 统一规范化检索文本：转小写、全角空格转半角、去除零宽字符，避免中文/粘贴文本隐形字符阻断匹配。
@@ -4692,6 +4713,7 @@ mod tests {
                     cover_image: None,
                     tags: Vec::new(),
                     tags_initialized: false,
+                    has_audio: false,
                 },
                 NoteMetadata {
                     id: id.into(),
@@ -4708,6 +4730,7 @@ mod tests {
                     cover_image: None,
                     tags: Vec::new(),
                     tags_initialized: false,
+                    has_audio: false,
                 },
             ],
         };

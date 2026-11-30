@@ -1485,3 +1485,25 @@ input::placeholder {
     height: 30px;
   }
 }
+
+/* v3.0.0：清透宣纸语音条播放时的轻柔声波呼吸动效 */
+@keyframes suji-wave-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.45);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1.05);
+    opacity: 1;
+  }
+}
+
+.suji-wave-bar-active {
+  transform-origin: bottom center;
+  animation: suji-wave-pulse 780ms ease-in-out infinite;
+}
+
+.floral-mobile .suji-rubber-scroll {
+  overscroll-behavior-y: contain;
+}

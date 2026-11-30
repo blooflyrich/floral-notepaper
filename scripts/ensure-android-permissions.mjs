@@ -1,5 +1,5 @@
-// 保证 Android 生成工程的 AndroidManifest.xml、strings.xml 与 res/xml/floral_accessibility_service.xml
-// 具备录音、悬浮窗、无弹窗无障碍截屏、截屏兜底服务、悬浮窗媒体选择与系统分享图片所需声明。
+// 保证 Android 工程具备「素记 (com.suji.notes)」完整包名迁移、权限、无障碍截屏、
+// 悬浮窗录音前景服务类型、主题底色与长按图标快捷方式（快速录音 / 新建笔记）。
 //
 // 用法：
 //   node scripts/ensure-android-permissions.mjs
@@ -16,6 +16,7 @@ const REQUIRED = [
   "android.permission.SYSTEM_ALERT_WINDOW",
   "android.permission.FOREGROUND_SERVICE",
   "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+  "android.permission.FOREGROUND_SERVICE_MICROPHONE",
   "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
   "android.permission.POST_NOTIFICATIONS",
 ];
@@ -23,7 +24,7 @@ const REQUIRED = [
 const FLOATING_SERVICE_SNIPPET = `        <service
             android:name=".FloatingBubbleService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="floating_quick_note_bubble" />
@@ -37,7 +38,7 @@ const CAPTURE_SERVICE_SNIPPET = `        <service
 const ACCESSIBILITY_SERVICE_SNIPPET = `        <service
             android:name=".FloralAccessibilityService"
             android:exported="true"
-            android:label="花笺快捷截屏"
+            android:label="素记快捷截屏"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -66,6 +67,10 @@ const SHARE_IMAGE_INTENT_FILTER = `            <intent-filter>
                 <data android:mimeType="image/*" />
             </intent-filter>`;
 
+const SHORTCUTS_META_SNIPPET = `            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />`;
+
 const ACCESSIBILITY_XML = `<?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityFeedbackType="feedbackGeneric"
@@ -75,11 +80,101 @@ const ACCESSIBILITY_XML = `<?xml version="1.0" encoding="utf-8"?>
     android:notificationTimeout="100" />
 `;
 
-const ACCESSIBILITY_STRING_ENTRY =
-  '    <string name="floral_accessibility_desc">用于花笺悬浮窗一键无弹窗快捷截屏，仅在主动点击截屏按钮时触发，不读取任何其他页面内容。</string>';
+const SHORTCUTS_XML = `<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_voice"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="com.suji.notes.ACTION_QUICK_VOICE"
+            android:targetPackage="com.suji.notes"
+            android:targetClass="com.suji.notes.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_new_note"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_note"
+        android:shortcutShortLabel="@string/shortcut_note_short"
+        android:shortcutLongLabel="@string/shortcut_note_long">
+        <intent
+            android:action="com.suji.notes.ACTION_QUICK_NEW_NOTE"
+            android:targetPackage="com.suji.notes"
+            android:targetClass="com.suji.notes.MainActivity" />
+    </shortcut>
+</shortcuts>
+`;
+
+const SHORTCUT_VOICE_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#EBF2EC"
+        android:pathData="M24,2A22,22 0 1,1 23.99,2Z" />
+    <path
+        android:fillColor="#2D5A3D"
+        android:pathData="M24,13a3.8,3.8 0 0,0 -3.8,3.8v7.4a3.8,3.8 0 0,0 7.6,0v-7.4A3.8,3.8 0 0,0 24,13z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2D5A3D"
+        android:strokeWidth="2.3"
+        android:strokeLineCap="round"
+        android:pathData="M16.5,23.5a7.5,7.5 0 0,0 15,0" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2D5A3D"
+        android:strokeWidth="2.3"
+        android:strokeLineCap="round"
+        android:pathData="M24,31v4.2M20.2,35.2h7.6" />
+</vector>
+`;
+
+const SHORTCUT_NOTE_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#EBF2EC"
+        android:pathData="M24,2A22,22 0 1,1 23.99,2Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2D5A3D"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"
+        android:pathData="M17,13.5h10.5l5.5,5.5v15.5a2,2 0 0,1 -2,2H17a2,2 0 0,1 -2,-2v-19a2,2 0 0,1 2,-2z" />
+    <path
+        android:fillColor="#2D5A3D"
+        android:pathData="M27.5,13.5L33,19h-4a1.5,1.5 0 0,1 -1.5,-1.5z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2D5A3D"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round"
+        android:pathData="M19.2,24.5h9.6M19.2,29.5h6.5" />
+</vector>
+`;
+
+const STRINGS_XML = `<resources>
+    <string name="app_name">素记</string>
+    <string name="main_activity_title">素记</string>
+    <string name="floral_accessibility_desc">用于素记悬浮窗一键无弹窗快捷截屏，仅在主动点击截屏按钮时触发，不读取任何其他页面内容。</string>
+    <string name="shortcut_voice_short">快速录音</string>
+    <string name="shortcut_voice_long">开始快速语音笔记</string>
+    <string name="shortcut_note_short">新建笔记</string>
+    <string name="shortcut_note_long">新建一篇素记笔记</string>
+</resources>
+`;
 
 const LIGHT_THEME_XML = `<resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="Theme.floral_notepaper" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.suji" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:windowBackground">#F6F3EC</item>
         <item name="android:colorBackground">#F6F3EC</item>
         <item name="android:statusBarColor">#F6F3EC</item>
@@ -90,7 +185,7 @@ const LIGHT_THEME_XML = `<resources xmlns:tools="http://schemas.android.com/tool
 `;
 
 const DARK_THEME_XML = `<resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="Theme.floral_notepaper" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.suji" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:windowBackground">#191B1D</item>
         <item name="android:colorBackground">#191B1D</item>
         <item name="android:statusBarColor">#191B1D</item>
@@ -110,34 +205,82 @@ for (const arg of process.argv.slice(2)) {
   if (!arg.startsWith("--")) manifestTargets.push(path.resolve(arg));
 }
 
-// 1. 写入 res/xml/floral_accessibility_service.xml 与 strings.xml 描述项
+// 1. 迁移 Android 包名（com.floral_notepaper.app -> com.suji.notes）与资源文件
 for (const baseRoot of roots) {
-  const mainDir = path.join(baseRoot, "app/src/main");
+  const appDir = path.join(baseRoot, "app");
+  const mainDir = path.join(appDir, "src/main");
   if (!fs.existsSync(mainDir)) continue;
 
-  const xmlDir = path.join(mainDir, "res/xml");
-  fs.mkdirSync(xmlDir, { recursive: true });
-  const xmlPath = path.join(xmlDir, "floral_accessibility_service.xml");
-  fs.writeFileSync(xmlPath, ACCESSIBILITY_XML, "utf8");
-
-  // 写入与宣纸/松烟墨主题一致的启动窗口底色，消除 Android 冷启动黑白爆闪
-  const lightValuesDir = path.join(mainDir, "res/values");
-  const darkValuesDir = path.join(mainDir, "res/values-night");
-  fs.mkdirSync(lightValuesDir, { recursive: true });
-  fs.mkdirSync(darkValuesDir, { recursive: true });
-  fs.writeFileSync(path.join(lightValuesDir, "themes.xml"), LIGHT_THEME_XML, "utf8");
-  fs.writeFileSync(path.join(darkValuesDir, "themes.xml"), DARK_THEME_XML, "utf8");
-
-  const stringsPath = path.join(mainDir, "res/values/strings.xml");
-  if (fs.existsSync(stringsPath)) {
-    const raw = fs.readFileSync(stringsPath, "utf8");
-    if (!raw.includes("floral_accessibility_desc")) {
-      const eol = raw.includes("\r\n") ? "\r\n" : "\n";
-      const updated = raw.replace("</resources>", `${ACCESSIBILITY_STRING_ENTRY}${eol}</resources>`);
-      fs.writeFileSync(stringsPath, updated, "utf8");
-      console.log(`[android-permissions] 已补齐 floral_accessibility_desc: ${stringsPath}`);
+  // 1a. 更新 build.gradle.kts 中的 namespace 与 applicationId
+  const gradlePath = path.join(appDir, "build.gradle.kts");
+  if (fs.existsSync(gradlePath)) {
+    const rawGradle = fs.readFileSync(gradlePath, "utf8");
+    const nextGradle = rawGradle
+      .replace(/namespace\s*=\s*"com\.floral_notepaper\.app"/g, 'namespace = "com.suji.notes"')
+      .replace(/applicationId\s*=\s*"com\.floral_notepaper\.app"/g, 'applicationId = "com.suji.notes"');
+    if (nextGradle !== rawGradle) {
+      fs.writeFileSync(gradlePath, nextGradle, "utf8");
+      console.log(`[android-permissions] 已迁移 build.gradle.kts 包名 -> com.suji.notes: ${gradlePath}`);
     }
   }
+
+  // 1b. 迁移 generated/* 从 java/com/floral_notepaper/app -> java/com/suji/notes
+  const oldPkgRoot = path.join(mainDir, "java/com/floral_notepaper");
+  const oldGenDir = path.join(oldPkgRoot, "app/generated");
+  const newPkgDir = path.join(mainDir, "java/com/suji/notes");
+  const newGenDir = path.join(newPkgDir, "generated");
+  fs.mkdirSync(newGenDir, { recursive: true });
+  if (fs.existsSync(oldGenDir)) {
+    for (const fileName of fs.readdirSync(oldGenDir)) {
+      const srcFile = path.join(oldGenDir, fileName);
+      if (!fs.statSync(srcFile).isFile()) continue;
+      let content = fs.readFileSync(srcFile, "utf8");
+      content = content
+        .replace(/com\.floral_notepaper\.app/g, "com.suji.notes")
+        .replace(/System\.loadLibrary\("floral_notepaper_lib"\)/g, 'System.loadLibrary("suji_lib")');
+      fs.writeFileSync(path.join(newGenDir, fileName), content, "utf8");
+    }
+    fs.rmSync(oldPkgRoot, { recursive: true, force: true });
+    console.log(`[android-permissions] 已迁移 generated Kotlin 源码 -> ${newGenDir}`);
+  } else {
+    // 幂等保证现有 newGenDir 内的包名与 so 库名均已指向 com.suji.notes / suji_lib
+    for (const fileName of fs.readdirSync(newGenDir)) {
+      const targetFile = path.join(newGenDir, fileName);
+      if (!fs.statSync(targetFile).isFile()) continue;
+      const raw = fs.readFileSync(targetFile, "utf8");
+      const next = raw
+        .replace(/com\.floral_notepaper\.app/g, "com.suji.notes")
+        .replace(/System\.loadLibrary\("floral_notepaper_lib"\)/g, 'System.loadLibrary("suji_lib")');
+      if (next !== raw) {
+        fs.writeFileSync(targetFile, next, "utf8");
+      }
+    }
+  }
+
+  // 1c. 清理旧的 libfloral_notepaper_lib.so，避免打进新 APK 冗余占空间
+  const staleSo = path.join(mainDir, "jniLibs/arm64-v8a/libfloral_notepaper_lib.so");
+  if (fs.existsSync(staleSo)) {
+    fs.rmSync(staleSo, { force: true });
+    console.log(`[android-permissions] 已清理旧版 so: ${staleSo}`);
+  }
+
+  // 1d. 写入 XML 与矢量图标资源
+  const xmlDir = path.join(mainDir, "res/xml");
+  const drawableDir = path.join(mainDir, "res/drawable");
+  const lightValuesDir = path.join(mainDir, "res/values");
+  const darkValuesDir = path.join(mainDir, "res/values-night");
+  fs.mkdirSync(xmlDir, { recursive: true });
+  fs.mkdirSync(drawableDir, { recursive: true });
+  fs.mkdirSync(lightValuesDir, { recursive: true });
+  fs.mkdirSync(darkValuesDir, { recursive: true });
+
+  fs.writeFileSync(path.join(xmlDir, "floral_accessibility_service.xml"), ACCESSIBILITY_XML, "utf8");
+  fs.writeFileSync(path.join(xmlDir, "shortcuts.xml"), SHORTCUTS_XML, "utf8");
+  fs.writeFileSync(path.join(drawableDir, "ic_shortcut_voice.xml"), SHORTCUT_VOICE_ICON_XML, "utf8");
+  fs.writeFileSync(path.join(drawableDir, "ic_shortcut_note.xml"), SHORTCUT_NOTE_ICON_XML, "utf8");
+  fs.writeFileSync(path.join(lightValuesDir, "themes.xml"), LIGHT_THEME_XML, "utf8");
+  fs.writeFileSync(path.join(darkValuesDir, "themes.xml"), DARK_THEME_XML, "utf8");
+  fs.writeFileSync(path.join(lightValuesDir, "strings.xml"), STRINGS_XML, "utf8");
 }
 
 // 2. 更新 AndroidManifest.xml
@@ -151,44 +294,64 @@ for (const file of manifestTargets) {
   }
   const original = fs.readFileSync(file, "utf8");
   const eol = original.includes("\r\n") ? "\r\n" : "\n";
-  const missing = REQUIRED.filter((perm) => !original.includes(perm));
-  const needsFloatingService = !original.includes(".FloatingBubbleService");
-  const needsCaptureService = !original.includes(".ScreenCaptureService");
-  const needsAccessibilityService = !original.includes(".FloralAccessibilityService");
-  const needsAccessibilityExportedFix =
-    !needsAccessibilityService &&
-    /<service[^>]*android:name="\.FloralAccessibilityService"[^>]*android:exported="false"/s.test(
-      original,
-    );
-  const needsCaptureActivity = !original.includes(".ScreenCaptureActivity");
-  const needsPickerActivity = !original.includes(".FloatingMediaPickerActivity");
-  const needsShareIntent = !original.includes('android:mimeType="image/*"');
-  const needsSoftInputResize = !original.includes('android:windowSoftInputMode="adjustResize"');
-
-  if (
-    missing.length === 0 &&
-    !needsFloatingService &&
-    !needsCaptureService &&
-    !needsAccessibilityService &&
-    !needsAccessibilityExportedFix &&
-    !needsCaptureActivity &&
-    !needsPickerActivity &&
-    !needsShareIntent &&
-    !needsSoftInputResize
-  ) {
-    console.log(`[android-permissions] 已具备全部权限与组件: ${file}`);
-    continue;
-  }
 
   let patchedSource = original;
   const added = [];
-  if (needsAccessibilityExportedFix) {
+
+  // 2a. 主题名与圆角图标升级
+  if (patchedSource.includes("@style/Theme.floral_notepaper")) {
+    patchedSource = patchedSource.replace(/@style\/Theme\.floral_notepaper/g, "@style/Theme.suji");
+    added.push("Theme.suji");
+  }
+  if (!patchedSource.includes('android:roundIcon="@mipmap/ic_launcher_round"')) {
+    patchedSource = patchedSource.replace(
+      'android:icon="@mipmap/ic_launcher"',
+      'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"',
+    );
+    added.push("roundIcon");
+  }
+
+  // 2b. 更新悬浮窗服务 foregroundServiceType 支持 specialUse|microphone
+  if (
+    patchedSource.includes(".FloatingBubbleService") &&
+    !patchedSource.includes('android:foregroundServiceType="specialUse|microphone"')
+  ) {
+    patchedSource = patchedSource.replace(
+      /(<service[^>]*android:name="\.FloatingBubbleService"[^>]*?)android:foregroundServiceType="specialUse"/s,
+      '$1android:foregroundServiceType="specialUse|microphone"',
+    );
+    added.push("FloatingBubbleService(specialUse|microphone)");
+  }
+
+  // 2c. 更新无障碍截屏服务名称与 exported="true"
+  if (
+    /<service[^>]*android:name="\.FloralAccessibilityService"[^>]*android:exported="false"/s.test(
+      patchedSource,
+    )
+  ) {
     patchedSource = patchedSource.replace(
       /(<service[^>]*android:name="\.FloralAccessibilityService"[^>]*?)android:exported="false"/s,
       '$1android:exported="true"',
     );
     added.push("FloralAccessibilityService(exported=true)");
   }
+  if (patchedSource.includes('android:label="花笺快捷截屏"')) {
+    patchedSource = patchedSource.replace(
+      'android:label="花笺快捷截屏"',
+      'android:label="素记快捷截屏"',
+    );
+    added.push("label=素记快捷截屏");
+  }
+
+  const missing = REQUIRED.filter((perm) => !patchedSource.includes(perm));
+  const needsFloatingService = !patchedSource.includes(".FloatingBubbleService");
+  const needsCaptureService = !patchedSource.includes(".ScreenCaptureService");
+  const needsAccessibilityService = !patchedSource.includes(".FloralAccessibilityService");
+  const needsCaptureActivity = !patchedSource.includes(".ScreenCaptureActivity");
+  const needsPickerActivity = !patchedSource.includes(".FloatingMediaPickerActivity");
+  const needsShareIntent = !patchedSource.includes('android:mimeType="image/*"');
+  const needsSoftInputResize = !patchedSource.includes('android:windowSoftInputMode="adjustResize"');
+  const needsShortcutsMeta = !patchedSource.includes('android:name="android.app.shortcuts"');
 
   const lines = patchedSource.split(/\r?\n/);
   if (missing.length > 0) {
@@ -212,7 +375,7 @@ for (const file of manifestTargets) {
     const mainActIdx = lines.findIndex((line) => line.includes('android:name=".MainActivity"'));
     if (mainActIdx !== -1) {
       lines.splice(mainActIdx + 1, 0, '            android:windowSoftInputMode="adjustResize"');
-      added.push('windowSoftInputMode=adjustResize');
+      added.push("windowSoftInputMode=adjustResize");
     }
   }
 
@@ -225,6 +388,19 @@ for (const file of manifestTargets) {
       if (mainActivityEnd !== -1) {
         lines.splice(mainActivityEnd, 0, ...SHARE_IMAGE_INTENT_FILTER.split("\n"));
         added.push("ACTION_SEND(image/*)");
+      }
+    }
+  }
+
+  if (needsShortcutsMeta) {
+    const mainActivityStart = lines.findIndex((line) => line.includes(".MainActivity"));
+    if (mainActivityStart !== -1) {
+      const mainActivityEnd = lines.findIndex(
+        (line, idx) => idx > mainActivityStart && line.includes("</activity>"),
+      );
+      if (mainActivityEnd !== -1) {
+        lines.splice(mainActivityEnd, 0, ...SHORTCUTS_META_SNIPPET.split("\n"));
+        added.push("android.app.shortcuts");
       }
     }
   }
@@ -250,19 +426,22 @@ for (const file of manifestTargets) {
     snippetsToAppend.push(MEDIA_PICKER_ACTIVITY_SNIPPET);
     added.push("FloatingMediaPickerActivity");
   }
+
   if (snippetsToAppend.length > 0) {
     const appCloseIdx = lines.findLastIndex((line) => line.includes("</application>"));
     if (appCloseIdx !== -1) {
-      const block = snippetsToAppend.join("\n").split("\n");
-      lines.splice(appCloseIdx, 0, ...block);
+      lines.splice(appCloseIdx, 0, ...snippetsToAppend.join("\n").split("\n"));
     }
   }
 
-  fs.writeFileSync(file, lines.join(eol));
-  changed += 1;
-  console.log(`[android-permissions] 已补齐 ${added.join(", ")}: ${file}`);
+  const nextOutput = lines.join(eol);
+  if (nextOutput !== original) {
+    fs.writeFileSync(file, nextOutput, "utf8");
+    console.log(`[android-permissions] 已更新 (${added.join(", ")}): ${file}`);
+    changed += 1;
+  } else {
+    console.log(`[android-permissions] 已是最新 Suji 配置: ${file}`);
+  }
 }
 
-console.log(
-  `[android-permissions] 完成：${changed} 个文件已更新，${skipped} 个跳过，${manifestTargets.length - changed - skipped} 个已是最新。`,
-);
+console.log(`[android-permissions] 完成（更新 ${changed} 个，跳过 ${skipped} 个）。`);
