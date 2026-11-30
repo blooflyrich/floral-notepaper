@@ -40,13 +40,31 @@ interface AboutPanelProps {
   onClose: () => void;
 }
 
+let cachedAppVersion = "";
+
+export function preloadAboutVersion(): Promise<string> {
+  if (cachedAppVersion) return Promise.resolve(cachedAppVersion);
+  return getVersion()
+    .then((v) => {
+      cachedAppVersion = v;
+      return v;
+    })
+    .catch(() => "");
+}
+
 export function AboutPanel({ onClose }: AboutPanelProps) {
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
-  const [version, setVersion] = useState("");
+  const [version, setVersion] = useState(cachedAppVersion);
 
   useEffect(() => {
-    getVersion().then(setVersion);
+    let active = true;
+    void preloadAboutVersion().then((v) => {
+      if (active && v) setVersion(v);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const tipText = useMemo(
@@ -104,7 +122,7 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
 
       <div className="flex-1 overflow-y-auto scrollbar-hidden px-4 py-4 space-y-4">
         {/* 东方牌记品牌卡片 */}
-        <section className="relative rounded-2xl border border-paper-deep/50 bg-paper-warm/55 p-4 space-y-3 overflow-hidden">
+        <section className="floral-apple-card relative rounded-2xl p-4 space-y-3 overflow-hidden">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-11 h-11 rounded-2xl bg-bamboo-mist border border-bamboo/35 flex items-center justify-center shrink-0 shadow-xs">

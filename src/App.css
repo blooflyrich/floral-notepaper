@@ -308,17 +308,31 @@ body {
 }
 
 ::-webkit-scrollbar {
-  width: 4px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--color-ink-ghost);
-  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-ink-ghost) 38%, transparent);
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-ink-faint);
+  background: color-mix(in srgb, var(--color-ink-faint) 68%, transparent);
+}
+
+/* 移动端触控场景彻底隐藏桌面式常驻粗滚动条，避免在正文右侧留出突兀灰条与不对称空隙 */
+.floral-mobile,
+.floral-mobile * {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.floral-mobile::-webkit-scrollbar,
+.floral-mobile *::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .scrollbar-hidden::-webkit-scrollbar {
@@ -1099,11 +1113,76 @@ input::placeholder {
 .floral-mobile .floral-side-panel > div {
   width: 100% !important;
   transition:
-    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease-out !important;
+    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms ease-out !important;
   will-change: transform, opacity;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
+}
+
+/* v2.3.0：回收站 / 分类浏览全屏子页丝滑入场（与设置/关于手感一致） */
+@keyframes floral-subpage-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.floral-subpage-overlay {
+  animation: floral-subpage-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* v2.3.0：冷启动丝滑入场过渡（纯 GPU transform + opacity，与原生启动帘淡出严丝合缝，零额外等待） */
+@keyframes floral-cold-bar-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes floral-cold-body-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes floral-cold-dock-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.floral-cold-entering .floral-titlebar {
+  animation: floral-cold-bar-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.floral-cold-entering .floral-main-row {
+  animation: floral-cold-body-in 380ms cubic-bezier(0.22, 1, 0.36, 1) 20ms both;
+}
+
+.floral-cold-entering .floral-mobile-bottom-dock {
+  animation: floral-cold-dock-in 380ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
 }
 .floral-mobile .floral-side-panel aside {
   width: 100% !important;

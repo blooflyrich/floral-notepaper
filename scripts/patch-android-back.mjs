@@ -786,6 +786,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -795,14 +797,19 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
+import android.util.TypedValue
 import android.view.Choreographer
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -904,14 +911,20 @@ class FloatingBubbleBridge(
 
 class MainActivity : TauriActivity() {
   private var appWebView: WebView? = null
-  private var frameGuard: View? = null
+  private var frameGuard: FrameLayout? = null
+  private var launchEmblemContainer: LinearLayout? = null
   private val ui = Handler(Looper.getMainLooper())
   private var safetyHide: Runnable? = null
+  private var pendingColdRelease: Runnable? = null
 
   @Volatile
   private var guardColorHex = "#f6f3ec"
   @Volatile
   private var holdingForContent = false
+  @Volatile
+  private var coldLaunchActive = false
+  @Volatile
+  private var coldLaunchStartMs = 0L
   @Volatile
   private var pendingEnableOverlay = false
   @Volatile
@@ -926,12 +939,14 @@ class MainActivity : TauriActivity() {
     val savedTheme = FloatingBubbleStore.loadThemePalette(this)
     guardColorHex = String.format("#%06X", 0xFFFFFF and savedTheme.paper)
     applyWindowPaperPalette(savedTheme.paper, savedTheme.isDark)
-    installFrameGuard()
+    installFrameGuard(savedTheme)
     installImeInsetsGuard()
-    // 冷启动保持与当前纸色一致的原生挡板，直到 WebView 首帧就绪主动撤罩，杜绝黑白爆闪
+    // v2.3.0：冷启动展示与当前东方纸色一致的轻盈印笺启动帘，首帧就绪后丝滑淡出抬升，杜绝黑白爆闪且体现顺滑质感
+    coldLaunchActive = true
+    coldLaunchStartMs = SystemClock.uptimeMillis()
     holdingForContent = true
-    applyShowGuard()
-    armSafetyHide(1800L)
+    applyShowGuard(showLaunchEmblem = true)
+    armSafetyHide(2200L)
     installBackDispatcherGuard()
     handleIncomingShareIntent(intent)
     reactivateFloatingBubbleIfEnabled(showImmediately = false)
@@ -1113,21 +1128,103 @@ class MainActivity : TauriActivity() {
     return true
   }
 
-  private fun installFrameGuard() {
+  private fun installFrameGuard(theme: FloatingThemePalette) {
     val content = findViewById<ViewGroup>(android.R.id.content) ?: return
-    val guard = View(this)
-    guard.contentDescription = "floral-frame-guard"
-    guard.setBackgroundColor(Color.parseColor(guardColorHex))
-    guard.isClickable = false
-    guard.isFocusable = false
-    guard.visibility = View.GONE
+    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+    fun dp(value: Int): Int = (value * density).toInt()
+
+    val guard = FrameLayout(this).apply {
+      contentDescription = "floral-frame-guard"
+      setBackgroundColor(theme.paper)
+      isClickable = false
+      isFocusable = false
+      visibility = View.GONE
+    }
+
+    val emblemWrap = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER_HORIZONTAL
+      visibility = View.GONE
+    }
+
+    val strokeColor = Color.argb(
+      82,
+      Color.red(theme.accent),
+      Color.green(theme.accent),
+      Color.blue(theme.accent),
+    )
+    val sealBg = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(18).toFloat()
+      setColor(theme.accentMist)
+      setStroke(dp(1).coerceAtLeast(1), strokeColor)
+    }
+    val sealGlyph = TextView(this).apply {
+      text = "笺"
+      setTextColor(theme.accent)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+      typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+      gravity = Gravity.CENTER
+      background = sealBg
+      elevation = dp(4).toFloat()
+    }
+    emblemWrap.addView(sealGlyph, LinearLayout.LayoutParams(dp(66), dp(66)))
+
+    val brandTitle = TextView(this).apply {
+      text = "花笺"
+      setTextColor(theme.ink)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+      typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+      letterSpacing = 0.22f
+      gravity = Gravity.CENTER
+    }
+    emblemWrap.addView(
+      brandTitle,
+      LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+      ).apply { topMargin = dp(16) },
+    )
+
+    val brandSub = TextView(this).apply {
+      text = "纸墨轻记 · 纯粹本地"
+      setTextColor(
+        Color.argb(
+          180,
+          Color.red(theme.inkSoft),
+          Color.green(theme.inkSoft),
+          Color.blue(theme.inkSoft),
+        ),
+      )
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      letterSpacing = 0.14f
+      gravity = Gravity.CENTER
+    }
+    emblemWrap.addView(
+      brandSub,
+      LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+      ).apply { topMargin = dp(6) },
+    )
+
+    guard.addView(
+      emblemWrap,
+      FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        Gravity.CENTER,
+      ).apply { bottomMargin = dp(24) },
+    )
+
     content.addView(
       guard,
       FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.MATCH_PARENT
-      )
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      ),
     )
+    launchEmblemContainer = emblemWrap
     frameGuard = guard
   }
 
@@ -1312,33 +1409,121 @@ class MainActivity : TauriActivity() {
 
   private fun onFrameGuardRelease() {
     holdingForContent = false
-    hideGuard()
+    if (coldLaunchActive) {
+      val elapsed = SystemClock.uptimeMillis() - coldLaunchStartMs
+      val extraHold = (340L - elapsed).coerceAtLeast(0L)
+      if (extraHold > 0L) {
+        ui.post {
+          pendingColdRelease?.let { ui.removeCallbacks(it) }
+          val task = Runnable {
+            pendingColdRelease = null
+            applyHideGuard(animated = true)
+          }
+          pendingColdRelease = task
+          ui.postDelayed(task, extraHold)
+        }
+      } else {
+        hideGuard(animated = true)
+      }
+      return
+    }
+    hideGuard(animated = false)
   }
 
-  private fun applyShowGuard() {
+  private fun applyShowGuard(showLaunchEmblem: Boolean = false) {
     safetyHide?.let { ui.removeCallbacks(it); safetyHide = null }
+    pendingColdRelease?.let { ui.removeCallbacks(it); pendingColdRelease = null }
     val guard = frameGuard ?: return
+    guard.animate().cancel()
+    guard.alpha = 1f
+    guard.scaleX = 1f
+    guard.scaleY = 1f
     guard.setBackgroundColor(Color.parseColor(guardColorHex))
     if (guard.visibility != View.VISIBLE) {
       guard.visibility = View.VISIBLE
       guard.bringToFront()
     }
+    val emblem = launchEmblemContainer
+    if (emblem != null) {
+      emblem.animate().cancel()
+      if (showLaunchEmblem) {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        emblem.visibility = View.VISIBLE
+        emblem.alpha = 0f
+        emblem.scaleX = 0.92f
+        emblem.scaleY = 0.92f
+        emblem.translationY = 10f * density
+        emblem.animate()
+          .alpha(1f)
+          .scaleX(1f)
+          .scaleY(1f)
+          .translationY(0f)
+          .setDuration(260L)
+          .setInterpolator(DecelerateInterpolator(2.0f))
+          .start()
+      } else {
+        emblem.visibility = View.GONE
+      }
+    }
     guard.invalidate()
   }
 
   private fun showGuard() {
-    if (Looper.myLooper() == Looper.getMainLooper()) applyShowGuard()
-    else ui.postAtFrontOfQueue { applyShowGuard() }
+    if (Looper.myLooper() == Looper.getMainLooper()) applyShowGuard(showLaunchEmblem = false)
+    else ui.postAtFrontOfQueue { applyShowGuard(showLaunchEmblem = false) }
   }
 
-  private fun applyHideGuard() {
+  private fun applyHideGuard(animated: Boolean = false) {
     safetyHide?.let { ui.removeCallbacks(it); safetyHide = null }
-    frameGuard?.visibility = View.GONE
+    pendingColdRelease?.let { ui.removeCallbacks(it); pendingColdRelease = null }
+    val guard = frameGuard ?: return
+    val wasCold = coldLaunchActive
+    coldLaunchActive = false
+    if (!animated || !wasCold || guard.visibility != View.VISIBLE) {
+      guard.animate().cancel()
+      guard.visibility = View.GONE
+      guard.alpha = 1f
+      guard.scaleX = 1f
+      guard.scaleY = 1f
+      launchEmblemContainer?.apply {
+        animate().cancel()
+        visibility = View.GONE
+      }
+      return
+    }
+    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+    val interp = DecelerateInterpolator(2.0f)
+    launchEmblemContainer?.let { emblem ->
+      emblem.animate().cancel()
+      emblem.animate()
+        .alpha(0f)
+        .scaleX(1.06f)
+        .scaleY(1.06f)
+        .translationY(-8f * density)
+        .setDuration(240L)
+        .setInterpolator(interp)
+        .start()
+    }
+    guard.animate().cancel()
+    guard.animate()
+      .alpha(0f)
+      .scaleX(1.03f)
+      .scaleY(1.03f)
+      .setDuration(300L)
+      .setInterpolator(interp)
+      .withEndAction {
+        guard.visibility = View.GONE
+        guard.alpha = 1f
+        guard.scaleX = 1f
+        guard.scaleY = 1f
+        launchEmblemContainer?.visibility = View.GONE
+      }
+      .start()
   }
 
-  private fun hideGuard() {
-    if (Looper.myLooper() == Looper.getMainLooper()) applyHideGuard()
-    else ui.postAtFrontOfQueue { applyHideGuard() }
+  private fun hideGuard(animated: Boolean = false) {
+    if (Looper.myLooper() == Looper.getMainLooper()) applyHideGuard(animated)
+    else ui.postAtFrontOfQueue { applyHideGuard(animated) }
   }
 
   private fun hideAfterFrames(frames: Int) {
@@ -1360,7 +1545,7 @@ class MainActivity : TauriActivity() {
     ui.post {
       val runnable = Runnable {
         holdingForContent = false
-        hideGuard()
+        hideGuard(animated = coldLaunchActive)
       }
       safetyHide = runnable
       ui.postDelayed(runnable, delayMs)
@@ -1456,6 +1641,7 @@ class MainActivity : TauriActivity() {
       activeInstance = null
     }
     appWebView = null
+    launchEmblemContainer = null
     frameGuard = null
   }
 

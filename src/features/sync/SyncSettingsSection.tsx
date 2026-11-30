@@ -89,8 +89,15 @@ export function SyncSettingsSection() {
   }, []);
 
   useEffect(() => {
+    // 移动端在设置页 230ms 滑入动画结束后再发起 4 路同步 IPC，彻底避免首次打开时动效中途重排掉帧
+    if (capabilities.mobile) {
+      const timer = window.setTimeout(() => {
+        void refresh();
+      }, 230);
+      return () => window.clearTimeout(timer);
+    }
     void refresh();
-  }, [refresh]);
+  }, [refresh, capabilities.mobile]);
 
   // 后台每轮同步都会 emit「sync-progress」：把真实结果显示在面板上，
   // 不再像旧版那样点了按钮只弹「已触发一轮同步」、结果只躺在日志里。

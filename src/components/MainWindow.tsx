@@ -5,8 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  Suspense,
-  lazy,
 } from "react";
 import type { MouseEvent, ChangeEvent } from "react";
 import { createPortal } from "react-dom";
@@ -196,19 +194,12 @@ import {
   syncPinnedTileIds,
 } from "../features/windows/tileWindowEvents";
 
+import { AboutPanel, preloadAboutVersion } from "./AboutPanel";
+import { SettingsPanel } from "./SettingsPanel";
+import { useMobileSwipeBack } from "../features/platform/useMobileSwipeBack";
+
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 type SidePanelMode = "about" | "settings";
-
-// 侧面板只在用户主动打开时挂载；首屏就绪后在空闲期静默预热这两个分包，
-// 既保冷启动极速，又彻底消除移动端首次点击「设置 / 关于」时的加载卡顿。
-const loadAboutPanelModule = () => import("./AboutPanel");
-const loadSettingsPanelModule = () => import("./SettingsPanel");
-const AboutPanel = lazy(() =>
-  loadAboutPanelModule().then((module) => ({ default: module.AboutPanel })),
-);
-const SettingsPanel = lazy(() =>
-  loadSettingsPanelModule().then((module) => ({ default: module.SettingsPanel })),
-);
 
 interface NoteMenuState {
   x: number;
@@ -497,6 +488,11 @@ export function MainWindow({
   const mobileRootRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const editorPaneRef = useRef<HTMLDivElement>(null);
+  /** v2.3.0：移动端全屏子页（设置 / 关于 / 回收站 / 分类浏览）左滑返回手势引用与冷启动入场阶段。 */
+  const aboutSwipeRef = useRef<HTMLDivElement>(null);
+  const settingsSwipeRef = useRef<HTMLDivElement>(null);
+  const subpageOverlayRef = useRef<HTMLDivElement>(null);
+  const [coldLaunchPhase, setColdLaunchPhase] = useState<"boot" | "entering" | "done">("boot");
   const [viewMode, setViewMode] = useState<ViewMode>(
     normalizeViewMode(initialConfig?.defaultViewMode ?? "split"),
   );
@@ -1374,27 +1370,39 @@ export function MainWindow({
     }, ABOUT_UPDATE_LABEL_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [aboutUpdateReminder.showText]);
+  const mountedSidePanelRef = useRef<SidePanelMode | null>(mountedSidePanel);
+  mountedSidePanelRef.current = mountedSidePanel;
+
   useEffect(() => {
     if (visibleSidePanel) {
       setMountedSidePanel(visibleSidePanel);
       setSidePanelContentVisible(false);
 
-      const frame = window.requestAnimationFrame(() => {
-        setSidePanelContentVisible(true);
+      // 双重 rAF 确保浏览器先完成首帧布局与 opacity:0 合成，再平滑启动 GPU 滑入渐显动画，
+      // 彻底消除移动端首次打开设置/关于时的卡顿闪现。
+      let frame2 = 0;
+      const frame1 = window.requestAnimationFrame(() => {
+        frame2 = window.requestAnimationFrame(() => {
+          setSidePanelContentVisible(true);
+        });
       });
 
-      return () => window.cancelAnimationFrame(frame);
+      return () => {
+        window.cancelAnimationFrame(frame1);
+        if (frame2) window.cancelAnimationFrame(frame2);
+      };
     }
 
     setSidePanelContentVisible(false);
-    if (!mountedSidePanel) return;
+    const prevMounted = mountedSidePanelRef.current;
+    if (!prevMounted) return;
 
     const timer = window.setTimeout(() => {
-      setMountedSidePanel((current) => (current === mountedSidePanel ? null : current));
+      setMountedSidePanel((current) => (current === prevMounted ? null : current));
     }, 320);
 
     return () => window.clearTimeout(timer);
-  }, [mountedSidePanel, visibleSidePanel]);
+  }, [visibleSidePanel]);
 
   useEffect(() => {
     const unlisten = listen("notes-changed", () => {
@@ -2674,6 +2682,27 @@ export function MainWindow({
   const handleCloseAbout = useCallback(() => {
     setAboutOpen(false);
   }, []);
+
+  const handleCloseSubpageOverlay = useCallback(() => {
+    setTrashOpen(false);
+    setCategoryBrowserOpen(false);
+  }, []);
+
+  useMobileSwipeBack({
+    enabled: isMobile && visibleSidePanel === "about",
+    panelRef: aboutSwipeRef,
+    onClose: handleCloseAbout,
+  });
+  useMobileSwipeBack({
+    enabled: isMobile && visibleSidePanel === "settings",
+    panelRef: settingsSwipeRef,
+    onClose: handleCloseSettings,
+  });
+  useMobileSwipeBack({
+    enabled: isMobile && (trashOpen || categoryBrowserOpen),
+    panelRef: subpageOverlayRef,
+    onClose: handleCloseSubpageOverlay,
+  });
 
   const handleImportNote = async () => {
     try {
@@ -3984,27 +4013,34 @@ export function MainWindow({
     return () => observer.disconnect();
   }, [scheduleScrollMeasurement, viewMode]);
 
-  // v1.8.1：移动端冷启动首帧绘制完成后主动撤除与纸色同色的原生启动挡板，彻底消除黑白爆闪
+  // v2.3.0：冷启动首帧就绪后触发前端柔和入场过渡，并通知 Android 原生启动帘丝滑淡出
+  const coldLaunchStartedRef = useRef(false);
   useEffect(() => {
-    if (!isMobile || isLoading) return;
-    let cancelled = false;
-    requestAnimationFrame(() => {
+    if (isLoading || coldLaunchStartedRef.current) return;
+    coldLaunchStartedRef.current = true;
+    setColdLaunchPhase("entering");
+    if (isMobile) {
       requestAnimationFrame(() => {
-        if (!cancelled) releaseFrameGuard();
+        requestAnimationFrame(() => {
+          releaseFrameGuard();
+        });
       });
-    });
-    return () => {
-      cancelled = true;
-    };
+    }
   }, [isMobile, isLoading]);
 
-  // v2.2.0：首屏就绪后在浏览器空闲期静默预加载 SettingsPanel / AboutPanel / MarkdownPreview 分包，
-  // 消除移动端首次点开设置、关于或第一篇笔记时的 JS 解析掉帧卡顿。
+  useEffect(() => {
+    if (coldLaunchPhase !== "entering") return;
+    const timer = window.setTimeout(() => {
+      setColdLaunchPhase("done");
+    }, 520);
+    return () => window.clearTimeout(timer);
+  }, [coldLaunchPhase]);
+
+  // v2.3.0：首屏就绪后在浏览器空闲期静默预热关于版本号与 MarkdownPreview 预览引擎
   useEffect(() => {
     if (isLoading) return;
     const warm = () => {
-      void loadSettingsPanelModule();
-      void loadAboutPanelModule();
+      void preloadAboutVersion();
       void import("../features/markdown/MarkdownPreview");
     };
     const w = window as Window & {
@@ -4205,7 +4241,9 @@ export function MainWindow({
   return (
     <div
       ref={mobileRootRef}
-      className={`w-full h-full flex flex-col ${isMobile ? "floral-mobile" : ""}`}
+      className={`w-full h-full flex flex-col ${isMobile ? "floral-mobile" : ""} ${
+        coldLaunchPhase === "entering" ? "floral-cold-entering" : ""
+      }`}
       data-mobile-pane={isMobile ? mobilePane : undefined}
     >
       <div className="relative noise-bg bg-cloud overflow-hidden flex flex-col flex-1">
@@ -6038,7 +6076,9 @@ export function MainWindow({
               <>
             <div
               key={noteTransitionKey}
-              className="floral-note-header animate-note-enter px-6 pt-4 pb-2 shrink-0 border-b border-paper-deep/15"
+              className={`floral-note-header animate-note-enter shrink-0 border-b border-paper-deep/15 ${
+                isMobile ? "px-5 pt-3.5 pb-2.5" : "px-6 pt-4 pb-2"
+              }`}
             >
               <div className={useGoldenMeasure ? "max-w-[760px] mx-auto w-full" : "w-full"}>
                 <input
@@ -6278,18 +6318,26 @@ export function MainWindow({
                       </div>
                       )}
 
-                      {/* v1.3.1：外层负责遮罩与高度约束，内层负责滚动；
-                          key 随笔记变化，强制 WebView 丢弃上一篇的绘制层。 */}
+                      {/* v1.3.1：外层负责高度约束，内层负责滚动；
+                          v2.3.0：Markdown 编辑将内边距直接施加在 textarea 上，保证左右边距完全对称且滚动条紧贴边缘不漂浮。 */}
                       <div className="relative flex-1 min-h-0">
                         <div
                           key={selectedId ?? "empty"}
-                          className={`w-full h-full px-5 pb-4 ${
+                          className={`w-full h-full ${
                             isPlainNote
-                              ? "overflow-y-auto overscroll-contain"
+                              ? `${isMobile ? "px-5 pt-2 pb-6" : "px-6 pb-4"} overflow-y-auto overscroll-contain`
                               : "overflow-hidden"
                           }`}
                         >
-                        <div className={useGoldenMeasure ? "max-w-[760px] mx-auto w-full h-full" : "w-full h-full"}>
+                        <div
+                          className={
+                            useGoldenMeasure
+                              ? isPlainNote
+                                ? "max-w-[760px] mx-auto w-full h-full"
+                                : "max-w-[808px] mx-auto w-full h-full"
+                              : "w-full h-full"
+                          }
+                        >
                         {isPlainNote ? (
                           <RichTextEditor
                             key={selectedId ?? "empty"}
@@ -6408,7 +6456,9 @@ export function MainWindow({
                               setMdSelectionBarRect(null);
                               handleEditorScroll();
                             }}
-                            className="w-full h-full leading-[1.9] text-ink-soft font-body placeholder:text-ink-ghost/40"
+                            className={`w-full h-full leading-[1.9] text-ink-soft font-body placeholder:text-ink-ghost/40 ${
+                              isMobile ? "px-5 pt-2.5 pb-8" : "px-6 pt-1 pb-6"
+                            }`}
                             style={{
                               fontSize: `${settingsConfig?.fontSize ?? 14}px`,
                               tabSize: `var(--tab-indent-size, 2)`,
@@ -6478,7 +6528,7 @@ export function MainWindow({
                       <div
                         ref={previewScrollRef}
                         onScroll={handlePreviewScroll}
-                        className={`flex-1 overflow-y-auto px-6 ${
+                        className={`flex-1 overflow-y-auto ${isMobile ? "px-5" : "px-6"} ${
                           isMobile && renderMode === "preview" ? "pb-24" : "pb-6"
                         } ${
                           renderMode === "preview" ? "pt-3" : "pt-1"
@@ -6797,43 +6847,44 @@ export function MainWindow({
             }`}
           >
             <div
+              ref={aboutSwipeRef}
               className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 mountedSidePanel === "about"
                   ? sidePanelContentVisible && visibleSidePanel === "about"
                     ? "translate-x-0 opacity-100"
-                    : "pointer-events-none translate-x-4 opacity-0"
-                  : "pointer-events-none translate-x-4 opacity-0"
+                    : "pointer-events-none translate-x-6 opacity-0"
+                  : "pointer-events-none translate-x-6 opacity-0"
               }`}
             >
               {mountedSidePanel === "about" ? (
-                <Suspense fallback={null}>
-                  <AboutPanel onClose={handleCloseAbout} />
-                </Suspense>
+                <AboutPanel onClose={handleCloseAbout} />
               ) : null}
             </div>
             <div
+              ref={settingsSwipeRef}
               className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 mountedSidePanel === "settings"
                   ? sidePanelContentVisible && visibleSidePanel === "settings"
                     ? "translate-x-0 opacity-100"
-                    : "pointer-events-none translate-x-4 opacity-0"
-                  : "pointer-events-none translate-x-4 opacity-0"
+                    : "pointer-events-none translate-x-6 opacity-0"
+                  : "pointer-events-none translate-x-6 opacity-0"
               }`}
             >
               {mountedSidePanel === "settings" && settingsConfig ? (
-                <Suspense fallback={null}>
-                  <SettingsPanel
-                    config={settingsConfig}
-                    onChange={handleSettingsChange}
-                    onMigrateDataDir={() => void handleMigrateDataDir()}
-                    onClose={handleCloseSettings}
-                  />
-                </Suspense>
+                <SettingsPanel
+                  config={settingsConfig}
+                  onChange={handleSettingsChange}
+                  onMigrateDataDir={() => void handleMigrateDataDir()}
+                  onClose={handleCloseSettings}
+                />
               ) : null}
             </div>
           </div>
           {trashOpen || categoryBrowserOpen ? (
-            <div className="absolute inset-0 z-50 flex flex-col bg-paper">
+            <div
+              ref={subpageOverlayRef}
+              className="floral-subpage-overlay floral-paper-surface absolute inset-0 z-50 flex flex-col bg-paper"
+            >
               {trashOpen ? (
                 <TrashPanel
                   onClose={() => setTrashOpen(false)}
