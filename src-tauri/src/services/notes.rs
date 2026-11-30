@@ -2657,6 +2657,58 @@ impl NoteStore {
         Ok(())
     }
 
+    /// 判断目录是否已存在笔记库（已有 metadata.json 或 notes/ 子目录）。
+    pub fn looks_like_note_library(path: &Path) -> bool {
+        path.join("metadata.json").is_file() || path.join("notes").is_dir()
+    }
+
+    /// 计算用户在设置中选择目录后的实际数据目录：
+    /// 1. 若所选目录本身已存在笔记库（含 metadata.json 或 notes/）→ 直接使用该目录，绝不套娃子目录；
+    /// 2. 若所选目录不是磁盘根目录，且为空文件夹或目录名本身即为「素记」/「suji」→ 直接使用该目录；
+    /// 3. 若所选目录是含其他杂物的非空父目录或磁盘根目录 → 自动在其下建立 `素记` 子目录（移除历史 `floral` 遗留）。
+    pub fn resolve_selected_data_dir(selected: &Path) -> PathBuf {
+        if Self::looks_like_note_library(selected) {
+            return selected.to_path_buf();
+        }
+        let is_root = is_filesystem_root(selected);
+        let dir_name = selected
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .trim();
+        let named_suji = dir_name == "素记" || dir_name.eq_ignore_ascii_case("suji");
+        let is_empty_dir = selected.is_dir()
+            && fs::read_dir(selected)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+        if !is_root && (named_suji || is_empty_dir) {
+            return selected.to_path_buf();
+        }
+        selected.join("素记")
+    }
+
+    /// 切换或迁移数据目录：
+    /// - 目标目录已包含既有笔记库时，仅切换配置指向该目录并完整保留两边数据（绝不拿空库覆盖旧笔记）；
+    /// - 目标目录为全新空白目录时，将当前笔记与媒体原子迁移至目标目录。
+    pub fn switch_or_migrate_data_to(&self, selected: &Path) -> Result<NoteStore, AppError> {
+        let target = Self::resolve_selected_data_dir(selected);
+        is_safe_data_dir(&target)?;
+        let canonical_target = canonical_for_compare(&target);
+        let canonical_current = canonical_for_compare(&self.data_dir);
+        if canonical_target == canonical_current {
+            return Ok(self.clone());
+        }
+        if Self::looks_like_note_library(&target) {
+            let new_store = NoteStore::new(self.config_dir.clone(), target.clone());
+            let mut config = new_store.load_config()?;
+            config.data_dir = Some(target.to_string_lossy().to_string());
+            new_store.save_config(config)?;
+            new_store.ensure_storage()?;
+            return Ok(new_store);
+        }
+        self.migrate_data_to(&target)
+    }
+
     pub fn migrate_data_to(&self, new_data_dir: &Path) -> Result<NoteStore, AppError> {
         is_safe_data_dir(new_data_dir)?;
         let canonical_new = canonical_for_compare(new_data_dir);

@@ -759,14 +759,15 @@ fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError>
 #[tauri::command]
 fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppConfig, AppError> {
     let store = default_store()?;
-    let new_path = PathBuf::from(&new_data_dir).join("floral");
-    let new_store = store.migrate_data_to(&new_path)?;
+    let selected = PathBuf::from(new_data_dir.trim());
+    let new_store = store.switch_or_migrate_data_to(&selected)?;
+    let actual_dir = new_store.data_dir().to_path_buf();
 
     let scope = app.asset_protocol_scope();
-    let _ = scope.allow_directory(new_path.join("images"), true);
-    let _ = scope.allow_directory(new_path.join("backgrounds"), true);
-    let _ = scope.allow_directory(new_path.join("attachments"), true);
-    let _ = scope.allow_directory(new_path.join("audio"), true);
+    let _ = scope.allow_directory(actual_dir.join("images"), true);
+    let _ = scope.allow_directory(actual_dir.join("backgrounds"), true);
+    let _ = scope.allow_directory(actual_dir.join("attachments"), true);
+    let _ = scope.allow_directory(actual_dir.join("audio"), true);
 
     let config = new_store.load_config()?;
     let _ = app.emit("config-changed", &config);

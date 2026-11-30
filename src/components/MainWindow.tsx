@@ -2528,12 +2528,11 @@ export function MainWindow({
     try {
       const dir = await chooseDataDirectory();
       if (!dir) return;
-      // 后端会在所选目录下创建 floral 子目录存放数据；先告知用户，
-      // 避免其在文件管理器打开所选目录看到"空文件夹"而误判数据丢失
       const confirmed = window.confirm(
-        t("settings.dataDir.confirmSubdir", {
+        t("settings.dataDir.confirmTarget", {
           dir,
-          defaultValue: "数据将存放在「{{dir}}」下的 floral 子文件夹中，是否继续？",
+          defaultValue:
+            "确定将数据目录切换至「{{dir}}」吗？\n· 若该目录已有笔记库，将直接读取（不会覆盖原数据）；\n· 若为非空父目录，将在其下自动建立「素记」子文件夹存放数据。",
         }),
       );
       if (!confirmed) return;
@@ -2546,6 +2545,10 @@ export function MainWindow({
       } else {
         clearCurrentNote();
       }
+      showToast(
+        `数据目录已切换至 ${savedConfig.dataDir}（若已开启局域网同步，重启素记后立即按新目录同步）`,
+        "info",
+      );
     } catch (error) {
       showToast(getErrorMessage(error));
     }
