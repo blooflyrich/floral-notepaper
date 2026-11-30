@@ -105,8 +105,9 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
       panel.style.transition = "none";
       panel.style.transform = `translate3d(${dx}px, 0, 0)`;
       panel.style.opacity = String(1 - 0.14 * progress);
+      // 仅向左右两侧投射轻柔侧边阴影（负扩展 -8px 消除上下边界溢出黑影）
       panel.style.boxShadow =
-        "-10px 0 28px rgba(0, 0, 0, 0.09), 10px 0 28px rgba(0, 0, 0, 0.09)";
+        "-12px 0 20px -8px rgba(0, 0, 0, 0.10), 12px 0 20px -8px rgba(0, 0, 0, 0.10)";
     };
 
     const finishSwipe = () => {

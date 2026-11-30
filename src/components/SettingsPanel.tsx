@@ -7,12 +7,13 @@ import { SyncSettingsSection } from "../features/sync/SyncSettingsSection";
 import { exportFullBackup, formatByteSize } from "../features/backup/api";
 import { useRuntimeCapabilities } from "../features/platform/capabilities";
 import {
+  getQuickScreenshotState,
   hasFloatingBubblePermission,
   isFloatingBubbleEnabled,
   isFloatingBubbleSupported,
-  isQuickScreenshotReady,
   openQuickScreenshotSettings,
   setFloatingBubbleEnabled,
+  type QuickScreenshotState,
 } from "../features/platform/floatingBubble";
 import type {
   AppConfig,
@@ -58,7 +59,9 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   const capabilities = useRuntimeCapabilities();
   const [floatingEnabled, setFloatingEnabled] = useState(() => isFloatingBubbleEnabled());
   const [floatingPermGranted, setFloatingPermGranted] = useState(() => hasFloatingBubblePermission());
-  const [quickShotReady, setQuickShotReady] = useState(() => isQuickScreenshotReady());
+  const [quickShotState, setQuickShotState] = useState<QuickScreenshotState>(() =>
+    getQuickScreenshotState(),
+  );
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
@@ -97,7 +100,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
     const syncFloating = () => {
       setFloatingEnabled(isFloatingBubbleEnabled());
       setFloatingPermGranted(hasFloatingBubblePermission());
-      setQuickShotReady(isQuickScreenshotReady());
+      setQuickShotState(getQuickScreenshotState());
     };
     syncFloating();
     window.addEventListener("floral-floating-changed", syncFloating);
@@ -773,19 +776,29 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
                   无弹窗快捷截屏（Android 11+ 推荐）
                 </div>
                 <p className="text-[10px] leading-snug text-ink-ghost mt-0.5">
-                  {quickShotReady
+                  {quickShotState === "ready"
                     ? "已授权无障碍截屏服务：点「截屏插图」直接出图、零弹窗、不黑屏。"
-                    : "开启「花笺快捷截屏」一次授权永久免弹窗不黑屏（三星若提示受限设置：应用信息右上角 ⋮ → 允许受限设置）。"}
+                    : quickShotState === "stalled"
+                      ? "系统开关已开但被系统休眠暂停：点右侧关闭再重开一次即可恢复（建议把花笺电池设为「不受限制」）。"
+                      : "开启「花笺快捷截屏」一次授权永久免弹窗不黑屏（三星若提示受限设置：应用信息右上角 ⋮ → 允许受限设置）。"}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => openQuickScreenshotSettings()}
                 className={`h-7 px-2.5 rounded-lg text-[10.5px] font-medium shrink-0 whitespace-nowrap cursor-pointer transition-all ${
-                  quickShotReady ? "bg-bamboo-mist text-bamboo" : "bg-bamboo text-cloud"
+                  quickShotState === "ready"
+                    ? "bg-bamboo-mist text-bamboo"
+                    : quickShotState === "stalled"
+                      ? "bg-amber-500/15 text-amber-600 border border-amber-500/35"
+                      : "bg-bamboo text-cloud"
                 }`}
               >
-                {quickShotReady ? "已就绪 ✓" : "去开启"}
+                {quickShotState === "ready"
+                  ? "已就绪 ✓"
+                  : quickShotState === "stalled"
+                    ? "去重连"
+                    : "去开启"}
               </button>
             </div>
           </section>

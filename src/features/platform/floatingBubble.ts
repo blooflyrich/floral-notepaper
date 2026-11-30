@@ -25,6 +25,7 @@ interface NativeFloatingBridge {
   shareBackupFile?: (filePath: string) => boolean;
   sharePosterImage?: (filePath: string) => boolean;
   isQuickScreenshotReady?: () => boolean;
+  getQuickScreenshotState?: () => string;
   openQuickScreenshotSettings?: () => void;
   setPaperTheme?: (
     paper: string,
@@ -84,11 +85,23 @@ export function requestFloatingBubblePermission(): void {
   }
 }
 
+export type QuickScreenshotState = "ready" | "stalled" | "off";
+
 export function isQuickScreenshotReady(): boolean {
   try {
     return Boolean(getBridge()?.isQuickScreenshotReady?.());
   } catch {
     return false;
+  }
+}
+
+export function getQuickScreenshotState(): QuickScreenshotState {
+  try {
+    const raw = getBridge()?.getQuickScreenshotState?.();
+    if (raw === "ready" || raw === "stalled" || raw === "off") return raw;
+    return isQuickScreenshotReady() ? "ready" : "off";
+  } catch {
+    return "off";
   }
 }
 

@@ -92,9 +92,9 @@
 
 | 平台 | 产物文件 | 说明 |
 | --- | --- | --- |
-| **Windows x64（推荐）** | `floral-desktop-v2.3.1-x64-setup.exe` | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则 |
-| **Windows x64 便携版** | `floral-desktop-v2.3.1-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」） |
-| **Android arm64** | `floral-mobile-v2.3.1-arm64.apk` | 适用于主流 64 位安卓手机/平板；覆盖升级请先保留旧版直接安装以继承本地数据 |
+| **Windows x64（推荐）** | `floral-desktop-v2.4.0-x64-setup.exe` | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则 |
+| **Windows x64 便携版** | `floral-desktop-v2.4.0-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」） |
+| **Android arm64** | `floral-mobile-v2.4.0-arm64.apk` | 适用于主流 64 位安卓手机/平板；覆盖升级请先保留旧版直接安装以继承本地数据 |
 
 ### 局域网双端配对（3 步完成）
 1. 确保电脑与手机处于同一局域网 Wi-Fi，并在两端「设置 → 局域网同步」中开启同步；

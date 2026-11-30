@@ -419,9 +419,13 @@ input::placeholder {
 .markdown-selectable .floral-task-checkbox:disabled {
   cursor: default;
 }
-.markdown-selectable .floral-task-checkbox:not(:disabled):hover {
+.markdown-selectable .floral-task-checkbox:not(:disabled):not(:checked):hover {
   border-color: var(--color-bamboo);
-  background: var(--color-bamboo-mist);
+  background-color: var(--color-bamboo-mist);
+}
+.markdown-selectable .floral-task-checkbox:checked:not(:disabled):hover {
+  border-color: var(--color-bamboo-light);
+  background-color: var(--color-bamboo-light);
 }
 .markdown-selectable .floral-task-checkbox:not(:disabled):active {
   transform: scale(0.9);
@@ -1130,50 +1134,22 @@ input::placeholder {
   -webkit-backface-visibility: hidden;
 }
 
-/* v2.3.1：冷启动丝滑入场过渡（纯 GPU transform + opacity，与原生启动帘淡出同拍触发，视觉层次清晰舒展） */
-@keyframes floral-cold-bar-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, -12px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+/* v2.4.0：冷启动单向零闪烁过渡
+   - 启动帘完全遮盖期（.floral-cold-boot）预置轻微下移（全程保持 opacity: 1，绝不出现 1→0→1 闪白刷新感）
+   - 揭帘瞬间（.floral-cold-ready）平滑单向过渡到终态且不移除 class，避免撤层导致毛玻璃胶囊重采样闪跳 */
+.floral-cold-boot .floral-main-row {
+  transform: translate3d(0, 12px, 0);
 }
-
-@keyframes floral-cold-body-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 22px, 0) scale(0.975);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+.floral-cold-boot .floral-mobile-bottom-dock {
+  transform: translate3d(0, 18px, 0);
 }
-
-@keyframes floral-cold-dock-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 30px, 0) scale(0.92);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+.floral-cold-ready .floral-main-row {
+  transform: none;
+  transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-
-.floral-cold-entering .floral-titlebar {
-  animation: floral-cold-bar-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.floral-cold-entering .floral-main-row {
-  animation: floral-cold-body-in 440ms cubic-bezier(0.22, 1, 0.36, 1) 25ms both;
-}
-
-.floral-cold-entering .floral-mobile-bottom-dock {
-  animation: floral-cold-dock-in 440ms cubic-bezier(0.22, 1, 0.36, 1) 90ms both;
+.floral-cold-ready .floral-mobile-bottom-dock {
+  transform: none;
+  transition: transform 440ms cubic-bezier(0.22, 1, 0.36, 1) 40ms;
 }
 .floral-mobile .floral-side-panel aside {
   width: 100% !important;

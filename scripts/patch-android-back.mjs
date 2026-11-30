@@ -133,22 +133,30 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
-import java.lang.ref.WeakReference
 
 /**
- * v1.5.1：参考 FV 悬浮球的 Android 11+ 官方无障碍快捷截屏服务。
+ * v1.5.1 / v2.4.0：参考 FV 悬浮球的 Android 11+ 官方无障碍快捷截屏服务。
  *
  * 相比 MediaProjection：
  * - 开启一次后永久免授权弹窗，不再每次截屏都弹系统录屏确认框；
  * - 直接从 SurfaceFlinger 抓取全屏 HardwareBuffer，彻底根治三星 S24U（One UI / Android 14+）
  *   单应用投射导致的黑屏问题；
- * - 不监听任何页面事件、不读取任何输入框或节点树，仅在用户主动点截屏时触发。
+ * - 不监听任何页面事件、不读取任何输入框或节点树，仅在用户主动点截屏时触发；
+ * - v2.4.0：配合 Manifest android:exported="true" + 强引用生命周期管理 + onRebind 恢复，
+ *   并提供系统设置开关状态检测，避免进程重建或升级后无障碍连接莫名掉落。
  */
 class FloralAccessibilityService : AccessibilityService() {
   override fun onServiceConnected() {
     super.onServiceConnected()
-    activeService = WeakReference(this)
+    activeService = this
     NativeDiagLogger.log(this, TAG, "FloralAccessibilityService connected (sdk=\${Build.VERSION.SDK_INT})")
+    MainActivity.notifyFloatingStateIfAlive()
+  }
+
+  override fun onRebind(intent: Intent?) {
+    super.onRebind(intent)
+    activeService = this
+    NativeDiagLogger.log(this, TAG, "FloralAccessibilityService rebind (sdk=\${Build.VERSION.SDK_INT})")
     MainActivity.notifyFloatingStateIfAlive()
   }
 
@@ -161,17 +169,19 @@ class FloralAccessibilityService : AccessibilityService() {
   }
 
   override fun onUnbind(intent: Intent?): Boolean {
-    if (activeService?.get() === this) {
+    if (activeService === this) {
       activeService = null
     }
+    NativeDiagLogger.log(this, TAG, "FloralAccessibilityService unbind")
     MainActivity.notifyFloatingStateIfAlive()
-    return super.onUnbind(intent)
+    return true
   }
 
   override fun onDestroy() {
-    if (activeService?.get() === this) {
+    if (activeService === this) {
       activeService = null
     }
+    MainActivity.notifyFloatingStateIfAlive()
     super.onDestroy()
   }
 
@@ -180,21 +190,49 @@ class FloralAccessibilityService : AccessibilityService() {
     private val ui = Handler(Looper.getMainLooper())
 
     @Volatile
-    private var activeService: WeakReference<FloralAccessibilityService>? = null
+    private var activeService: FloralAccessibilityService? = null
 
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 30
 
-    fun isReady(): Boolean = isSupported() && activeService?.get() != null
+    fun isReady(): Boolean = isSupported() && activeService != null
+
+    /** 检测系统设置里是否已开启「花笺快捷截屏」开关（用于区分「未开启」与「已开但被系统休眠暂停」）。 */
+    fun isEnabledInSystemSettings(context: Context): Boolean {
+      return try {
+        val enabled = Settings.Secure.getString(
+          context.contentResolver,
+          Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ) ?: return false
+        val pkg = context.packageName
+        enabled.split(':').any { entry ->
+          val trimmed = entry.trim()
+          trimmed.startsWith("$pkg/") && trimmed.contains("FloralAccessibilityService")
+        }
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    fun getState(context: Context): String {
+      if (isReady()) return "ready"
+      if (isSupported() && isEnabledInSystemSettings(context)) return "stalled"
+      return "off"
+    }
 
     fun openAccessibilitySettings(context: Context) {
       try {
+        val stalled = isSupported() && activeService == null && isEnabledInSystemSettings(context)
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
         Toast.makeText(
           context,
-          "请开启「已安装的应用 → 花笺快捷截屏」（三星若置灰：应用信息右上角⋮→允许受限设置）",
+          if (stalled) {
+            "「花笺快捷截屏」被系统休眠暂停：请先关闭再重新开启一次（建议同时将花笺电池设为不受限制）"
+          } else {
+            "请开启「已安装的应用 → 花笺快捷截屏」（三星若置灰：应用信息右上角⋮→允许受限设置）"
+          },
           Toast.LENGTH_LONG,
         ).show()
       } catch (err: Throwable) {
@@ -210,7 +248,7 @@ class FloralAccessibilityService : AccessibilityService() {
         onFailed("当前系统版本低于 Android 11")
         return
       }
-      val svc = activeService?.get()
+      val svc = activeService
       if (svc == null) {
         onFailed("尚未开启「花笺快捷截屏」无障碍服务")
         return
@@ -879,6 +917,9 @@ class FloatingBubbleBridge(
   fun isQuickScreenshotReady(): Boolean = FloralAccessibilityService.isReady()
 
   @JavascriptInterface
+  fun getQuickScreenshotState(): String = FloralAccessibilityService.getState(activity)
+
+  @JavascriptInterface
   fun openQuickScreenshotSettings() {
     FloralAccessibilityService.openAccessibilitySettings(activity)
   }
@@ -1270,6 +1311,7 @@ class MainActivity : TauriActivity() {
     if (coldLaunchActive) {
       coldLaunchStartMs = SystemClock.uptimeMillis()
       applyShowGuard(showLaunchEmblem = true)
+      armSafetyHide(2200L)
       Log.i(TAG, "coldLaunch veil re-attached on WebViewCreate")
     } else {
       ensureFrameGuardAttached()
@@ -3296,7 +3338,8 @@ class FloatingBubbleService : Service() {
     cardBodyInput = bodyEdit
     contentBox.addView(bodyEdit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-    // 三星 / Android 11+ 未开启无障碍快捷截屏时的友好引导条
+    // 三星 / Android 11+ 未开启或被系统休眠暂停无障碍快捷截屏时的友好引导条
+    val shotStalled = FloralAccessibilityService.getState(this) == "stalled"
     val shotGuide = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       visibility = if (showShotGuide) View.VISIBLE else View.GONE
@@ -3308,7 +3351,11 @@ class FloatingBubbleService : Service() {
       }
     }
     shotGuide.addView(TextView(this).apply {
-      text = "免弹窗不黑屏截屏（兼容三星 S24U）：开启「花笺快捷截屏」一次授权即可永久一键截屏，也可直接贴系统刚截的图。"
+      text = if (shotStalled) {
+        "「花笺快捷截屏」系统开关已开但被系统休眠暂停：关闭再重开一次即可恢复（建议把花笺电池设为不受限制），也可直接贴刚截的图。"
+      } else {
+        "免弹窗不黑屏截屏（兼容三星 S24U）：开启「花笺快捷截屏」一次授权即可永久一键截屏，也可直接贴系统刚截的图。"
+      }
       setTextColor(th.inkSoft)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
     })
@@ -3328,7 +3375,7 @@ class FloatingBubbleService : Service() {
       }
       setOnClickListener { onClick() }
     }
-    guideBtns.addView(makeGuidePill("开启无弹窗截屏", primary = true) {
+    guideBtns.addView(makeGuidePill(if (shotStalled) "恢复快捷截屏" else "开启无弹窗截屏", primary = true) {
       syncDraftFromCardInputs()
       dismissFloatingCard(restoreBubble = true)
       FloralAccessibilityService.openAccessibilitySettings(this)

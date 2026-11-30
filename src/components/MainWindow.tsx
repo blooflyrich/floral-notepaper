@@ -492,7 +492,7 @@ export function MainWindow({
   const aboutSwipeRef = useRef<HTMLDivElement>(null);
   const settingsSwipeRef = useRef<HTMLDivElement>(null);
   const subpageOverlayRef = useRef<HTMLDivElement>(null);
-  const [coldLaunchPhase, setColdLaunchPhase] = useState<"boot" | "entering" | "done">("boot");
+  const [coldLaunchPhase, setColdLaunchPhase] = useState<"boot" | "ready">("boot");
   const [viewMode, setViewMode] = useState<ViewMode>(
     normalizeViewMode(initialConfig?.defaultViewMode ?? "split"),
   );
@@ -4052,8 +4052,8 @@ export function MainWindow({
     return () => observer.disconnect();
   }, [scheduleScrollMeasurement, viewMode]);
 
-  // v2.3.1：冷启动首帧就绪后通知 Android 原生启动帘淡出；移动端与原生淡出信号 floral-launch-reveal
-  // 严格同拍触发前端错峰入场，桌面端首帧就绪即刻触发，确保肉眼清晰可感且零多余等待。
+  // v2.4.0：冷启动单向零闪烁过渡——首屏数据与自定义字体就绪（最多等 220ms）后再放行原生启动帘，
+  // 揭帘同拍由预置下移态单向平滑过渡至终态，全程 opacity=1 彻底根治 1→0→1 闪白重绘与字体跳动。
   const [coldLaunchArmed, setColdLaunchArmed] = useState(false);
   useEffect(() => {
     if (!isLoading && !coldLaunchArmed) {
@@ -4063,40 +4063,55 @@ export function MainWindow({
 
   useEffect(() => {
     if (!coldLaunchArmed) return;
+    let cancelled = false;
+    const waitFonts = (): Promise<void> => {
+      const fontsReady =
+        typeof document !== "undefined" && "fonts" in document ? document.fonts.ready : null;
+      if (!fontsReady) return Promise.resolve();
+      return Promise.race([
+        fontsReady.then(() => undefined).catch(() => undefined),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 220)),
+      ]);
+    };
+
     if (!isMobile) {
-      setColdLaunchPhase("entering");
-      return;
+      void waitFonts().then(() => {
+        if (!cancelled) {
+          requestAnimationFrame(() => {
+            if (!cancelled) setColdLaunchPhase("ready");
+          });
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     }
 
     let triggered = false;
-    const triggerEnter = () => {
-      if (triggered) return;
+    const triggerReady = () => {
+      if (triggered || cancelled) return;
       triggered = true;
-      setColdLaunchPhase("entering");
+      setColdLaunchPhase("ready");
     };
 
-    window.addEventListener("floral-launch-reveal", triggerEnter, { once: true });
-    const fallbackTimer = window.setTimeout(triggerEnter, 950);
+    window.addEventListener("floral-launch-reveal", triggerReady, { once: true });
+    const fallbackTimer = window.setTimeout(triggerReady, 950);
 
-    requestAnimationFrame(() => {
+    void waitFonts().then(() => {
+      if (cancelled) return;
       requestAnimationFrame(() => {
-        releaseFrameGuard();
+        requestAnimationFrame(() => {
+          if (!cancelled) releaseFrameGuard();
+        });
       });
     });
 
     return () => {
-      window.removeEventListener("floral-launch-reveal", triggerEnter);
+      cancelled = true;
+      window.removeEventListener("floral-launch-reveal", triggerReady);
       window.clearTimeout(fallbackTimer);
     };
   }, [coldLaunchArmed, isMobile]);
-
-  useEffect(() => {
-    if (coldLaunchPhase !== "entering") return;
-    const timer = window.setTimeout(() => {
-      setColdLaunchPhase("done");
-    }, 620);
-    return () => window.clearTimeout(timer);
-  }, [coldLaunchPhase]);
 
   // v2.3.0：首屏就绪后在浏览器空闲期静默预热关于版本号与 MarkdownPreview 预览引擎
   useEffect(() => {
@@ -4304,7 +4319,7 @@ export function MainWindow({
     <div
       ref={mobileRootRef}
       className={`w-full h-full flex flex-col ${isMobile ? "floral-mobile" : ""} ${
-        coldLaunchPhase === "entering" ? "floral-cold-entering" : ""
+        coldLaunchPhase === "boot" ? "floral-cold-boot" : "floral-cold-ready"
       }`}
       data-mobile-pane={isMobile ? mobilePane : undefined}
     >
@@ -6943,28 +6958,30 @@ export function MainWindow({
             </div>
           </div>
           {mountedSubpage ? (
-            <div
-              ref={subpageOverlayRef}
-              className={`floral-subpage-panel floral-paper-surface absolute inset-0 z-50 flex flex-col bg-paper ${
-                subpageContentVisible && visibleSubpage === mountedSubpage
-                  ? "translate-x-0 opacity-100 pointer-events-auto"
-                  : "pointer-events-none translate-x-6 opacity-0"
-              }`}
-            >
-              {mountedSubpage === "trash" ? (
-                <TrashPanel
-                  onClose={() => setTrashOpen(false)}
-                  onChanged={() => void refreshNotes()}
-                />
-              ) : (
-                <CategoryBrowser
-                  notes={notes}
-                  categories={categories}
-                  activeCategory={activeCategory}
-                  onSelect={selectActiveCategory}
-                  onClose={() => setCategoryBrowserOpen(false)}
-                />
-              )}
+            <div className="absolute inset-0 z-50 overflow-hidden pointer-events-none">
+              <div
+                ref={subpageOverlayRef}
+                className={`floral-subpage-panel floral-paper-surface absolute inset-0 flex flex-col bg-paper ${
+                  subpageContentVisible && visibleSubpage === mountedSubpage
+                    ? "translate-x-0 opacity-100 pointer-events-auto"
+                    : "pointer-events-none translate-x-6 opacity-0"
+                }`}
+              >
+                {mountedSubpage === "trash" ? (
+                  <TrashPanel
+                    onClose={() => setTrashOpen(false)}
+                    onChanged={() => void refreshNotes()}
+                  />
+                ) : (
+                  <CategoryBrowser
+                    notes={notes}
+                    categories={categories}
+                    activeCategory={activeCategory}
+                    onSelect={selectActiveCategory}
+                    onClose={() => setCategoryBrowserOpen(false)}
+                  />
+                )}
+              </div>
             </div>
           ) : null}
         </div>

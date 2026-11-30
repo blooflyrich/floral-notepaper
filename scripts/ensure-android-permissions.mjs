@@ -36,7 +36,7 @@ const CAPTURE_SERVICE_SNIPPET = `        <service
 
 const ACCESSIBILITY_SERVICE_SNIPPET = `        <service
             android:name=".FloralAccessibilityService"
-            android:exported="false"
+            android:exported="true"
             android:label="花笺快捷截屏"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
@@ -69,6 +69,7 @@ const SHARE_IMAGE_INTENT_FILTER = `            <intent-filter>
 const ACCESSIBILITY_XML = `<?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
     android:canTakeScreenshot="true"
     android:description="@string/floral_accessibility_desc"
     android:notificationTimeout="100" />
@@ -154,6 +155,11 @@ for (const file of manifestTargets) {
   const needsFloatingService = !original.includes(".FloatingBubbleService");
   const needsCaptureService = !original.includes(".ScreenCaptureService");
   const needsAccessibilityService = !original.includes(".FloralAccessibilityService");
+  const needsAccessibilityExportedFix =
+    !needsAccessibilityService &&
+    /<service[^>]*android:name="\.FloralAccessibilityService"[^>]*android:exported="false"/s.test(
+      original,
+    );
   const needsCaptureActivity = !original.includes(".ScreenCaptureActivity");
   const needsPickerActivity = !original.includes(".FloatingMediaPickerActivity");
   const needsShareIntent = !original.includes('android:mimeType="image/*"');
@@ -164,6 +170,7 @@ for (const file of manifestTargets) {
     !needsFloatingService &&
     !needsCaptureService &&
     !needsAccessibilityService &&
+    !needsAccessibilityExportedFix &&
     !needsCaptureActivity &&
     !needsPickerActivity &&
     !needsShareIntent &&
@@ -173,8 +180,17 @@ for (const file of manifestTargets) {
     continue;
   }
 
-  const lines = original.split(/\r?\n/);
+  let patchedSource = original;
   const added = [];
+  if (needsAccessibilityExportedFix) {
+    patchedSource = patchedSource.replace(
+      /(<service[^>]*android:name="\.FloralAccessibilityService"[^>]*?)android:exported="false"/s,
+      '$1android:exported="true"',
+    );
+    added.push("FloralAccessibilityService(exported=true)");
+  }
+
+  const lines = patchedSource.split(/\r?\n/);
   if (missing.length > 0) {
     const linesToAdd = missing.map(
       (perm) => `    <uses-permission android:name="${perm}" />`,
