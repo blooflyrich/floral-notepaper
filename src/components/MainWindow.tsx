@@ -1043,21 +1043,27 @@ export function MainWindow({
   }>({ id: selectedId, content });
   useEffect(() => {
     if (viewMode !== "split" || splitPreviewState.id !== selectedId) {
-      setSplitPreviewState({ id: selectedId, content: deferredContent });
+      setSplitPreviewState({ id: selectedId, content });
       return;
     }
     const timer = window.setTimeout(() => {
-      setSplitPreviewState({ id: selectedId, content: deferredContent });
+      // 避免预览侧刚提交（如拖拽缩放图片/勾选待办）后，滞后的 deferredContent 90ms 后把最新正文覆盖回旧版
+      setSplitPreviewState((prev) =>
+        prev.id === selectedId && prev.content === contentValueRef.current
+          ? prev
+          : { id: selectedId, content: deferredContent },
+      );
     }, 90);
     return () => window.clearTimeout(timer);
-  }, [deferredContent, selectedId, viewMode, splitPreviewState.id]);
+  }, [deferredContent, content, selectedId, viewMode, splitPreviewState.id]);
 
+  // 纯预览模式下无需经 useDeferredValue 延迟，确保勾选待办与图片拖拽缩放立即同步不回弹
   const effectivePreviewContent =
     viewMode === "split"
       ? splitPreviewState.id === selectedId
         ? splitPreviewState.content
         : content
-      : deferredContent;
+      : content;
 
   const defaultNoteKind: NoteKind =
     settingsConfig?.defaultNoteKind === "plain" ? "plain" : "markdown";
@@ -1232,8 +1238,21 @@ export function MainWindow({
         }
         setCollapsedCategories(initialCollapsed);
         if (uniqueLoadedNotes[0]) {
-          const note = await getNote(uniqueLoadedNotes[0].id);
-          if (!cancelled) applyNote(note);
+          if (caps.mobile) {
+            // v3.0.2：移动端冷启动停留在笔记列表页，不阻塞首屏等待第一篇正文磁盘读取；
+            // 先立刻渲染卡片墙并揭开启动帘，正文后台静默预载。
+            const firstId = uniqueLoadedNotes[0].id;
+            void getNote(firstId)
+              .then((note) => {
+                if (!cancelled && !selectedIdRef.current) {
+                  applyNote(note);
+                }
+              })
+              .catch(() => undefined);
+          } else {
+            const note = await getNote(uniqueLoadedNotes[0].id);
+            if (!cancelled) applyNote(note);
+          }
         } else {
           clearCurrentNote();
         }
@@ -2459,10 +2478,15 @@ export function MainWindow({
     if (categoryMenu) { setCategoryMenu(null); return true; }
     if (newNoteMenuOpen) { setNewNoteMenuOpen(false); return true; }
     if (deleteConfirm) { setDeleteConfirm(false); return true; }
-    if (settingsOpen) { setSettingsOpen(false); return true; }
-    if (aboutOpen) { setAboutOpen(false); return true; }
-    if (trashOpen) { setTrashOpen(false); return true; }
-    if (categoryBrowserOpen) { setCategoryBrowserOpen(false); return true; }
+    const blurActive = () => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    };
+    if (settingsOpen) { blurActive(); setSettingsOpen(false); return true; }
+    if (aboutOpen) { blurActive(); setAboutOpen(false); return true; }
+    if (trashOpen) { blurActive(); setTrashOpen(false); return true; }
+    if (categoryBrowserOpen) { blurActive(); setCategoryBrowserOpen(false); return true; }
     if (searchQuery) {
       setSearchQuery("");
       return true;
@@ -2486,6 +2510,7 @@ export function MainWindow({
   }, [isMobile]);
 
   const openCategoryBrowser = () => {
+    if (isMobile && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setSettingsOpen(false);
     setAboutOpen(false);
     setTrashOpen(false);
@@ -2494,6 +2519,7 @@ export function MainWindow({
   };
 
   const openTrash = () => {
+    if (isMobile && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setSettingsOpen(false);
     setAboutOpen(false);
     setCategoryBrowserOpen(false);
@@ -2502,6 +2528,7 @@ export function MainWindow({
   };
 
   const handleOpenSettings = async () => {
+    if (isMobile && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setTrashOpen(false);
     setCategoryBrowserOpen(false);
     if (settingsOpen) {
@@ -2728,6 +2755,7 @@ export function MainWindow({
   }, []);
 
   const handleOpenAbout = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setTrashOpen(false);
     setCategoryBrowserOpen(false);
     setAboutOpen((open) => {
@@ -3772,14 +3800,15 @@ export function MainWindow({
     };
     host.__sujiShortcut = (action) => shortcutHandlerRef.current(action);
     const pending = takePendingAndroidShortcut();
-    let timer: number | null = null;
+    let rafId: number | null = null;
     if (pending) {
-      timer = window.setTimeout(() => {
+      // v3.0.2：取消原 280ms 人为等待，首帧立即执行桌面快捷方式动作（如快速录音）
+      rafId = window.requestAnimationFrame(() => {
         shortcutHandlerRef.current(pending);
-      }, 280);
+      });
     }
     return () => {
-      if (timer !== null) window.clearTimeout(timer);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       delete host.__sujiShortcut;
     };
   }, [isMobile]);
@@ -4229,7 +4258,7 @@ export function MainWindow({
       if (!fontsReady) return Promise.resolve();
       return Promise.race([
         fontsReady.then(() => undefined).catch(() => undefined),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 220)),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 110)),
       ]);
     };
 
@@ -4454,8 +4483,9 @@ export function MainWindow({
   handleContentReadyRef.current = handleContentReady;
 
   const onPreviewContentChange = useCallback((nextContent: string) => {
-    if (contentValueRef.current !== effectivePreviewContentRef.current) return;
+    if (!selectedIdRef.current) return;
     contentValueRef.current = nextContent;
+    effectivePreviewContentRef.current = nextContent;
     setContent(nextContent);
     setSplitPreviewState({ id: selectedIdRef.current, content: nextContent });
     markDirtyRef.current();
@@ -4474,6 +4504,11 @@ export function MainWindow({
     ? aboutButtonLabel
     : t("main.window.about", { defaultValue: "关于" });
 
+  const mobileOverlaySettled =
+    isMobile &&
+    ((Boolean(visibleSidePanel) && sidePanelContentVisible) ||
+      (Boolean(visibleSubpage) && subpageContentVisible));
+
   return (
     <div
       ref={mobileRootRef}
@@ -4481,6 +4516,7 @@ export function MainWindow({
         coldLaunchPhase === "boot" ? "floral-cold-boot" : "floral-cold-ready"
       }`}
       data-mobile-pane={isMobile ? mobilePane : undefined}
+      data-mobile-overlay-open={mobileOverlaySettled ? "true" : undefined}
     >
       <div className="relative noise-bg bg-cloud overflow-hidden flex flex-col flex-1">
         <BackgroundLayer config={settingsConfig} />

@@ -161,6 +161,14 @@ export function InlineImageResizeOverlay({
     event.preventDefault();
     event.stopPropagation();
 
+    const handleEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      handleEl.setPointerCapture(pointerId);
+    } catch {
+      // 某些环境不支持 pointer capture，自动回退 window 监听
+    }
+
     const startX = event.clientX;
     const startY = event.clientY;
     const startRect = imageEl.getBoundingClientRect();
@@ -171,15 +179,22 @@ export function InlineImageResizeOverlay({
       120,
       containerEl?.clientWidth || imageEl.parentElement?.clientWidth || window.innerWidth - 32,
     );
+    // 居中图片（mx-auto）向右侧拖动时左右对称伸缩，横向位移 ×2 才能让手柄 1:1 紧贴手指/光标
+    const isCentered = imageEl.classList.contains("mx-auto");
 
     let latestPct = clampImageWidthPercent((startW / baseW) * 100);
+    let hasMoved = false;
     draggingRef.current = true;
     setDraggingPct(latestPct);
 
     const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
       moveEvent.preventDefault();
-      const dx = moveEvent.clientX - startX;
+      const rawDx = moveEvent.clientX - startX;
       const dy = moveEvent.clientY - startY;
+      if (!hasMoved && Math.hypot(rawDx, dy) < 2) return;
+      hasMoved = true;
+      const dx = isCentered ? rawDx * 2 : rawDx;
       // 同时响应水平、垂直或沿对角线拖拉，全程保持原始长宽比不拉伸
       const deltaW = Math.abs(dx) >= Math.abs(dy * aspect) ? dx : dy * aspect;
       const targetPx = Math.max(baseW * 0.2, Math.min(baseW, startW + deltaW));
@@ -191,13 +206,23 @@ export function InlineImageResizeOverlay({
       setGeom(readGeometry(imageEl, containerEl));
     };
 
-    const onEnd = () => {
+    const onEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      try {
+        if (handleEl.hasPointerCapture(pointerId)) {
+          handleEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // 忽略释放异常
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onEnd);
       window.removeEventListener("pointercancel", onEnd);
       draggingRef.current = false;
       setDraggingPct(null);
-      onCommitWidth(latestPct);
+      if (hasMoved) {
+        onCommitWidth(latestPct);
+      }
       requestAnimationFrame(syncGeom);
     };
 
@@ -241,10 +266,10 @@ export function InlineImageResizeOverlay({
               </svg>
             </button>
             <span
-              className="px-1 text-[11px] font-mono text-ink-soft tabular-nums select-none"
+              className="px-1 min-w-[34px] text-center text-[11px] font-mono text-ink-soft tabular-nums select-none"
               title="当前图片占正文宽度比例"
             >
-              {widthPercent === null && draggingPct === null ? "适应" : `${activePct}%`}
+              {activePct}%
             </span>
             <button
               type="button"
@@ -258,16 +283,20 @@ export function InlineImageResizeOverlay({
                 <path d="M8 3.5v9M3.5 8h9" />
               </svg>
             </button>
-            {widthPercent !== null && (
-              <button
-                type="button"
-                onClick={resetAdaptive}
-                title="恢复自适应长宽"
-                style={{ padding: "4px 7px" }}
-              >
-                <span>适应</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={resetAdaptive}
+              disabled={widthPercent === null && draggingPct === null}
+              title={
+                widthPercent === null && draggingPct === null
+                  ? "当前为自适应比例"
+                  : "恢复自适应长宽"
+              }
+              className="disabled:opacity-45"
+              style={{ padding: "4px 7px" }}
+            >
+              <span>适应</span>
+            </button>
             <span className="w-[1px] h-3.5 bg-paper-deep/70 mx-0.5 shrink-0" aria-hidden="true" />
           </>
         )}

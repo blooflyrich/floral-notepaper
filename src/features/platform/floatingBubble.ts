@@ -28,6 +28,8 @@ interface NativeFloatingBridge {
   isQuickScreenshotReady?: () => boolean;
   getQuickScreenshotState?: () => string;
   openQuickScreenshotSettings?: () => void;
+  isIgnoringBatteryOptimizations?: () => boolean;
+  openBatteryOptimizationSettings?: () => void;
   setPaperTheme?: (
     paper: string,
     paperWarm: string,
@@ -109,6 +111,22 @@ export function getQuickScreenshotState(): QuickScreenshotState {
 export function openQuickScreenshotSettings(): void {
   try {
     getBridge()?.openQuickScreenshotSettings?.();
+  } catch {
+    // 忽略异常
+  }
+}
+
+export function isIgnoringBatteryOptimizations(): boolean {
+  try {
+    return Boolean(getBridge()?.isIgnoringBatteryOptimizations?.());
+  } catch {
+    return false;
+  }
+}
+
+export function openBatteryOptimizationSettings(): void {
+  try {
+    getBridge()?.openBatteryOptimizationSettings?.();
   } catch {
     // 忽略异常
   }

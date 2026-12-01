@@ -10,9 +10,9 @@
 
 基于 Tauri 2 + React 19 + Rust + Android 原生悬浮窗构建
 
-[立即下载 (Releases)](https://github.com/blooflyrich/floral-notepaper/releases/latest) · [完整更新日志](Docs/更新日志.md) · [构建版本记录](Docs/构建版本记录.md) · [反馈问题](https://github.com/blooflyrich/floral-notepaper/issues)
+[立即下载 (Releases)](https://github.com/blooflyrich/suji/releases/latest) · [完整更新日志](Docs/更新日志.md) · [构建版本记录](Docs/构建版本记录.md) · [反馈问题](https://github.com/blooflyrich/suji/issues)
 
-[![Release](https://img.shields.io/github/v/release/blooflyrich/floral-notepaper?color=2d5a3d&label=最新版本)](https://github.com/blooflyrich/floral-notepaper/releases/latest)
+[![Release](https://img.shields.io/github/v/release/blooflyrich/suji?color=2d5a3d&label=最新版本)](https://github.com/blooflyrich/suji/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Android%20arm64-355c7d)](#下载安装)
 [![License: MIT](https://img.shields.io/badge/License-MIT-946b1e.svg)](LICENSE)
 ![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)
@@ -91,13 +91,13 @@
 
 ## 下载安装
 
-前往 [GitHub Releases 最新版本](https://github.com/blooflyrich/floral-notepaper/releases/latest) 获取对应安装包：
+前往 [GitHub Releases 最新版本](https://github.com/blooflyrich/suji/releases/latest) 获取对应安装包：
 
 | 平台 | 产物文件 | 说明 |
 | --- | --- | --- |
-| **Windows x64（推荐）** | `suji-desktop-v3.0.1-x64-setup.exe` | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则 |
-| **Windows x64 便携版** | `suji-desktop-v3.0.1-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」） |
-| **Android arm64** | `suji-mobile-v3.0.1-arm64.apk` | 独立新包名 `com.suji.notes`，可与旧版「花笺」和平共存，便于无损迁移后卸载旧版 |
+| **Windows x64（推荐）** | `suji-desktop-v3.0.2-x64-setup.exe` | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则 |
+| **Windows x64 便携版** | `suji-desktop-v3.0.2-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」） |
+| **Android arm64** | `suji-mobile-v3.0.2-arm64.apk` | 独立新包名 `com.suji.notes`，可与旧版「花笺」和平共存，便于无损迁移后卸载旧版 |
 
 ### 从旧版「花笺」零丢失迁移至「素记 v3.0.0」（3 步完成）
 1. **电脑端**：安装并打开「素记 v3.0.0」，进入「设置 → 数据目录」指向原 `花笺` 笔记目录（或将旧目录内笔记复制至新目录），所有笔记、分类、印签、图片与录音即刻原样呈现；

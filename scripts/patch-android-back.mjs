@@ -837,6 +837,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
@@ -931,6 +932,14 @@ class FloatingBubbleBridge(
   @JavascriptInterface
   fun openQuickScreenshotSettings() {
     FloralAccessibilityService.openAccessibilitySettings(activity)
+  }
+
+  @JavascriptInterface
+  fun isIgnoringBatteryOptimizations(): Boolean = activity.isIgnoringBatteryOptimizations()
+
+  @JavascriptInterface
+  fun openBatteryOptimizationSettings() {
+    activity.openBatteryOptimizationSettings()
   }
 
   @JavascriptInterface
@@ -1092,6 +1101,8 @@ class MainActivity : TauriActivity() {
   private var lastBackHandledMs = 0L
   @Volatile
   private var pendingShortcutAction: String? = null
+  @Volatile
+  private var launchedViaShortcut = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     NativeDiagLogger.installUncaughtExceptionHandler(applicationContext)
@@ -1099,21 +1110,108 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     activeInstance = WeakReference(this)
     NativeDiagLogger.log(this, TAG, "MainActivity.onCreate")
+    writeLocalDeviceModelHint()
     val savedTheme = FloatingBubbleStore.loadThemePalette(this)
     guardColorHex = String.format("#%06X", 0xFFFFFF and savedTheme.paper)
     applyWindowPaperPalette(savedTheme.paper, savedTheme.isDark)
+    installSplashTransition()
     installFrameGuard(savedTheme)
     installImeInsetsGuard()
-    // v2.3.0：冷启动展示与当前东方纸色一致的轻盈印笺启动帘，首帧就绪后丝滑淡出抬升，杜绝黑白爆闪且体现顺滑质感
+    val initAction = intent?.action
+    launchedViaShortcut = initAction == ACTION_QUICK_VOICE || initAction == ACTION_QUICK_NEW_NOTE
+    // v3.0.2：挂在 decorView 顶层的冷启动印徽帘不受 setContentView 影响，全程稳盖空白加载期；
+    // 桌面图标长按快捷方式启动时跳过印徽停留直达目标。
     coldLaunchActive = true
     coldLaunchStartMs = SystemClock.uptimeMillis()
     holdingForContent = true
-    applyShowGuard(showLaunchEmblem = true)
-    armSafetyHide(2200L)
+    applyShowGuard(showLaunchEmblem = !launchedViaShortcut)
+    armSafetyHide(if (launchedViaShortcut) 1400L else 2200L)
     installBackDispatcherGuard()
     handleIncomingShareIntent(intent)
     handleShortcutIntent(intent)
     reactivateFloatingBubbleIfEnabled(showImmediately = false)
+  }
+
+  override fun onContentChanged() {
+    super.onContentChanged()
+    if (coldLaunchActive || holdingForContent) {
+      ensureFrameGuardAttached()
+    }
+  }
+
+  private fun installSplashTransition() {
+    if (Build.VERSION.SDK_INT >= 31) {
+      try {
+        splashScreen.setOnExitAnimationListener { splashView ->
+          splashView.animate()
+            .alpha(0f)
+            .setDuration(140L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .withEndAction {
+              try { splashView.remove() } catch (_: Throwable) {}
+            }
+            .start()
+        }
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  private fun writeLocalDeviceModelHint() {
+    try {
+      val brand = (Build.MANUFACTURER ?: "").trim()
+      val model = (Build.MODEL ?: "").trim()
+      val friendly = when {
+        model.isEmpty() && brand.isEmpty() -> "Android 手机"
+        brand.isEmpty() -> model
+        model.isEmpty() -> brand
+        model.startsWith(brand, ignoreCase = true) -> model
+        else -> "$brand $model"
+      }
+      val dataPath = applicationContext.applicationInfo?.dataDir
+      val baseDir = if (!dataPath.isNullOrBlank()) File(dataPath) else filesDir
+      val syncDir = File(baseDir, "sync")
+      if (!syncDir.exists()) syncDir.mkdirs()
+      val outFile = File(syncDir, "local-device-model.txt")
+      if (!outFile.exists() || outFile.readText(Charsets.UTF_8).trim() != friendly) {
+        outFile.writeText(friendly, Charsets.UTF_8)
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  fun isIgnoringBatteryOptimizations(): Boolean {
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(packageName) == true
+      } else {
+        true
+      }
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  fun openBatteryOptimizationSettings() {
+    ui.post {
+      if (isFinishing || isDestroyed) return@post
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+          startActivity(intent)
+          Toast.makeText(this, "找到「素记」并设为「不限制 / 不优化」即可稳固无障碍截屏", Toast.LENGTH_LONG).show()
+          return@post
+        }
+      } catch (_: Throwable) {
+      }
+      try {
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        startActivity(fallback)
+      } catch (err: Throwable) {
+        NativeDiagLogger.error(this, TAG, "openBatteryOptimizationSettings failed", err)
+      }
+    }
   }
 
   fun applySavedThemePalette() {
@@ -1404,17 +1502,19 @@ class MainActivity : TauriActivity() {
   }
 
   /**
-   * v2.3.1：WryActivity 会在 onCreate 之后调用 setContentView(webView)，其内部 removeAllViews()
-   * 会把先前挂入 android.R.id.content 的 frameGuard 摘掉！此处确保启动帘始终重新挂在
-   * android.R.id.content 最顶层（WebView 之上），绝不再被覆盖或丢失。
+   * v3.0.2：把启动帘直接挂到 window.decorView 顶层（而非 android.R.id.content）。
+   * WryActivity 在初始化 WebView 后调用 setContentView(webView) 会清空 android.R.id.content，
+   * 挂在 decorView 上即可彻底免疫被摘除导致的「印徽闪一下后黑/白空屏 500ms」。
    */
   private fun ensureFrameGuardAttached() {
-    val content = findViewById<ViewGroup>(android.R.id.content) ?: return
+    val host = (window?.decorView as? ViewGroup)
+      ?: findViewById<ViewGroup>(android.R.id.content)
+      ?: return
     val guard = frameGuard ?: return
     val existingParent = guard.parent as? ViewGroup
-    if (existingParent !== content) {
+    if (existingParent !== host) {
       existingParent?.removeView(guard)
-      content.addView(
+      host.addView(
         guard,
         FrameLayout.LayoutParams(
           ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1446,15 +1546,9 @@ class MainActivity : TauriActivity() {
     } catch (error: Throwable) {
       NativeDiagLogger.error(this, TAG, "addJavascriptInterface failed", error)
     }
-    // Wry 在 setContentView(webView) 后会清空旧子视图，立即把冷启动帘重新挂回 WebView 正上方并起播印徽浮现动画
-    if (coldLaunchActive) {
-      coldLaunchStartMs = SystemClock.uptimeMillis()
-      applyShowGuard(showLaunchEmblem = true)
-      armSafetyHide(2200L)
-      Log.i(TAG, "coldLaunch veil re-attached on WebViewCreate")
-    } else {
-      ensureFrameGuardAttached()
-    }
+    // 保持既有启动帘置顶，不再重置 coldLaunchStartMs 或重播印徽动画
+    ensureFrameGuardAttached()
+    ui.post { ensureFrameGuardAttached() }
     injectStatusBarInset()
     findViewById<ViewGroup>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
   }
@@ -1617,8 +1711,9 @@ class MainActivity : TauriActivity() {
     holdingForContent = false
     if (coldLaunchActive) {
       val elapsed = SystemClock.uptimeMillis() - coldLaunchStartMs
-      // 保障原生印徽至少完成 500ms 轻展停留，随后与 WebView 首屏入场同拍淡出，肉眼丝滑可感又绝不拖沓
-      val extraHold = (500L - elapsed).coerceAtLeast(0L)
+      // v3.0.2：桌面图标长按快捷方式启动立即揭帘（0ms）；常规冷启动仅做 220ms 利落轻展，不再干等 500ms
+      val minHoldMs = if (launchedViaShortcut || pendingShortcutAction != null) 0L else 220L
+      val extraHold = (minHoldMs - elapsed).coerceAtLeast(0L)
       if (extraHold > 0L) {
         ui.post {
           pendingColdRelease?.let { ui.removeCallbacks(it) }
@@ -1706,21 +1801,23 @@ class MainActivity : TauriActivity() {
     )
     val density = resources.displayMetrics.density.coerceAtLeast(1f)
     val interp = DecelerateInterpolator(2.0f)
+    val fastShortcut = launchedViaShortcut || pendingShortcutAction != null
+    launchedViaShortcut = false
     launchEmblemContainer?.let { emblem ->
       emblem.animate().cancel()
       emblem.animate()
         .alpha(0f)
-        .scaleX(1.08f)
-        .scaleY(1.08f)
-        .translationY(-14f * density)
-        .setDuration(300L)
+        .scaleX(1.06f)
+        .scaleY(1.06f)
+        .translationY(-10f * density)
+        .setDuration(if (fastShortcut) 100L else 200L)
         .setInterpolator(interp)
         .start()
     }
     guard.animate().cancel()
     guard.animate()
       .alpha(0f)
-      .setDuration(380L)
+      .setDuration(if (fastShortcut) 120L else 240L)
       .setInterpolator(DecelerateInterpolator(1.8f))
       .withEndAction {
         guard.visibility = View.GONE
@@ -1764,7 +1861,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onPause() {
-    showGuard()
+    // v3.0.2：退出/切后台不再盖白帘，让系统原生退场动画直接顺滑缩小真实界面，彻底消除「先白屏再退出」
     if (
       FloatingBubbleService.isEnabled(this) &&
       !FloatingBubbleStore.isTemporarilyDismissed(this) &&
@@ -1778,17 +1875,19 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     activeInstance = WeakReference(this)
-    if (!holdingForContent) {
-      showGuard()
-      hideAfterFrames(4)
-      armSafetyHide(900L)
-    }
     if (pendingEnableOverlay && FloatingBubbleService.canDrawOverlays(this)) {
       pendingEnableOverlay = false
       FloatingBubbleService.setEnabledPref(this, true)
       FloatingBubbleStore.setTemporarilyDismissed(this, false)
-      FloatingBubbleService.start(this, showBubble = true)
+      // v3.0.2：授权返回素记前台时仅静默启动服务、暂不弹出悬浮球遮挡设置页，切出素记时自动浮现
+      FloatingBubbleService.start(this, showBubble = false)
+      FloatingBubbleService.setBubbleVisible(false)
       notifyFloatingStateChanged()
+      Toast.makeText(this, "速记悬浮球已开启，切出素记时自动出现", Toast.LENGTH_SHORT).show()
+      ui.postDelayed({
+        appWebView?.requestLayout()
+        appWebView?.invalidate()
+      }, 60L)
     } else {
       reactivateFloatingBubbleIfEnabled(showImmediately = false)
       FloatingBubbleService.setBubbleVisible(false)
@@ -1835,7 +1934,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun goHome() {
-    showGuard()
+    // v3.0.2：不盖遮罩直接退回桌面，让 Android 系统缩放动画自然收起当前笔记界面
     if (
       FloatingBubbleService.isEnabled(this) &&
       !FloatingBubbleStore.isTemporarilyDismissed(this) &&
@@ -1888,6 +1987,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -1907,6 +2007,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -2497,6 +2598,10 @@ private class TrashDropZoneView(context: Context) : LinearLayout(context) {
   init {
     orientation = VERTICAL
     gravity = Gravity.CENTER_HORIZONTAL
+    clipChildren = false
+    clipToPadding = false
+    // v3.0.2：为 1.22x 命中放大态与 elevation 阴影预留安全内边距，避免红圆上沿被悬浮窗边界水平裁切
+    setPadding((14f * dp).toInt(), (12f * dp).toInt(), (14f * dp).toInt(), (6f * dp).toInt())
     val circleSize = (56f * dp).toInt()
     circleView = TextView(context).apply {
       text = "×"
@@ -2701,6 +2806,67 @@ class FloatingBubbleService : Service() {
   private fun dp(v: Float): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt()
 
+  /**
+   * v3.0.2：读取真实物理屏幕尺寸（不受系统小窗/自由窗口模式或横竖屏切换滞后影响），
+   * 彻底修复「通过系统悬浮窗打开素记或横屏看视频时，速记悬浮球被困在屏幕中间」的边界错乱。
+   */
+  private fun realDisplaySize(): Pair<Int, Int> {
+    val wm = windowManager
+    if (wm != null) {
+      try {
+        if (Build.VERSION.SDK_INT >= 30) {
+          val bounds = wm.maximumWindowMetrics.bounds
+          if (bounds.width() > 0 && bounds.height() > 0) {
+            return Pair(bounds.width(), bounds.height())
+          }
+        } else {
+          val dm = DisplayMetrics()
+          @Suppress("DEPRECATION")
+          wm.defaultDisplay?.getRealMetrics(dm)
+          if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+            return Pair(dm.widthPixels, dm.heightPixels)
+          }
+        }
+      } catch (_: Throwable) {
+      }
+    }
+    val dm = resources.displayMetrics
+    return Pair(dm.widthPixels, dm.heightPixels)
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    ui.post {
+      dismissQuickMenu()
+      val wm = windowManager ?: return@post
+      val (screenW, screenH) = realDisplaySize()
+      val v = bubbleView
+      val bp = bubbleParams
+      if (v != null && bp != null) {
+        val sizePx = dp(48f)
+        val marginPx = dp(10f)
+        bp.x = if (bp.x + sizePx / 2 < screenW / 2) {
+          marginPx
+        } else {
+          (screenW - sizePx - marginPx).coerceAtLeast(marginPx)
+        }
+        bp.y = bp.y.coerceIn(dp(28f), (screenH - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
+        try { wm.updateViewLayout(v, bp) } catch (_: Throwable) {}
+      }
+      val card = floatingCardView
+      val cp = floatingCardParams
+      if (card != null && cp != null) {
+        val maxW = (screenW - dp(12f)).coerceAtLeast(dp(264f))
+        val maxH = (screenH * 0.82f).toInt().coerceAtLeast(dp(272f))
+        cp.width = cp.width.coerceAtMost(maxW)
+        cp.height = cp.height.coerceAtMost(maxH)
+        cp.x = cp.x.coerceIn(0, (screenW - cp.width).coerceAtLeast(0))
+        cp.y = cp.y.coerceIn(dp(24f), (screenH - dp(120f)).coerceAtLeast(dp(24f)))
+        try { wm.updateViewLayout(card, cp) } catch (_: Throwable) {}
+      }
+    }
+  }
+
   private fun overlayWindowType(): Int =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     else {
@@ -2733,11 +2899,11 @@ class FloatingBubbleService : Service() {
   private fun ensureBubbleCreated(initialVisible: Boolean) {
     if (bubbleView != null) return
     val wm = windowManager ?: return
-    val dm = resources.displayMetrics
+    val (screenW, screenH) = realDisplaySize()
     val sizePx = dp(48f)
     val marginPx = dp(10f)
-    val defaultX = dm.widthPixels - sizePx - marginPx
-    val defaultY = (dm.heightPixels * 0.42f).toInt()
+    val defaultX = screenW - sizePx - marginPx
+    val defaultY = (screenH * 0.42f).toInt()
     val (savedX, savedY) = FloatingBubbleStore.loadPosition(this, defaultX, defaultY)
 
     val params = WindowManager.LayoutParams(
@@ -2748,8 +2914,8 @@ class FloatingBubbleService : Service() {
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.START
-      x = savedX.coerceIn(marginPx, (dm.widthPixels - sizePx - marginPx).coerceAtLeast(marginPx))
-      y = savedY.coerceIn(dp(48f), (dm.heightPixels - sizePx - dp(72f)).coerceAtLeast(dp(48f)))
+      x = savedX.coerceIn(marginPx, (screenW - sizePx - marginPx).coerceAtLeast(marginPx))
+      y = savedY.coerceIn(dp(48f), (screenH - sizePx - dp(72f)).coerceAtLeast(dp(48f)))
     }
 
     val bubble = BubbleButtonView(this)
@@ -2787,15 +2953,15 @@ class FloatingBubbleService : Service() {
             showTrashZone()
           }
           if (moved) {
-            val curDm = resources.displayMetrics
-            params.x = (startX + dx).coerceIn(0, (curDm.widthPixels - sizePx).coerceAtLeast(0))
-            params.y = (startY + dy).coerceIn(dp(28f), (curDm.heightPixels - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
+            val (curW, curH) = realDisplaySize()
+            params.x = (startX + dx).coerceIn(0, (curW - sizePx).coerceAtLeast(0))
+            params.y = (startY + dy).coerceIn(dp(28f), (curH - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
             try { wm.updateViewLayout(v, params) } catch (_: Throwable) {}
             val nowInTrash = isPointInTrashZone(
               params.x + sizePx / 2f,
               params.y + sizePx / 2f,
-              curDm.widthPixels.toFloat(),
-              curDm.heightPixels.toFloat(),
+              curW.toFloat(),
+              curH.toFloat(),
             )
             if (nowInTrash != inTrashZone) {
               inTrashZone = nowInTrash
@@ -2849,7 +3015,7 @@ class FloatingBubbleService : Service() {
     }
     val wm = windowManager ?: return
     val bp = bubbleParams ?: return
-    val dm = resources.displayMetrics
+    val (screenW, screenH) = realDisplaySize()
     cancelIdleDim()
 
     val root = FrameLayout(this).apply {
@@ -2876,25 +3042,33 @@ class FloatingBubbleService : Service() {
       scaleY = 0.92f
     }
 
-    fun makeMenuItem(icon: String, label: String, highlight: Boolean, onClick: () -> Unit): View {
+    fun makeMenuItem(icon: String, label: String, highlight: Boolean, iconSizeSp: Float = 14f, onClick: () -> Unit): View {
       return LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12f), dp(10f), dp(14f), dp(10f))
+        setPadding(dp(10f), dp(10f), dp(14f), dp(10f))
         background = GradientDrawable().apply {
           setColor(if (highlight) th.accent else th.paperWarm)
           cornerRadius = dp(11f).toFloat()
         }
-        addView(TextView(context).apply {
+        // v3.0.2：固定 24dp 居中图标槽，确保彩色 Emoji 与单色矢量符号的右侧文字严格笔直对齐
+        val iconView = TextView(context).apply {
           text = icon
-          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        })
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, iconSizeSp)
+          if (iconSizeSp > 14.5f) {
+            setTextColor(if (highlight) Color.WHITE else th.accent)
+            typeface = Typeface.DEFAULT_BOLD
+          }
+          gravity = Gravity.CENTER
+          includeFontPadding = false
+        }
+        addView(iconView, LinearLayout.LayoutParams(dp(24f), LinearLayout.LayoutParams.WRAP_CONTENT))
         addView(TextView(context).apply {
           text = label
           setTextColor(if (highlight) Color.WHITE else th.ink)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
           typeface = Typeface.DEFAULT_BOLD
-          setPadding(dp(7f), 0, 0, 0)
+          setPadding(dp(6f), 0, 0, 0)
         })
         setOnClickListener {
           dismissQuickMenu()
@@ -2921,7 +3095,7 @@ class FloatingBubbleService : Service() {
       },
     )
     menuCard.addView(
-      makeMenuItem("⤢", "全屏素记", highlight = false) { openFullEditorWithDraft() },
+      makeMenuItem("⤢", "全屏素记", highlight = false, iconSizeSp = 17f) { openFullEditorWithDraft() },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         topMargin = itemGap
       },
@@ -2930,13 +3104,13 @@ class FloatingBubbleService : Service() {
     val menuWidth = dp(146f)
     val menuHeightEst = dp(208f)
     val bubbleSize = dp(48f)
-    val onRightHalf = bp.x + bubbleSize / 2 > dm.widthPixels / 2
+    val onRightHalf = bp.x + bubbleSize / 2 > screenW / 2
     val targetX = if (onRightHalf) {
       (bp.x - menuWidth - dp(10f)).coerceAtLeast(dp(12f))
     } else {
-      (bp.x + bubbleSize + dp(10f)).coerceAtMost((dm.widthPixels - menuWidth - dp(12f)).coerceAtLeast(dp(12f)))
+      (bp.x + bubbleSize + dp(10f)).coerceAtMost((screenW - menuWidth - dp(12f)).coerceAtLeast(dp(12f)))
     }
-    val targetY = (bp.y - dp(44f)).coerceIn(dp(44f), (dm.heightPixels - menuHeightEst - dp(44f)).coerceAtLeast(dp(44f)))
+    val targetY = (bp.y - dp(44f)).coerceIn(dp(44f), (screenH - menuHeightEst - dp(44f)).coerceAtLeast(dp(44f)))
 
     root.addView(
       menuCard,
@@ -3211,8 +3385,8 @@ class FloatingBubbleService : Service() {
     btnRow.addView(saveBtn)
     root.addView(btnRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-    val dm = resources.displayMetrics
-    val pillW = (dm.widthPixels - dp(32f)).coerceAtMost(dp(320f)).coerceAtLeast(dp(260f))
+    val (screenW, _) = realDisplaySize()
+    val pillW = (screenW - dp(32f)).coerceAtMost(dp(320f)).coerceAtLeast(dp(260f))
     val params = WindowManager.LayoutParams(
       pillW,
       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -3475,12 +3649,12 @@ class FloatingBubbleService : Service() {
     cancelIdleDim()
     bubbleView?.visibility = View.GONE
 
-    val dm = resources.displayMetrics
+    val (screenW, screenH) = realDisplaySize()
     val minW = dp(264f)
-    val maxW = (dm.widthPixels - dp(12f)).coerceAtLeast(minW)
+    val maxW = (screenW - dp(12f)).coerceAtLeast(minW)
     val minH = dp(272f)
-    val maxH = (dm.heightPixels * 0.82f).toInt().coerceAtLeast(minH)
-    val defaultW = (dm.widthPixels - dp(24f)).coerceAtMost(dp(384f)).coerceIn(minW, maxW)
+    val maxH = (screenH * 0.82f).toInt().coerceAtLeast(minH)
+    val defaultW = (screenW - dp(24f)).coerceAtMost(dp(384f)).coerceIn(minW, maxW)
     val defaultH = dp(356f).coerceIn(minH, maxH)
     val (savedW, savedH) = FloatingBubbleStore.loadCardSize(this, defaultW, defaultH)
     val initW = savedW.coerceIn(minW, maxW)
@@ -3494,7 +3668,7 @@ class FloatingBubbleService : Service() {
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.START
-      x = ((dm.widthPixels - initW) / 2).coerceAtLeast(dp(6f))
+      x = ((screenW - initW) / 2).coerceAtLeast(dp(6f))
       y = dp(60f)
       softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
     }
@@ -3614,11 +3788,11 @@ class FloatingBubbleService : Service() {
           true
         }
         MotionEvent.ACTION_MOVE -> {
-          val curDm = resources.displayMetrics
+          val (curW, curH) = realDisplaySize()
           val dx = (ev.rawX - dragDownX).toInt()
           val dy = (ev.rawY - dragDownY).toInt()
-          cardParams.x = (dragStartX + dx).coerceIn(0, (curDm.widthPixels - cardParams.width).coerceAtLeast(0))
-          cardParams.y = (dragStartY + dy).coerceIn(dp(24f), (curDm.heightPixels - dp(120f)).coerceAtLeast(dp(24f)))
+          cardParams.x = (dragStartX + dx).coerceIn(0, (curW - cardParams.width).coerceAtLeast(0))
+          cardParams.y = (dragStartY + dy).coerceIn(dp(24f), (curH - dp(120f)).coerceAtLeast(dp(24f)))
           try { wm.updateViewLayout(cardFrame, cardParams) } catch (_: Throwable) {}
           true
         }
@@ -4046,15 +4220,15 @@ class FloatingBubbleService : Service() {
           true
         }
         MotionEvent.ACTION_MOVE -> {
-          val curDm = resources.displayMetrics
-          val curMaxW = (curDm.widthPixels - dp(12f)).coerceAtLeast(minW)
-          val curMaxH = (curDm.heightPixels * 0.82f).toInt().coerceAtLeast(minH)
+          val (curW, curH) = realDisplaySize()
+          val curMaxW = (curW - dp(12f)).coerceAtLeast(minW)
+          val curMaxH = (curH * 0.82f).toInt().coerceAtLeast(minH)
           val nextW = (resizeStartW + (ev.rawX - resizeDownX).toInt()).coerceIn(minW, curMaxW)
           val nextH = (resizeStartH + (ev.rawY - resizeDownY).toInt()).coerceIn(minH, curMaxH)
           cardParams.width = nextW
           cardParams.height = nextH
-          if (cardParams.x + nextW > curDm.widthPixels) {
-            cardParams.x = (curDm.widthPixels - nextW).coerceAtLeast(0)
+          if (cardParams.x + nextW > curW) {
+            cardParams.x = (curW - nextW).coerceAtLeast(0)
           }
           try { wm.updateViewLayout(cardFrame, cardParams) } catch (_: Throwable) {}
           true
@@ -4636,7 +4810,8 @@ class FloatingBubbleService : Service() {
 
   private fun snapToNearestEdge(view: View, params: WindowManager.LayoutParams, sizePx: Int, marginPx: Int) {
     val wm = windowManager ?: return
-    val width = resources.displayMetrics.widthPixels
+    val (width, height) = realDisplaySize()
+    params.y = params.y.coerceIn(dp(28f), (height - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
     val targetX = if (params.x + sizePx / 2 < width / 2) marginPx else (width - sizePx - marginPx).coerceAtLeast(marginPx)
     snapAnimator?.cancel()
     snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {

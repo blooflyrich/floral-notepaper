@@ -24,7 +24,7 @@ use crate::transport::{
     lan::LanTransport,
     pairing::{
         derive_pair_psk, generate_pair_code, is_valid_pair_code, InboundKeyKind,
-        MultiKeySecureChannel, PairingStore, SecureChannel,
+        MultiKeySecureChannel, PairingStore, SecureChannel, TrustedDeviceInfo,
     },
     peer::Peer,
     tcp::{TcpAcceptor, TcpConnector},
@@ -32,7 +32,7 @@ use crate::transport::{
 
 type Engine = SyncEngine<FsSyncStore, LanTransport>;
 
-/// 同步设置持久化结构（写入 config 目录下的 sync-settings.json）。
+/// 同步设置持久化结构（写入 config/sync 目录下的 sync-settings.json）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedSyncSettings {
@@ -40,6 +40,43 @@ pub struct PersistedSyncSettings {
     pub debounce_ms: u64,
     #[serde(default)]
     pub trusted_pair_code_set: bool,
+    /// 用户自定义的本机设备显示名（为空时自动读取系统主机名或 Android 机型名）。
+    #[serde(default)]
+    pub device_name: Option<String>,
+}
+
+fn detect_default_device_name(sync_dir: &std::path::Path) -> String {
+    // Android 端 MainActivity 会在启动时把 Build.MANUFACTURER + Build.MODEL 写入此文件。
+    if let Ok(raw) = std::fs::read_to_string(sync_dir.join("local-device-model.txt")) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(48).collect();
+        }
+    }
+    for key in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.chars().take(48).collect();
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        "Android 手机".to_string()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Windows 电脑".to_string()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Mac 电脑".to_string()
+    }
+    #[cfg(not(any(target_os = "android", target_os = "windows", target_os = "macos")))]
+    {
+        "素记设备".to_string()
+    }
 }
 
 /// 同步运行时：持有引擎、设置、诊断日志与 acceptor，管理后台任务。
@@ -50,6 +87,9 @@ pub struct SyncRuntime {
     transport: Arc<LanTransport>,
     diag: DiagLog,
     settings_path: std::path::PathBuf,
+    sync_dir: std::path::PathBuf,
+    /// 用户自定义的本机设备名（None 表示跟随系统自动探测名）。
+    custom_device_name: Arc<RwLock<Option<String>>>,
     /// 被动 accept 任务句柄。abort 它会 drop TcpAcceptor、立即关闭监听端口。
     accept_task: Arc<std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
     /// 上次因本地变更触发同步的时间，用于去抖（避免连续保存触发多轮）。
@@ -76,7 +116,13 @@ impl SyncRuntime {
 
         let pairings = PairingStore::new(sync_dir.join("pairing.json"));
         let settings_path = sync_dir.join("sync-settings.json");
-        let settings = load_settings(&settings_path);
+        let (settings, custom_name) = load_settings(&settings_path);
+        let effective_device_name = custom_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| detect_default_device_name(&sync_dir));
+        let custom_device_name = Arc::new(RwLock::new(custom_name));
 
         // TCP 监听端口固定（同一 WiFi 内直连），UDP 广播用它声明地址。
         const TCP_PORT: u16 = 17321;
@@ -113,14 +159,17 @@ impl SyncRuntime {
             FsSyncStore::new(data_dir.clone(), store.config_dir().to_path_buf())
                 .with_app(app.clone()),
         );
-        let engine = Arc::new(SyncEngine::new(
-            data_store,
-            transport.clone(),
-            Some(pairings.clone()),
-            diag.clone(),
-            settings.clone(),
-            device_id.clone(),
-        ));
+        let engine = Arc::new(
+            SyncEngine::new(
+                data_store,
+                transport.clone(),
+                Some(pairings.clone()),
+                diag.clone(),
+                settings.clone(),
+                device_id.clone(),
+            )
+            .with_device_name(effective_device_name),
+        );
 
         Ok(Self {
             engine,
@@ -129,6 +178,8 @@ impl SyncRuntime {
             transport,
             diag,
             settings_path,
+            sync_dir,
+            custom_device_name,
             accept_task: Arc::new(std::sync::Mutex::new(None)),
             last_change: Arc::new(std::sync::Mutex::new(None)),
             debounce_task: Arc::new(std::sync::Mutex::new(None)),
@@ -202,6 +253,9 @@ impl SyncRuntime {
     pub async fn trigger(&self) -> crate::sync::model::SyncResult {
         let _ = self.app.emit("sync-started", ());
         let result = self.engine.run_round().await;
+        if self.engine.take_peer_names_dirty() {
+            let _ = self.app.emit("sync-peers-changed", ());
+        }
         let _ = self
             .app
             .emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
@@ -260,7 +314,7 @@ impl SyncRuntime {
             s.enabled = enabled;
             prev
         };
-        save_settings(&self.settings_path, &self.settings)?;
+        save_settings(&self.settings_path, &self.settings, &self.custom_device_name)?;
         if enabled && !was_enabled {
             self.start_runtime();
         } else if !enabled && was_enabled {
@@ -290,7 +344,7 @@ impl SyncRuntime {
             let mut s = self.settings.write().map_err(|e| e.to_string())?;
             s.debounce_ms = ms;
         }
-        save_settings(&self.settings_path, &self.settings)
+        save_settings(&self.settings_path, &self.settings, &self.custom_device_name)
     }
 
     /// 生成一次性 6 位配对码（3 分钟内有效），供另一台新设备输入完成首次配对。
@@ -357,6 +411,11 @@ impl SyncRuntime {
                             self.pairings
                                 .auto_pair(&local_id, &peer.device_id)
                                 .map_err(|e| e.to_string())?;
+                            if let Some((pid, pname)) = self.engine.take_last_hello_peer_name() {
+                                if pid == peer.device_id {
+                                    let _ = self.pairings.record_peer_name(&pid, &pname);
+                                }
+                            }
                             self.diag.log(
                                 SyncPhase::Connect,
                                 "info",
@@ -407,12 +466,50 @@ impl SyncRuntime {
         self.pairings.trusted_devices()
     }
 
+    /// 已信任设备摘要（含自动上报设备名与自定义备注名）。
+    pub fn trusted_device_infos(&self) -> Vec<TrustedDeviceInfo> {
+        self.pairings.trusted_device_infos()
+    }
+
+    /// 为指定已配对设备设置本地备注名（传空字符串则清除备注，恢复显示对端上报设备名）。
+    pub fn rename_peer(&self, peer_id: &str, alias: &str) -> Result<(), String> {
+        self.pairings
+            .set_peer_alias(peer_id, alias)
+            .map_err(|e| e.to_string())?;
+        let _ = self.app.emit("sync-peers-changed", ());
+        Ok(())
+    }
+
     pub fn recent_logs(&self, n: usize) -> Vec<crate::sync::diag::DiagEntry> {
         self.diag.recent(n)
     }
 
     pub fn device_id(&self) -> String {
         self.engine.settings_local_id_blocking().unwrap_or_default()
+    }
+
+    pub fn device_name(&self) -> String {
+        self.engine.local_device_name()
+    }
+
+    /// 更新本机设备显示名（传空串恢复系统自动探测机型/主机名）；下次同步握手自动通知对端。
+    pub fn set_device_name(&self, name: &str) -> Result<String, String> {
+        let trimmed: String = name.trim().chars().take(48).collect();
+        let next_custom = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        let resolved = next_custom
+            .clone()
+            .unwrap_or_else(|| detect_default_device_name(&self.sync_dir));
+        if let Ok(mut guard) = self.custom_device_name.write() {
+            *guard = next_custom;
+        }
+        self.engine.set_local_device_name(resolved.clone());
+        save_settings(&self.settings_path, &self.settings, &self.custom_device_name)?;
+        let _ = self.app.emit("sync-peers-changed", ());
+        Ok(resolved)
     }
 }
 
@@ -421,6 +518,9 @@ fn spawn_round(engine: Arc<Engine>, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let _ = app.emit("sync-started", ());
         let result = engine.run_round().await;
+        if engine.take_peer_names_dirty() {
+            let _ = app.emit("sync-peers-changed", ());
+        }
         let _ = app.emit("sync-progress", serde_json::to_string(&result).unwrap_or_default());
     });
 }
@@ -549,10 +649,13 @@ fn spawn_accept_loop(
             );
 
             // 若本轮通过 6 位配对码成功信任了新设备，立即消费该配对码并通知前端刷新
-            if paired_slot.lock().ok().and_then(|g| g.clone()).is_some() {
+            let paired_new = paired_slot.lock().ok().and_then(|g| g.clone()).is_some();
+            if paired_new {
                 if let Ok(mut guard) = pending_pair.lock() {
                     *guard = None;
                 }
+            }
+            if paired_new || engine.take_peer_names_dirty() {
                 let _ = app.emit("sync-peers-changed", ());
             }
             diag.log(
@@ -567,30 +670,38 @@ fn spawn_accept_loop(
     }
 }
 
-fn load_settings(path: &std::path::Path) -> Arc<RwLock<SyncSettings>> {
+fn load_settings(path: &std::path::Path) -> (Arc<RwLock<SyncSettings>>, Option<String>) {
     let loaded = std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<PersistedSyncSettings>(&b).ok());
-    let settings = match loaded {
-        Some(p) => SyncSettings {
-            enabled: p.enabled,
-            debounce_ms: p.debounce_ms,
-            pair_code: None,
-        },
-        None => SyncSettings::default(),
+    let (settings, custom_name) = match loaded {
+        Some(p) => (
+            SyncSettings {
+                enabled: p.enabled,
+                debounce_ms: p.debounce_ms,
+                pair_code: None,
+            },
+            p.device_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        ),
+        None => (SyncSettings::default(), None),
     };
-    Arc::new(RwLock::new(settings))
+    (Arc::new(RwLock::new(settings)), custom_name)
 }
 
 fn save_settings(
     path: &std::path::Path,
     settings: &Arc<RwLock<SyncSettings>>,
+    custom_device_name: &Arc<RwLock<Option<String>>>,
 ) -> Result<(), String> {
     let s = settings.read().map_err(|e| e.to_string())?;
+    let device_name = custom_device_name.read().ok().and_then(|g| g.clone());
     let persisted = PersistedSyncSettings {
         enabled: s.enabled,
         debounce_ms: s.debounce_ms,
         trusted_pair_code_set: s.pair_code.is_some(),
+        device_name,
     };
     let bytes = serde_json::to_vec_pretty(&persisted).map_err(|e| e.to_string())?;
     std::fs::write(path, bytes).map_err(|e| e.to_string())

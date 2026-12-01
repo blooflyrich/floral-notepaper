@@ -11,6 +11,8 @@ import {
   hasFloatingBubblePermission,
   isFloatingBubbleEnabled,
   isFloatingBubbleSupported,
+  isIgnoringBatteryOptimizations,
+  openBatteryOptimizationSettings,
   openQuickScreenshotSettings,
   setFloatingBubbleEnabled,
   type QuickScreenshotState,
@@ -62,6 +64,9 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   const [quickShotState, setQuickShotState] = useState<QuickScreenshotState>(() =>
     getQuickScreenshotState(),
   );
+  const [batteryUnrestricted, setBatteryUnrestricted] = useState(() =>
+    isIgnoringBatteryOptimizations(),
+  );
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
@@ -101,6 +106,7 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
       setFloatingEnabled(isFloatingBubbleEnabled());
       setFloatingPermGranted(hasFloatingBubblePermission());
       setQuickShotState(getQuickScreenshotState());
+      setBatteryUnrestricted(isIgnoringBatteryOptimizations());
     };
     syncFloating();
     window.addEventListener("floral-floating-changed", syncFloating);
@@ -799,6 +805,29 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
                   : quickShotState === "stalled"
                     ? "去重连"
                     : "去开启"}
+              </button>
+            </div>
+            <div className="pt-2 border-t border-paper-deep/25 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-medium text-ink-soft">
+                  防后台杀进程（电池不受限制）
+                </div>
+                <p className="text-[10px] leading-snug text-ink-ghost mt-0.5">
+                  {batteryUnrestricted
+                    ? "已关闭电池优化：悬浮球与无弹窗快捷截屏后台更稳定，不易掉线。"
+                    : "国产/三星 ROM 会定时休眠后台导致无障碍截屏掉落，建议设为「不限制」并锁定最近任务。"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openBatteryOptimizationSettings()}
+                className={`h-7 px-2.5 rounded-lg text-[10.5px] font-medium shrink-0 whitespace-nowrap cursor-pointer transition-all ${
+                  batteryUnrestricted
+                    ? "bg-bamboo-mist text-bamboo"
+                    : "border border-bamboo/45 text-bamboo hover:bg-bamboo-mist/50"
+                }`}
+              >
+                {batteryUnrestricted ? "已放行 ✓" : "去设置"}
               </button>
             </div>
           </section>

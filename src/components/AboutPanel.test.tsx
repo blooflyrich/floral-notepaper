@@ -41,7 +41,7 @@ describe("AboutPanel", () => {
     const markup = renderToStaticMarkup(<AboutPanel onClose={vi.fn()} />);
 
     expect(markup).toContain("GitHub");
-    expect(markup).toContain("blooflyrich/floral-notepaper");
+    expect(markup).toContain("blooflyrich/suji");
     expect(markup).toContain("反馈问题");
     expect(markup).toContain("许可证");
     expect(markup).toContain("Achilng/floral-notepaper");

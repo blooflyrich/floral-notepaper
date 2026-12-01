@@ -32,10 +32,21 @@ export function useMobileRubberBand({
     let startX = 0;
     let startY = 0;
     let lastY = 0;
+    let startedAtTop = false;
+    let startedAtBottom = false;
     let boundaryAnchorY: number | null = null;
     let boundaryDir: 0 | 1 | -1 = 0; // 1 = top pull down, -1 = bottom pull up
     let currentPull = 0;
     let cleanupTimer: number | null = null;
+
+    // v3.0.2：非整数倍高 DPI 设备（如魅族 18s Pro 3.6625x）scrollTop 存在 0.7~1.5px 亚像素误差，
+    // 将边界容差放宽至 2px，并记录 touchstart 边界态，在 Chromium 120 合成线程抢占前首帧接管。
+    const BOUNDARY_EPS = 2;
+    const isAtTop = () => scrollEl.scrollTop <= BOUNDARY_EPS;
+    const isAtBottom = () => {
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      return scrollEl.scrollTop >= maxScroll - BOUNDARY_EPS;
+    };
 
     const clearCleanupTimer = () => {
       if (cleanupTimer !== null) {
@@ -59,6 +70,8 @@ export function useMobileRubberBand({
       startX = touch.clientX;
       startY = touch.clientY;
       lastY = touch.clientY;
+      startedAtTop = isAtTop();
+      startedAtBottom = isAtBottom();
       boundaryAnchorY = null;
       boundaryDir = 0;
       if (currentPull !== 0) {
@@ -78,24 +91,29 @@ export function useMobileRubberBand({
       const stepY = touch.clientY - lastY;
       lastY = touch.clientY;
 
+      const atTop = isAtTop();
+      const atBottom = isAtBottom();
+
+      // 若起点已贴顶/贴底且首帧即向越界方向拉动，立即在 2px 内锁定纵向阻尼并 preventDefault，
+      // 赶在 Android WebView 120 原生滚动合成器接管（发 touchcancel）之前稳稳截获手势。
       if (axis === "none") {
-        if (Math.hypot(dx, dy) < 6) return;
+        const dist = Math.hypot(dx, dy);
+        const fastBoundaryTrigger =
+          ((startedAtTop && atTop && dy > 1.5) || (startedAtBottom && atBottom && dy < -1.5)) &&
+          Math.abs(dy) >= Math.abs(dx) * 1.1;
+        if (!fastBoundaryTrigger && dist < 5) return;
         axis = Math.abs(dy) >= Math.abs(dx) * 1.05 ? "vertical" : "horizontal";
       }
       if (axis !== "vertical") return;
 
-      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-      const atTop = scrollEl.scrollTop <= 0.5;
-      const atBottom = scrollEl.scrollTop >= maxScroll - 0.5;
-
       // 若尚未进入越界阻尼态，判断这一帧是否触顶下拉或触底上拉
       if (boundaryDir === 0) {
-        if (atTop && stepY > 0) {
+        if (atTop && (stepY > 0 || (startedAtTop && dy > 1.5))) {
           boundaryDir = 1;
-          boundaryAnchorY = touch.clientY;
-        } else if (atBottom && stepY < 0) {
+          boundaryAnchorY = startedAtTop ? startY : touch.clientY;
+        } else if (atBottom && (stepY < 0 || (startedAtBottom && dy < -1.5))) {
           boundaryDir = -1;
-          boundaryAnchorY = touch.clientY;
+          boundaryAnchorY = startedAtBottom ? startY : touch.clientY;
         } else {
           return;
         }

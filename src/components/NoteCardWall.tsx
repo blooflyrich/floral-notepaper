@@ -343,10 +343,9 @@ export const NoteCardWall = memo(function NoteCardWall({
     const prevRects = prevRectsRef.current;
     const prevIds = prevIdsRef.current;
     const moving: Array<{ el: HTMLDivElement; dx: number; dy: number }> = [];
-    const entering: Array<{ el: HTMLDivElement; index: number }> = [];
+    const entering: Array<{ el: HTMLDivElement; top: number; left: number }> = [];
 
-    if (hasMountedRef.current) {
-      let enterIdx = 0;
+    if (hasMountedRef.current && nodes.size > 0) {
       for (const [id, el] of nodes) {
         const nextRect = nextRects.get(id);
         if (!nextRect) continue;
@@ -361,9 +360,15 @@ export const NoteCardWall = memo(function NoteCardWall({
         } else {
           el.style.opacity = "0";
           el.style.transform = "translate3d(0, 14px, 0) scale(0.955)";
-          entering.push({ el, index: enterIdx++ });
+          entering.push({ el, top: nextRect.top, left: nextRect.left });
         }
       }
+
+      // 按视觉从上到下、左右交替行序错峰，彻底避免「左列先亮、右列全空 140ms」的割裂感
+      entering.sort((a, b) => {
+        const rowDiff = Math.round(a.top / 36) - Math.round(b.top / 36);
+        return rowDiff !== 0 ? rowDiff : a.left - b.left;
+      });
 
       if (moving.length > 0 || entering.length > 0) {
         // 单次强制回流，让浏览器记住所有卡片的起始 Invert 状态
@@ -373,12 +378,12 @@ export const NoteCardWall = memo(function NoteCardWall({
           el.style.transition = "transform 340ms cubic-bezier(0.22, 1, 0.36, 1)";
           el.style.transform = "translate3d(0, 0, 0)";
         }
-        for (const { el, index } of entering) {
-          const delay = Math.min(index * 22, 140);
-          el.style.transition = `transform 300ms cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms, opacity 240ms ease-out ${delay}ms`;
+        entering.forEach(({ el }, index) => {
+          const delay = Math.min(index * 18, 108);
+          el.style.transition = `transform 280ms cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms, opacity 220ms ease-out ${delay}ms`;
           el.style.opacity = "1";
           el.style.transform = "translate3d(0, 0, 0) scale(1)";
-        }
+        });
 
         cleanupTimerRef.current = window.setTimeout(() => {
           cleanupTimerRef.current = null;
@@ -387,7 +392,7 @@ export const NoteCardWall = memo(function NoteCardWall({
             el.style.transform = "";
             el.style.opacity = "";
           }
-        }, 520);
+        }, 480);
       } else {
         for (const el of nodes.values()) {
           el.style.transition = "";
@@ -397,7 +402,10 @@ export const NoteCardWall = memo(function NoteCardWall({
       for (const el of nodes.values()) {
         el.style.transition = "";
       }
-      hasMountedRef.current = true;
+      // v3.0.2：仅在首批真实笔记卡片挂载后才开启 FLIP 过渡；冷启动由 [] -> 首批笔记同帧一次性就绪，零半屏空白闪烁
+      if (nodes.size > 0) {
+        hasMountedRef.current = true;
+      }
     }
 
     prevRectsRef.current = nextRects;

@@ -579,6 +579,24 @@ fn sync_trusted_devices(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> Vec
     runtime.trusted_devices()
 }
 
+/// 已配对设备完整摘要（ID + 自动同步的设备名 + 自定义备注名）。
+#[tauri::command]
+fn sync_trusted_device_infos(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+) -> Vec<transport::pairing::TrustedDeviceInfo> {
+    runtime.trusted_device_infos()
+}
+
+/// 为指定已配对设备设置本地备注名（空串清除备注）。
+#[tauri::command]
+fn sync_rename_peer(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    peer_id: String,
+    alias: String,
+) -> Result<(), String> {
+    runtime.rename_peer(&peer_id, &alias)
+}
+
 #[tauri::command]
 fn sync_untrust_device(
     runtime: tauri::State<'_, sync_app::SyncRuntime>,
@@ -611,6 +629,19 @@ fn sync_is_paired(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> bool {
 #[tauri::command]
 fn sync_device_id(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> String {
     runtime.device_id()
+}
+
+#[tauri::command]
+fn sync_device_name(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> String {
+    runtime.device_name()
+}
+
+#[tauri::command]
+fn sync_set_device_name(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    name: String,
+) -> Result<String, String> {
+    runtime.set_device_name(&name)
 }
 
 #[tauri::command]
@@ -667,14 +698,32 @@ fn diagnostics_report(app: AppHandle) -> String {
         extra.push_str("局域网端口: UDP 17320 / TCP 17321（入站）\n");
         extra.push_str("若长期搜不到设备: 请检查 Windows 防火墙是否已放行上述端口入站\n");
         extra.push_str(&format!("已自动连接: {}\n", rt.is_paired()));
+        extra.push_str(&format!("设备名称: {}\n", rt.device_name()));
         extra.push_str(&format!("设备 ID: {}\n", rt.device_id()));
-        let trusted = rt.trusted_devices();
+        let trusted_infos = rt.trusted_device_infos();
         extra.push_str(&format!(
             "已信任设备: {}\n",
-            if trusted.is_empty() {
+            if trusted_infos.is_empty() {
                 "（无）".to_string()
             } else {
-                trusted.join(", ")
+                trusted_infos
+                    .iter()
+                    .map(|p| {
+                        let label = if !p.alias.is_empty() {
+                            p.alias.as_str()
+                        } else if !p.name.is_empty() {
+                            p.name.as_str()
+                        } else {
+                            ""
+                        };
+                        if label.is_empty() {
+                            p.id.clone()
+                        } else {
+                            format!("{label} ({})", p.id)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
         ));
         extra.push_str("\n===== 同步诊断日志 =====\n");
@@ -1037,7 +1086,11 @@ pub fn run() {
             sync_pair,
             sync_is_paired,
             sync_device_id,
+            sync_device_name,
+            sync_set_device_name,
             sync_trusted_devices,
+            sync_trusted_device_infos,
+            sync_rename_peer,
             sync_untrust_device,
             sync_recent_logs,
             config_get,
@@ -1255,7 +1308,11 @@ pub fn run() {
             sync_pair,
             sync_is_paired,
             sync_device_id,
+            sync_device_name,
+            sync_set_device_name,
             sync_trusted_devices,
+            sync_trusted_device_infos,
+            sync_rename_peer,
             sync_untrust_device,
             sync_recent_logs,
             config_get,

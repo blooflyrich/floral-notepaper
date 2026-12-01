@@ -74,10 +74,19 @@ function updateHtmlImgTagWidth(tag: string, widthPercent: number | null): string
     return `![${alt}](${src})`;
   }
 
-  // 去掉旧的 width / height，避免拉伸失真
+  // 去掉旧的 width / height 属性及内联 style 中的 width/height，避免残留样式覆盖新比例
   let cleaned = tag
     .replace(/\s+\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\s+\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    .replace(/\s+\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\bstyle\s*=\s*"([^"]*)"/gi, (_m, styleBody: string) => {
+      const nextBody = styleBody
+        .split(";")
+        .map((s) => s.trim())
+        .filter((s) => s && !/^(?:width|height|max-height)\s*:/i.test(s))
+        .join("; ");
+      return nextBody ? `style="${nextBody}"` : "";
+    })
+    .replace(/\s{2,}/g, " ");
 
   if (widthPercent !== null) {
     const pct = clampImageWidthPercent(widthPercent);
@@ -111,7 +120,7 @@ export function updateMarkdownImageWidth(
   let replaced = false;
 
   const tokenRe =
-    /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<img\b[^>]*>/gi;
+    /!\[([^\]]*)\]\((?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\)|<img\b[^>]*>/gi;
 
   for (let i = 0; i < lines.length && !replaced; i += 1) {
     const line = lines[i];
@@ -141,7 +150,7 @@ export function updateMarkdownImageWidth(
       if (rawToken.startsWith("![")) {
         isMarkdownImg = true;
         mdAlt = match[1] ?? "";
-        matchedSrc = match[2] ?? "";
+        matchedSrc = match[2] ?? match[3] ?? "";
       } else {
         matchedSrc =
           extractAttr(rawToken, "data-floral-image") ??

@@ -35,6 +35,8 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
     let finishTimer: number | null = null;
 
     const clearStyles = () => {
+      panel.removeAttribute("data-swiping");
+      panel.closest(".floral-mobile")?.removeAttribute("data-panel-swiping");
       panel.style.transition = "";
       panel.style.transform = "";
       panel.style.opacity = "";
@@ -99,6 +101,8 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
       if (locked !== "horizontal") return;
       event.preventDefault();
       lastX = touch.clientX;
+      panel.setAttribute("data-swiping", "true");
+      panel.closest(".floral-mobile")?.setAttribute("data-panel-swiping", "true");
 
       const width = panel.offsetWidth || window.innerWidth || 390;
       const progress = Math.min(1, Math.abs(dx) / width);
@@ -133,6 +137,9 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
         finishTimer = window.setTimeout(() => {
           finishTimer = null;
           animating = false;
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
           onCloseRef.current();
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {

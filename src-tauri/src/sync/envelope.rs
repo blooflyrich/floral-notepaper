@@ -46,15 +46,16 @@ pub struct NotePayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Envelope {
-    /// 握手：声明本机设备 ID 与附件能力。
+    /// 握手：声明本机设备 ID、人类可读设备名称与附件能力。
     ///
-    /// `attachments` 带 `#[serde(default)]`：v1.2.7 及更早的端没有这个字段，
-    /// 新端解析为 false 后会**整段跳过附件交换**，保持旧协议顺序不变。
-    /// 这样「PC 已升级 / 手机还没升级」也不会握手失败或卡死。
+    /// `attachments` / `device_name` 均带 `#[serde(default)]`：旧端没有这些字段时
+    /// 静默回退默认值，新旧版本混用握手完全兼容。
     Hello {
         device_id: String,
         #[serde(default)]
         attachments: bool,
+        #[serde(default)]
+        device_name: String,
     },
     /// 交换状态表（不透明 JSON 字符串，由数据层解释）。
     StateExchange { state_json: String },

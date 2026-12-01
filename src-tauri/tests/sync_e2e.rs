@@ -721,9 +721,11 @@ async fn e2e_old_peer_without_attachment_support_still_synchronizes() {
         suji_lib::sync::envelope::Envelope::Hello {
             device_id,
             attachments,
+            device_name,
         } => {
             assert_eq!(device_id, "dev-b");
             assert!(!attachments, "旧端 Hello 缺字段时必须降级为不支持附件");
+            assert!(device_name.is_empty(), "旧端 Hello 缺字段时设备名应为空串");
         }
         other => panic!("解析出了错误的信封: {other:?}"),
     }

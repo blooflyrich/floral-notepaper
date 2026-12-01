@@ -15,7 +15,7 @@ use chacha20poly1305::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
 use uuid::Uuid;
 
 use crate::transport::{channel::Channel, error::TransportError, peer::Peer};
@@ -110,7 +110,7 @@ pub fn decrypt(psk: &[u8; 32], framed: &[u8]) -> Result<Vec<u8>, TransportError>
         .map_err(|_| TransportError::new("auth", "设备校验失败：密钥不匹配或数据被篡改"))
 }
 
-/// 信任状态落盘结构：PSK（hex）+ 已信任设备 ID 集合。
+/// 信任状态落盘结构：PSK（hex）+ 已信任设备 ID 集合 + 自动上报的设备名称与用户本地备注。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingRecord {
@@ -120,6 +120,21 @@ pub struct PairingRecord {
     /// 是否由「自动配对」写入。缺省 false = 旧版配对码时代的凭据，升级时必须重建。
     #[serde(default)]
     pub auto_paired: bool,
+    /// 对端在 Hello 握手时自动上报的人类可读设备名（如「MEIZU 18s Pro」「DESKTOP-XXX」）。
+    #[serde(default)]
+    pub peer_names: BTreeMap<String, String>,
+    /// 用户在本机为已配对设备设置的自定义备注名（优先于自动上报名称展示）。
+    #[serde(default)]
+    pub peer_aliases: BTreeMap<String, String>,
+}
+
+/// 面向前端展示的已配对设备摘要。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub alias: String,
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -183,10 +198,14 @@ impl PairingStore {
             psk_hex: hex_encode(&psk),
             trusted_devices: BTreeSet::new(),
             auto_paired: true,
+            peer_names: BTreeMap::new(),
+            peer_aliases: BTreeMap::new(),
         });
         if !record.auto_paired {
             record.auto_paired = true;
             record.trusted_devices.clear();
+            record.peer_names.clear();
+            record.peer_aliases.clear();
         }
         record.psk_hex = hex_encode(&psk);
         record.trusted_devices.insert(peer_id.to_string());
@@ -200,10 +219,66 @@ impl PairingStore {
             return Ok(());
         };
         record.trusted_devices.remove(peer_id);
+        record.peer_names.remove(peer_id);
+        record.peer_aliases.remove(peer_id);
         if record.trusted_devices.is_empty() {
             return self.reset();
         }
         self.save(&record)
+    }
+
+    /// 记录对端在 Hello 握手时上报的设备名；若名称发生变化则返回 `Ok(true)` 以便刷新前端。
+    pub fn record_peer_name(&self, peer_id: &str, name: &str) -> Result<bool, TransportError> {
+        let clean = name.trim();
+        if peer_id.is_empty() || clean.is_empty() {
+            return Ok(false);
+        }
+        let Some(mut record) = self.load() else {
+            return Ok(false);
+        };
+        if !record.trusted_devices.contains(peer_id) {
+            return Ok(false);
+        }
+        let normalized: String = clean.chars().take(48).collect();
+        if record.peer_names.get(peer_id).map(|s| s.as_str()) == Some(normalized.as_str()) {
+            return Ok(false);
+        }
+        record.peer_names.insert(peer_id.to_string(), normalized);
+        self.save(&record)?;
+        Ok(true)
+    }
+
+    /// 为已配对设备设置或清空自定义备注名。
+    pub fn set_peer_alias(&self, peer_id: &str, alias: &str) -> Result<(), TransportError> {
+        let Some(mut record) = self.load() else {
+            return Ok(());
+        };
+        if !record.trusted_devices.contains(peer_id) {
+            return Ok(());
+        }
+        let clean: String = alias.trim().chars().take(48).collect();
+        if clean.is_empty() {
+            record.peer_aliases.remove(peer_id);
+        } else {
+            record.peer_aliases.insert(peer_id.to_string(), clean);
+        }
+        self.save(&record)
+    }
+
+    /// 返回包含自动上报设备名与自定义备注名的已配对设备列表。
+    pub fn trusted_device_infos(&self) -> Vec<TrustedDeviceInfo> {
+        let Some(record) = self.load() else {
+            return Vec::new();
+        };
+        record
+            .trusted_devices
+            .iter()
+            .map(|id| TrustedDeviceInfo {
+                id: id.clone(),
+                name: record.peer_names.get(id).cloned().unwrap_or_default(),
+                alias: record.peer_aliases.get(id).cloned().unwrap_or_default(),
+            })
+            .collect()
     }
 
     /// 兼容旧命令签名：忽略配对码，直接写入信任列表。
@@ -565,6 +640,8 @@ mod tests {
             psk_hex: "ab".repeat(32),
             trusted_devices: BTreeSet::new(),
             auto_paired: false,
+            peer_names: BTreeMap::new(),
+            peer_aliases: BTreeMap::new(),
         };
         legacy.trusted_devices.insert("324367".to_string());
         store.save(&legacy).unwrap();

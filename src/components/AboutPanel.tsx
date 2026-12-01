@@ -15,7 +15,7 @@ interface Contributor {
 
 const contributors = contributorsData as Contributor[];
 
-const REPO_URL = "https://github.com/blooflyrich/floral-notepaper";
+const REPO_URL = "https://github.com/blooflyrich/suji";
 const UPSTREAM_URL = "https://github.com/Achilng/floral-notepaper";
 
 const FEATURE_PILLS = [
@@ -171,7 +171,7 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
           {[
             {
               label: t("about.github", { defaultValue: "GitHub 开源仓库" }),
-              sub: "blooflyrich/floral-notepaper",
+              sub: "blooflyrich/suji",
               url: REPO_URL,
             },
             {

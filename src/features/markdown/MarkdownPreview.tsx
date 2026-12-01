@@ -394,6 +394,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   contentRef.current = content;
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
+  const loadedSrcsRef = useRef<Set<string>>(new Set());
 
   const [selectedImage, setSelectedImage] = useState<{
     el: HTMLImageElement;
@@ -537,9 +538,11 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         const customPct = parseImageWidthPercent(imgWidth, imgStyle);
         const canInteract = Boolean(onContentChange || onImageClick || onImageEdit);
 
-        // v1.3.4 骨架淡入 + v2.0.0 加载完成后清空占位最小高度，保证缩略/自适应比例完全自然
+        // v1.3.4 骨架淡入 + v3.0.2：已加载过的图片缩放重渲染时直接保持 opacity=1，零闪烁跳动
+        const alreadyLoaded = Boolean(resolvedSrc && loadedSrcsRef.current.has(resolvedSrc));
         const reveal = (el: HTMLImageElement | null) => {
           if (!el) return;
+          if (resolvedSrc) loadedSrcsRef.current.add(resolvedSrc);
           el.style.opacity = "1";
           el.style.minHeight = "";
           el.style.background = "";
@@ -583,12 +586,13 @@ export const MarkdownPreview = memo(function MarkdownPreview({
             loading="eager"
             decoding="sync"
             style={{
-              opacity: 0,
-              minHeight: "96px",
-              background: "rgba(90,125,90,0.06)",
+              opacity: alreadyLoaded ? 1 : 0,
+              ...(alreadyLoaded
+                ? undefined
+                : { minHeight: "96px", background: "rgba(90,125,90,0.06)" }),
               transition: "opacity 120ms ease-out",
               ...(customPct !== null
-                ? { width: `${customPct}%`, height: "auto", maxHeight: "none" }
+                ? { width: `${customPct}%`, maxWidth: "100%", height: "auto", maxHeight: "none" }
                 : undefined),
             }}
             ref={(el) => {

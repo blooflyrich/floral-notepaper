@@ -14,6 +14,14 @@ export interface DiagEntry {
   message: string;
 }
 
+export interface TrustedDeviceInfo {
+  id: string;
+  /** 对端握手时自动上报的设备型号/主机名 */
+  name: string;
+  /** 本机为其设置的自定义备注名（优先展示） */
+  alias: string;
+}
+
 /** 与 Rust `sync::model::SyncResult` 对齐（serde tag = "status"）。 */
 export type SyncResult =
   | { status: "disabled" }
@@ -86,6 +94,19 @@ export function getTrustedDevices(): Promise<string[]> {
   return invoke<string[]>("sync_trusted_devices");
 }
 
+/** 已配对信任的局域网设备详情（含设备名与自定义备注）。 */
+export function getTrustedDeviceInfos(): Promise<TrustedDeviceInfo[]> {
+  return invoke<TrustedDeviceInfo[]>("sync_trusted_device_infos").catch(async () => {
+    const ids = await getTrustedDevices();
+    return ids.map((id) => ({ id, name: "", alias: "" }));
+  });
+}
+
+/** 为指定已配对设备设置本地备注名（传空串恢复显示对端自动上报名称）。 */
+export function renamePeerDevice(peerId: string, alias: string): Promise<void> {
+  return invoke("sync_rename_peer", { peerId, alias });
+}
+
 /** 移出指定已配对设备（移出后不再与其自动同步）。 */
 export function untrustDevice(peerId: string): Promise<void> {
   return invoke("sync_untrust_device", { peerId });
@@ -106,6 +127,14 @@ export function isPaired(): Promise<boolean> {
 
 export function getDeviceId(): Promise<string> {
   return invoke("sync_device_id");
+}
+
+export function getDeviceName(): Promise<string> {
+  return invoke<string>("sync_device_name").catch(() => "");
+}
+
+export function setDeviceName(name: string): Promise<string> {
+  return invoke<string>("sync_set_device_name", { name });
 }
 
 export function getRecentLogs(n: number): Promise<DiagEntry[]> {

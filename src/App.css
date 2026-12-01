@@ -1100,7 +1100,8 @@ input::placeholder {
 }
 
 /* 设置 / 关于面板：移动端彻底禁止 width 过渡与 backdrop-blur 逐帧重绘，
-   改为纯 GPU 合成层 transform + opacity 滑入，消除展开动画掉帧卡顿。 */
+   v3.0.2：移除静止态 contain: layout style paint 与常驻 will-change/backface-visibility，
+   避免 Chromium 120 WebView 从系统设置页恢复时发生 GPU 图块裁剪错位导致上下割裂。 */
 .floral-mobile .floral-side-panel {
   position: absolute !important;
   inset: 0 !important;
@@ -1109,7 +1110,6 @@ input::placeholder {
   z-index: 40;
   transition: none !important;
   pointer-events: none;
-  contain: layout style paint;
 }
 .floral-mobile .floral-side-panel.floral-side-panel-open {
   pointer-events: auto;
@@ -1119,9 +1119,29 @@ input::placeholder {
   transition:
     transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 190ms ease-out !important;
+}
+.floral-mobile .floral-side-panel > div[data-swiping="true"] {
   will-change: transform, opacity;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
+}
+
+/* 设置 / 关于 / 回收站等全屏浮层稳定盖满期间隐藏底层笔记列表，防止极端 WebView 丢帧透出底页 */
+.floral-mobile[data-mobile-overlay-open="true"]:not([data-panel-swiping="true"]) .floral-sidebar {
+  visibility: hidden !important;
+}
+
+/* v3.0.2：移动端触摸屏彻底消除顶栏按钮点击后的粘滞 :hover 灰底，仅保留按压 :active 反馈 */
+.floral-mobile .floral-titlebar button:hover {
+  background-color: transparent !important;
+  color: inherit;
+}
+.floral-mobile .floral-titlebar button:focus:not(:focus-visible) {
+  outline: none;
+  background-color: transparent;
+}
+@media (hover: none) {
+  .floral-mobile .floral-titlebar button:hover {
+    background-color: transparent !important;
+  }
 }
 
 /* v2.3.1：回收站 / 分类浏览全屏子页改用与设置/关于完全一致的纯 GPU transition（禁用 animation fill-mode，彻底解决左滑返回时 inline transform 被锁死的问题） */
@@ -1383,18 +1403,38 @@ input::placeholder {
 }
 
 .floral-apple-card {
-  background: color-mix(in srgb, var(--color-cloud) 74%, var(--color-paper-warm));
-  border: 1px solid color-mix(in srgb, var(--color-paper-deep) 38%, transparent);
+  background: color-mix(in srgb, var(--color-cloud) 86%, var(--color-paper-warm));
+  border: 1px solid color-mix(in srgb, var(--color-paper-deep) 64%, var(--color-ink-ghost) 16%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.56),
-    0 2px 10px rgba(26, 26, 24, 0.035);
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 1px 3px rgba(26, 26, 24, 0.065),
+    0 5px 14px -4px rgba(26, 26, 24, 0.075);
 }
 :root[data-theme="dark"] .floral-apple-card {
-  background: color-mix(in srgb, var(--color-paper-warm) 68%, transparent);
-  border: 1px solid rgba(255, 255, 255, 0.065);
+  background: color-mix(in srgb, var(--color-paper-warm) 84%, rgba(255, 255, 255, 0.06));
+  border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.045),
-    0 2px 12px rgba(0, 0, 0, 0.22);
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 2px 6px rgba(0, 0, 0, 0.32),
+    0 8px 18px -6px rgba(0, 0, 0, 0.42);
+}
+
+/* v3.0.2：双列瀑布流卡片强化对比与立体悬浮层次（更净亮纸面 + 更清晰描边 + 双层物理投影） */
+.floral-wall-card.floral-apple-card {
+  background: color-mix(in srgb, #ffffff 94%, var(--color-cloud));
+  border: 1px solid color-mix(in srgb, var(--color-paper-deep) 80%, var(--color-ink-faint) 28%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 1px 2px rgba(26, 36, 29, 0.11),
+    0 7px 18px -5px rgba(26, 36, 29, 0.15);
+}
+:root[data-theme="dark"] .floral-wall-card.floral-apple-card {
+  background: color-mix(in srgb, var(--color-paper-warm) 90%, #ffffff 10%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 2px 5px rgba(0, 0, 0, 0.42),
+    0 10px 24px -6px rgba(0, 0, 0, 0.54);
 }
 
 .floral-fab-btn {
@@ -1505,5 +1545,5 @@ input::placeholder {
 }
 
 .floral-mobile .suji-rubber-scroll {
-  overscroll-behavior-y: contain;
+  overscroll-behavior-y: none;
 }

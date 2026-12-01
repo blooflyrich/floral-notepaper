@@ -6,7 +6,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
     time::Duration,
 };
 
@@ -58,6 +61,12 @@ pub struct SyncEngine<D: SyncDataStore, T: PeerTransport> {
     settings: Arc<RwLock<SyncSettings>>,
     /// 本机设备 ID（构造时从持久化状态表读取，缓存供同步命令使用）。
     local_device_id: String,
+    /// 本机人类可读设备名（Hello 握手时自动发给对端，便于在已配对列表中一眼识别）。
+    local_device_name: Arc<RwLock<String>>,
+    /// 对端设备名在握手后是否发生更新，供上层 `sync_app` 触发 `sync-peers-changed`。
+    peer_names_dirty: Arc<AtomicBool>,
+    /// 最近一次 Hello 握手收到的 `(peer_id, device_name)`，供首次配对落盘信任后补写设备名。
+    last_hello_peer_name: Arc<RwLock<Option<(String, String)>>>,
     /// 整轮互斥锁。用 try_lock 实现"重复触发直接跳过、不排队"。
     round_lock: Arc<Mutex<()>>,
 }
@@ -78,8 +87,39 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             diag,
             settings,
             local_device_id: local_device_id.into(),
+            local_device_name: Arc::new(RwLock::new(String::new())),
+            peer_names_dirty: Arc::new(AtomicBool::new(false)),
+            last_hello_peer_name: Arc::new(RwLock::new(None)),
             round_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub fn with_device_name(self, name: impl Into<String>) -> Self {
+        if let Ok(mut guard) = self.local_device_name.write() {
+            *guard = name.into();
+        }
+        self
+    }
+
+    pub fn local_device_name(&self) -> String {
+        self.local_device_name
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_local_device_name(&self, name: impl Into<String>) {
+        if let Ok(mut guard) = self.local_device_name.write() {
+            *guard = name.into();
+        }
+    }
+
+    pub fn take_peer_names_dirty(&self) -> bool {
+        self.peer_names_dirty.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn take_last_hello_peer_name(&self) -> Option<(String, String)> {
+        self.last_hello_peer_name.write().ok().and_then(|mut g| g.take())
     }
 
     /// 本机设备 ID（同步方法）。
@@ -353,6 +393,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 &Envelope::Hello {
                     device_id: local_id.clone(),
                     attachments: true,
+                    device_name: self.local_device_name(),
                 },
                 SyncPhase::Connect,
             )
@@ -364,11 +405,12 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(r) => return r,
         };
-        let peer_attachments = match hello_reply {
+        let (peer_attachments, peer_device_name) = match hello_reply {
             Envelope::Hello {
                 device_id,
                 attachments,
-            } if device_id == peer.device_id => attachments,
+                device_name,
+            } if device_id == peer.device_id => (attachments, device_name),
             other => {
                 return self.fail(
                     SyncPhase::Connect,
@@ -376,6 +418,16 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 )
             }
         };
+        if !peer_device_name.trim().is_empty() {
+            if let Ok(mut slot) = self.last_hello_peer_name.write() {
+                *slot = Some((peer.device_id.clone(), peer_device_name.trim().to_string()));
+            }
+        }
+        if let Some(pairings) = &self.pairings {
+            if let Ok(true) = pairings.record_peer_name(&peer.device_id, &peer_device_name) {
+                self.peer_names_dirty.store(true, Ordering::Release);
+            }
+        }
 
         // 交换状态表（阶段 2 收尾）。
         let state_env = match envelope::state_envelope(&local) {
@@ -946,8 +998,12 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(r) => return r,
         };
-        let (peer_id, peer_attachments) = match hello_env {
-            Envelope::Hello { device_id, attachments } => (device_id, attachments),
+        let (peer_id, peer_attachments, peer_device_name) = match hello_env {
+            Envelope::Hello {
+                device_id,
+                attachments,
+                device_name,
+            } => (device_id, attachments, device_name),
             other => return self.fail(SyncPhase::Connect, &SyncError::new("handshake", format!("期望 Hello，收到 {other:?}"))),
         };
         // 若调用方指定了预期对端，必须一致；发现层已选好的对端不可被顶替。
@@ -983,8 +1039,22 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     reason: format!("设备 {peer_id} 未配对，已拒绝同步"),
                 };
             }
+            if let Ok(true) = pairings.record_peer_name(&peer_id, &peer_device_name) {
+                self.peer_names_dirty.store(true, Ordering::Release);
+            }
         }
-        if let Err(r) = self.send_env(channel, &Envelope::Hello { device_id: local_id.clone(), attachments: true }, SyncPhase::Connect).await {
+        if let Err(r) = self
+            .send_env(
+                channel,
+                &Envelope::Hello {
+                    device_id: local_id.clone(),
+                    attachments: true,
+                    device_name: self.local_device_name(),
+                },
+                SyncPhase::Connect,
+            )
+            .await
+        {
             return r;
         }
 
@@ -1705,7 +1775,7 @@ mod tests {
         crate::data::state::apply_local_change(&mut remote_at_verify, "n1", "hash-new-from-remote", 200);
 
         let scripts = vec![
-            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false }),
+            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false, device_name: String::new() }),
             frame(envelope::state_envelope(&remote_at_exchange).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
             frame(Envelope::Abort {
@@ -1748,7 +1818,7 @@ mod tests {
 
         let verify_fingerprint = crate::sync::guard::state_fingerprint(&remote2);
         let scripts = vec![
-            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false }),
+            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false, device_name: String::new() }),
             frame(envelope::state_envelope(&remote).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
             frame(Envelope::VerifyAck {

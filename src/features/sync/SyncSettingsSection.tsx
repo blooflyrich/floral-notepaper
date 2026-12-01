@@ -6,12 +6,15 @@ import {
   describeSyncResult,
   generatePairCode,
   getDeviceId,
+  getDeviceName,
   getDiagnosticsReport,
   getRecentLogs,
   getSyncSettings,
-  getTrustedDevices,
+  getTrustedDeviceInfos,
   isPaired,
   pairDevice,
+  renamePeerDevice,
+  setDeviceName,
   setSyncDebounce,
   setSyncEnabled,
   triggerSync,
@@ -19,6 +22,7 @@ import {
   type DiagEntry,
   type SyncResult,
   type SyncSettings,
+  type TrustedDeviceInfo,
 } from "./api";
 import { useRuntimeCapabilities } from "../platform/capabilities";
 
@@ -56,8 +60,14 @@ export function SyncSettingsSection() {
 
   const [settings, setSettings] = useState<SyncSettings | null>(null);
   const [deviceId, setDeviceId] = useState("");
+  const [localDeviceName, setLocalDeviceName] = useState("");
+  const [editingSelfName, setEditingSelfName] = useState(false);
+  const [selfNameDraft, setSelfNameDraft] = useState("");
   const [connected, setConnected] = useState(false);
-  const [peers, setPeers] = useState<string[]>([]);
+  const [peers, setPeers] = useState<TrustedDeviceInfo[]>([]);
+  const [editingPeerId, setEditingPeerId] = useState<string | null>(null);
+  const [peerAliasDraft, setPeerAliasDraft] = useState("");
+  const [copiedId, setCopiedId] = useState(false);
   const [lastResult, setLastResult] = useState<SyncResult | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<Date | null>(null);
   const [logs, setLogs] = useState<DiagEntry[]>([]);
@@ -73,14 +83,16 @@ export function SyncSettingsSection() {
 
   const refresh = useCallback(async () => {
     try {
-      const [s, id, paired, trusted] = await Promise.all([
+      const [s, id, devName, paired, trusted] = await Promise.all([
         getSyncSettings(),
         getDeviceId(),
+        getDeviceName(),
         isPaired(),
-        getTrustedDevices(),
+        getTrustedDeviceInfos(),
       ]);
       setSettings(s);
       setDeviceId(id);
+      setLocalDeviceName(devName);
       setConnected(paired);
       setPeers(trusted);
     } catch (e) {
@@ -274,6 +286,45 @@ export function SyncSettingsSection() {
     }
   };
 
+  const doSaveSelfName = async () => {
+    setBusy("selfName");
+    try {
+      const resolved = await setDeviceName(selfNameDraft);
+      setLocalDeviceName(resolved);
+      setEditingSelfName(false);
+      setNotice(`本机名称已设为「${resolved}」，下次同步将自动同步到已配对设备`);
+    } catch (e) {
+      setNotice(`修改本机名称失败：${String(e)}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const doSavePeerAlias = async (peerId: string) => {
+    setBusy("peerAlias");
+    try {
+      await renamePeerDevice(peerId, peerAliasDraft);
+      setEditingPeerId(null);
+      setPeerAliasDraft("");
+      await refresh();
+    } catch (e) {
+      setNotice(`修改设备备注失败：${String(e)}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const doCopyDeviceId = async () => {
+    if (!deviceId) return;
+    try {
+      await navigator.clipboard.writeText(deviceId);
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 1600);
+    } catch {
+      // 忽略剪贴板权限异常
+    }
+  };
+
   // connected 只表示「本地存有信任记录」；后台每轮的真实结果才能说明此刻是否在线。
   // 否则会出现「已自动连接」与「暂未发现另一台设备」并存的矛盾展示。
   const online =
@@ -313,41 +364,170 @@ export function SyncSettingsSection() {
           </p>
         )}
         {peers.length > 0 && (
-          <div className="space-y-1 pt-0.5">
+          <div className="space-y-1.5 pt-0.5">
             <div className="text-[10px] text-ink-faint">已配对设备（{peers.length} 台）：</div>
-            <div className="flex flex-wrap gap-1">
-              {peers.map((id) => (
-                <span
-                  key={id}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-paper border border-paper-deep/35 text-[10px]"
-                >
-                  <code title={id} className="text-ink-soft">
-                    {id.slice(0, 8)}
-                  </code>
-                  <button
-                    type="button"
-                    disabled={busy !== ""}
-                    onClick={() => void doUntrust(id)}
-                    className="text-ink-ghost hover:text-red-500 cursor-pointer"
-                    title="移出此设备"
+            <div className="space-y-1">
+              {peers.map((peer) => {
+                const shortId = peer.id.slice(0, 8);
+                const displayName = peer.alias || peer.name;
+                const isEditing = editingPeerId === peer.id;
+                return (
+                  <div
+                    key={peer.id}
+                    className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-paper border border-paper-deep/35 text-[10.5px]"
                   >
-                    ×
-                  </button>
-                </span>
-              ))}
+                    {isEditing ? (
+                      <div className="flex-1 flex items-center gap-1 min-w-0">
+                        <input
+                          type="text"
+                          value={peerAliasDraft}
+                          onChange={(e) => setPeerAliasDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void doSavePeerAlias(peer.id);
+                            if (e.key === "Escape") setEditingPeerId(null);
+                          }}
+                          placeholder={peer.name || "输入设备备注（留空还原）"}
+                          maxLength={48}
+                          autoFocus
+                          className="flex-1 min-w-0 h-6 px-1.5 rounded border border-bamboo/45 bg-cloud text-[10.5px] text-ink outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy !== ""}
+                          onClick={() => void doSavePeerAlias(peer.id)}
+                          className="px-1.5 h-6 rounded bg-bamboo text-cloud text-[10px] cursor-pointer shrink-0"
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPeerId(null)}
+                          className="px-1 h-6 text-[10px] text-ink-ghost cursor-pointer shrink-0"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-medium text-ink-soft truncate">
+                            {displayName || "未命名设备"}
+                          </span>
+                          <code
+                            title={peer.id}
+                            className="text-[9.5px] font-mono text-ink-ghost shrink-0"
+                          >
+                            {shortId}
+                          </code>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy !== ""}
+                            onClick={() => {
+                              setEditingPeerId(peer.id);
+                              setPeerAliasDraft(peer.alias || peer.name || "");
+                            }}
+                            className="px-1 text-[10px] text-ink-ghost hover:text-bamboo cursor-pointer"
+                            title="备注设备名称"
+                          >
+                            备注
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy !== ""}
+                            onClick={() => void doUntrust(peer.id)}
+                            className="px-1 text-[11px] text-ink-ghost hover:text-red-500 cursor-pointer"
+                            title="移出此设备"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
-        {!capabilities.mobile && (
+
+        {/* 本机设备名称与 ID：桌面端与移动端双端展示，便于多机核对识别 */}
+        <div className="pt-1.5 mt-0.5 border-t border-paper-deep/25 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-ink-faint shrink-0">本机设备名</span>
+            {editingSelfName ? (
+              <div className="flex items-center gap-1 min-w-0 flex-1 justify-end">
+                <input
+                  type="text"
+                  value={selfNameDraft}
+                  onChange={(e) => setSelfNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void doSaveSelfName();
+                    if (e.key === "Escape") setEditingSelfName(false);
+                  }}
+                  placeholder="留空自动识别机型/电脑名"
+                  maxLength={48}
+                  autoFocus
+                  className="min-w-0 flex-1 max-w-[160px] h-6 px-1.5 rounded border border-bamboo/45 bg-cloud text-[10.5px] text-ink outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={busy !== ""}
+                  onClick={() => void doSaveSelfName()}
+                  className="px-1.5 h-6 rounded bg-bamboo text-cloud text-[10px] cursor-pointer shrink-0"
+                >
+                  保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingSelfName(false)}
+                  className="px-1 h-6 text-[10px] text-ink-ghost cursor-pointer shrink-0"
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[10.5px] font-medium text-ink-soft truncate">
+                  {localDeviceName || "—"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelfNameDraft(localDeviceName);
+                    setEditingSelfName(true);
+                  }}
+                  className="text-[10px] text-bamboo hover:underline cursor-pointer shrink-0"
+                >
+                  改名
+                </button>
+              </div>
+            )}
+          </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] text-ink-faint shrink-0">
               {tr("sync.deviceId", "本机设备 ID")}
             </span>
-            <code className="text-[10px] text-ink-soft truncate select-all" title={deviceId}>
-              {deviceId || "—"}
-            </code>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <code
+                className="text-[10px] font-mono text-ink-soft truncate select-all"
+                title={deviceId}
+              >
+                {deviceId ? (capabilities.mobile ? `${deviceId.slice(0, 8)}…` : deviceId) : "—"}
+              </code>
+              {deviceId && (
+                <button
+                  type="button"
+                  onClick={() => void doCopyDeviceId()}
+                  className="text-[10px] text-bamboo hover:underline cursor-pointer shrink-0"
+                >
+                  {copiedId ? "已复制 ✓" : "复制"}
+                </button>
+              )}
+            </div>
           </div>
-        )}
+        </div>
       </div>
 
       {/* 首次配对 / 添加新电脑（家里 PC + 办公室 PC + 手机） */}
