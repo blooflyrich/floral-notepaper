@@ -1,11 +1,76 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent, ReactNode } from "react";
+import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { NoteMetadata } from "../features/notes/types";
 import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
 import { displayPreview, formatShortDate, getDisplayTitle } from "../features/notes/noteUtils";
-import { getTagStyleVars } from "../features/tags/tagUtils";
+import { getTagPigment, getTagStyleVars } from "../features/tags/tagUtils";
+import {
+  deriveCardFallbackPrismRgb,
+  harmonizeGlassTintRgb,
+  parseHexRgb,
+} from "../features/settings/monet";
+import { getActiveAccentHex } from "../features/settings/theme";
+import { triggerNativeHaptic } from "../features/platform/floatingBubble";
+
+/** v3.1.1：封面图主色抽样缓存（12×12 极速离屏采样，忽略纯白/纯黑/灰像素，提取温润液态玻璃折射光）。 */
+const coverTintCache = new Map<string, string>();
+let sharedSampleCanvas: HTMLCanvasElement | null = null;
+
+function sampleImageTintRgb(img: HTMLImageElement, cacheKey: string, isDark: boolean): string | null {
+  const fullKey = `${isDark ? "d" : "l"}:${cacheKey}`;
+  const cached = coverTintCache.get(fullKey);
+  if (cached) return cached;
+  try {
+    if (!sharedSampleCanvas) {
+      sharedSampleCanvas = document.createElement("canvas");
+      sharedSampleCanvas.width = 12;
+      sharedSampleCanvas.height = 12;
+    }
+    const ctx = sharedSampleCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, 12, 12);
+    ctx.drawImage(img, 0, 0, 12, 12);
+    const { data } = ctx.getImageData(0, 0, 12, 12);
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    let weightSum = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 128) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const chroma = max - min;
+      // 跳过纯黑与纯白底像素，按色度加权提取封面最真实的色彩气质
+      if (max < 24 || min > 236) continue;
+      const w = 1 + (chroma / 255) * 4;
+      rSum += r * w;
+      gSum += g * w;
+      bSum += b * w;
+      weightSum += w;
+    }
+    if (weightSum <= 0) return null;
+    const rgb = harmonizeGlassTintRgb(
+      rSum / weightSum,
+      gSum / weightSum,
+      bSum / weightSum,
+      isDark,
+    );
+    if (coverTintCache.size > 180) {
+      const firstKey = coverTintCache.keys().next().value;
+      if (firstKey) coverTintCache.delete(firstKey);
+    }
+    coverTintCache.set(fullKey, rgb);
+    return rgb;
+  } catch {
+    return null;
+  }
+}
 
 function highlightText(text: string, query?: string): ReactNode {
   const terms = (query ?? "")
@@ -31,6 +96,8 @@ function highlightText(text: string, query?: string): ReactNode {
 interface WallCardProps {
   note: NoteMetadata;
   isSelected: boolean;
+  isMobile?: boolean;
+  themeKey?: string;
   activeTagSet: Set<string>;
   imageBaseDir?: string;
   searchQuery?: string;
@@ -39,6 +106,7 @@ interface WallCardProps {
   onRegisterCard: (id: string, el: HTMLDivElement | null) => void;
   onSelect: (id: string) => void;
   onContextMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
+  onMobileLongPress?: (noteId: string) => void;
   onTogglePin: (id: string) => void;
   onTagClick?: (tag: string, forceMulti: boolean) => void;
 }
@@ -46,6 +114,8 @@ interface WallCardProps {
 const WallCard = memo(function WallCard({
   note,
   isSelected,
+  isMobile = false,
+  themeKey = "",
   activeTagSet,
   imageBaseDir,
   searchQuery,
@@ -54,10 +124,16 @@ const WallCard = memo(function WallCard({
   onRegisterCard,
   onSelect,
   onContextMenu,
+  onMobileLongPress,
   onTogglePin,
   onTagClick,
 }: WallCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [coverTintRgb, setCoverTintRgb] = useState<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+
   const coverUrl = useMemo(() => {
     if (!note.coverImage) return "";
     return resolveMarkdownImageSrc(note.coverImage, imageBaseDir, convertFileSrc);
@@ -65,7 +141,16 @@ const WallCard = memo(function WallCard({
 
   useEffect(() => {
     setImgFailed(false);
+    setCoverTintRgb(null);
   }, [coverUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+      }
+    };
+  }, []);
 
   const isMasked = note.privacy === "masked";
   const isVaultNote = note.privacy === "vault";
@@ -81,6 +166,29 @@ const WallCard = memo(function WallCard({
   const visibleTags = tags.slice(0, 3);
   const extraTagCount = Math.max(0, tags.length - visibleTags.length);
 
+  // v3.1.1：单卡液态玻璃折射光色——有封面取封面主色，无封面优先取首枚东方古彩印签色，纯文字则按主题莫奈主色微偏移棱镜折射
+  const cardRefractRgb = useMemo(() => {
+    void themeKey;
+    const isDark =
+      typeof document !== "undefined" &&
+      document.documentElement.getAttribute("data-theme") === "dark";
+    if (!isMasked && coverTintRgb) return coverTintRgb;
+    if (tags.length > 0) {
+      const pigment = getTagPigment(tags[0]);
+      const [pr, pg, pb] = parseHexRgb(isDark ? pigment.dark : pigment.light);
+      return harmonizeGlassTintRgb(pr, pg, pb, isDark);
+    }
+    return deriveCardFallbackPrismRgb(note.id, getActiveAccentHex(), isDark);
+  }, [isMasked, coverTintRgb, tags, note.id, themeKey]);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
   const setCardRef = useCallback(
     (el: HTMLDivElement | null) => {
       onRegisterCard(note.id, el);
@@ -93,14 +201,67 @@ const WallCard = memo(function WallCard({
       ref={setCardRef}
       role="button"
       tabIndex={0}
-      onClick={() => onSelect(note.id)}
+      style={{ "--card-refract-rgb": cardRefractRgb } as CSSProperties}
+      onClick={() => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        onSelect(note.id);
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onSelect(note.id);
         }
       }}
-      onContextMenu={(e) => onContextMenu(e, note.id)}
+      onContextMenu={(e) => {
+        if (isMobile && onMobileLongPress) {
+          e.preventDefault();
+          e.stopPropagation();
+          onMobileLongPress(note.id);
+          return;
+        }
+        onContextMenu(e, note.id);
+      }}
+      onTouchStart={
+        isMobile && onMobileLongPress
+          ? (e) => {
+              if (e.touches.length !== 1) return;
+              const t0 = e.touches[0];
+              longPressOriginRef.current = { x: t0.clientX, y: t0.clientY };
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+              }
+              longPressTimerRef.current = window.setTimeout(() => {
+                longPressTimerRef.current = null;
+                suppressClickRef.current = true;
+                triggerNativeHaptic("light");
+                onMobileLongPress(note.id);
+                window.setTimeout(() => {
+                  suppressClickRef.current = false;
+                }, 380);
+              }, 420);
+            }
+          : undefined
+      }
+      onTouchMove={
+        isMobile && onMobileLongPress
+          ? (e) => {
+              const origin = longPressOriginRef.current;
+              if (!origin || e.touches.length !== 1) {
+                cancelLongPress();
+                return;
+              }
+              const t0 = e.touches[0];
+              if (Math.hypot(t0.clientX - origin.x, t0.clientY - origin.y) > 10) {
+                cancelLongPress();
+              }
+            }
+          : undefined
+      }
+      onTouchEnd={isMobile && onMobileLongPress ? cancelLongPress : undefined}
+      onTouchCancel={isMobile && onMobileLongPress ? cancelLongPress : undefined}
       className={`floral-wall-card group relative rounded-[18px] overflow-hidden text-left border transition-all duration-150 cursor-pointer flex flex-col ${
         isSelected
           ? "bg-bamboo-mist/92 border-bamboo/35 shadow-[0_6px_20px_rgba(45,90,61,0.12)]"
@@ -112,8 +273,16 @@ const WallCard = memo(function WallCard({
           <img
             src={coverUrl}
             alt=""
+            crossOrigin="anonymous"
             loading="lazy"
             decoding="async"
+            onLoad={(e) => {
+              const isDark =
+                typeof document !== "undefined" &&
+                document.documentElement.getAttribute("data-theme") === "dark";
+              const rgb = sampleImageTintRgb(e.currentTarget, coverUrl, isDark);
+              if (rgb) setCoverTintRgb(rgb);
+            }}
             onError={() => setImgFailed(true)}
             className="w-full h-full max-h-36 object-cover block group-hover:scale-[1.02] transition-transform duration-300"
           />
@@ -294,6 +463,8 @@ const WallCard = memo(function WallCard({
 interface NoteCardWallProps {
   notes: NoteMetadata[];
   selectedId: string | null;
+  isMobile?: boolean;
+  themeKey?: string;
   activeTags?: string[];
   imageBaseDir?: string;
   searchQuery?: string;
@@ -301,6 +472,7 @@ interface NoteCardWallProps {
   t: TFunction;
   onSelectNote: (id: string) => void;
   onOpenNoteMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
+  onMobileLongPressNote?: (noteId: string) => void;
   onTogglePin: (id: string) => void;
   onTagClick?: (tag: string, forceMulti: boolean) => void;
   onClearTags?: () => void;
@@ -314,6 +486,8 @@ interface NoteCardWallProps {
 export const NoteCardWall = memo(function NoteCardWall({
   notes,
   selectedId,
+  isMobile = false,
+  themeKey = "",
   activeTags = [],
   imageBaseDir,
   searchQuery,
@@ -321,6 +495,7 @@ export const NoteCardWall = memo(function NoteCardWall({
   t,
   onSelectNote,
   onOpenNoteMenu,
+  onMobileLongPressNote,
   onTogglePin,
   onTagClick,
   onClearTags,
@@ -504,6 +679,8 @@ export const NoteCardWall = memo(function NoteCardWall({
             key={note.id}
             note={note}
             isSelected={note.id === selectedId}
+            isMobile={isMobile}
+            themeKey={themeKey}
             activeTagSet={activeTagSet}
             imageBaseDir={imageBaseDir}
             searchQuery={searchQuery}
@@ -512,6 +689,7 @@ export const NoteCardWall = memo(function NoteCardWall({
             onRegisterCard={registerCard}
             onSelect={onSelectNote}
             onContextMenu={onOpenNoteMenu}
+            onMobileLongPress={onMobileLongPressNote}
             onTogglePin={onTogglePin}
             onTagClick={onTagClick}
           />
@@ -523,6 +701,8 @@ export const NoteCardWall = memo(function NoteCardWall({
             key={note.id}
             note={note}
             isSelected={note.id === selectedId}
+            isMobile={isMobile}
+            themeKey={themeKey}
             activeTagSet={activeTagSet}
             imageBaseDir={imageBaseDir}
             searchQuery={searchQuery}
@@ -531,6 +711,7 @@ export const NoteCardWall = memo(function NoteCardWall({
             onRegisterCard={registerCard}
             onSelect={onSelectNote}
             onContextMenu={onOpenNoteMenu}
+            onMobileLongPress={onMobileLongPressNote}
             onTogglePin={onTogglePin}
             onTagClick={onTagClick}
           />

@@ -2,7 +2,13 @@ export type ViewMode = "edit" | "split" | "preview";
 
 export type ThemeOption = "light" | "dark" | "system";
 
-export type PaperThemeId = "xuan" | "frost" | "bamboo-mist" | "parchment-dark" | "pine-ink";
+export type PaperThemeId =
+  | "xuan"
+  | "frost"
+  | "bamboo-mist"
+  | "parchment-dark"
+  | "pine-ink"
+  | "monet";
 
 export type PaperTexture = "off" | "subtle" | "rich";
 

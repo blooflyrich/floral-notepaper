@@ -21,13 +21,15 @@
         var isDarkPaper = savedPaper === "parchment-dark" || savedPaper === "pine-ink";
         var isLightPaper = savedPaper === "xuan" || savedPaper === "frost" || savedPaper === "bamboo-mist";
         var resolvedPaper =
-          t === "dark"
-            ? isDarkPaper
-              ? savedPaper
-              : "pine-ink"
-            : isLightPaper
-              ? savedPaper
-              : "xuan";
+          savedPaper === "monet"
+            ? "monet"
+            : t === "dark"
+              ? isDarkPaper
+                ? savedPaper
+                : "pine-ink"
+              : isLightPaper
+                ? savedPaper
+                : "xuan";
         document.documentElement.setAttribute("data-paper-theme", resolvedPaper);
         var savedTexture = localStorage.getItem("paper-texture");
         var resolvedTexture =
@@ -38,12 +40,14 @@
         var savedCardGlass = localStorage.getItem("card-glass");
         document.documentElement.setAttribute("data-card-glass", savedCardGlass === "on" ? "on" : "off");
         if (/Android/i.test(navigator.userAgent)) {
+          var monetHex = localStorage.getItem("suji-monet-paper-hex");
           var paperHexMap = {
             xuan: "#f6f3ec",
             frost: "#f6f8fb",
             "bamboo-mist": "#eef4ef",
             "parchment-dark": "#25211c",
             "pine-ink": "#191b1d",
+            monet: monetHex || (t === "dark" ? "#1c211e" : "#f4f6f4"),
           };
           var paperHex = paperHexMap[resolvedPaper] || "#f6f3ec";
           document.documentElement.style.backgroundColor = paperHex;

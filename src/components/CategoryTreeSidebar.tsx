@@ -1,10 +1,17 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent, ReactNode } from "react";
+import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { NoteMetadata } from "../features/notes/types";
 import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
-import { getTagStyleVars } from "../features/tags/tagUtils";
+import { getTagPigment, getTagStyleVars } from "../features/tags/tagUtils";
+import {
+  deriveCardFallbackPrismRgb,
+  harmonizeGlassTintRgb,
+  parseHexRgb,
+} from "../features/settings/monet";
+import { getActiveAccentHex } from "../features/settings/theme";
+import { triggerNativeHaptic } from "../features/platform/floatingBubble";
 import {
   categoryAncestors,
   displayPreview,
@@ -114,7 +121,7 @@ export const NoteListCard = memo(function NoteListCard({
   onSwipeOpenChangeRef.current = onSwipeOpenChange;
 
   useEffect(() => {
-    if (!swipeEnabled) return;
+    if (!isMobile) return;
     const el = cardRef.current;
     if (!el) return;
 
@@ -125,6 +132,14 @@ export const NoteListCard = memo(function NoteListCard({
     let startTime = 0;
     let baseOffset = 0;
     let currentOffset = 0;
+    let longPressTimer: number | null = null;
+
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length !== 1) return;
@@ -134,8 +149,29 @@ export const NoteListCard = memo(function NoteListCard({
       startX = touch.clientX;
       startY = touch.clientY;
       startTime = performance.now();
-      baseOffset = swipedOpenRef.current ? -SWIPE_ACTION_WIDTH : 0;
+      baseOffset = swipeEnabled && swipedOpenRef.current ? -SWIPE_ACTION_WIDTH : 0;
       currentOffset = baseOffset;
+      clearLongPress();
+      if (!swipedOpenRef.current) {
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = null;
+          if (!active || locked !== "none") return;
+          active = false;
+          suppressClickRef.current = true;
+          triggerNativeHaptic("light");
+          el.dispatchEvent(
+            new window.MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              clientX: startX,
+              clientY: startY,
+            }),
+          );
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 360);
+        }, 420);
+      }
     };
 
     const onTouchMove = (e: TouchEvent) => {
@@ -143,6 +179,11 @@ export const NoteListCard = memo(function NoteListCard({
       const touch = e.touches[0];
       const dx = touch.clientX - startX;
       const dy = touch.clientY - startY;
+
+      if (Math.hypot(dx, dy) > 9) {
+        clearLongPress();
+      }
+      if (!swipeEnabled) return;
 
       if (locked === "none") {
         if (Math.hypot(dx, dy) < 7) return;
@@ -170,6 +211,7 @@ export const NoteListCard = memo(function NoteListCard({
     };
 
     const onTouchEnd = () => {
+      clearLongPress();
       if (!active) return;
       const wasHorizontal = locked === "horizontal";
       active = false;
@@ -198,18 +240,31 @@ export const NoteListCard = memo(function NoteListCard({
     el.addEventListener("touchend", onTouchEnd, { passive: true });
     el.addEventListener("touchcancel", onTouchEnd, { passive: true });
     return () => {
+      clearLongPress();
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
     };
-  }, [swipeEnabled, note.id]);
+  }, [isMobile, swipeEnabled, note.id]);
 
   const translateX = dragOffset !== null ? dragOffset : swipedOpen ? -SWIPE_ACTION_WIDTH : 0;
   const revealSwipeActions = swipedOpen || (dragOffset !== null && dragOffset < -1);
   const isMasked = note.privacy === "masked";
   const isVaultNote = note.privacy === "vault";
   const showThumb = Boolean(!isMasked && coverUrl && !thumbFailed);
+  const cardRefractRgb = useMemo(() => {
+    const isDark =
+      typeof document !== "undefined" &&
+      document.documentElement.getAttribute("data-theme") === "dark";
+    const tags = note.tags ?? [];
+    if (tags.length > 0) {
+      const pigment = getTagPigment(tags[0]);
+      const [pr, pg, pb] = parseHexRgb(isDark ? pigment.dark : pigment.light);
+      return harmonizeGlassTintRgb(pr, pg, pb, isDark);
+    }
+    return deriveCardFallbackPrismRgb(note.id, getActiveAccentHex(), isDark);
+  }, [note.id, note.tags]);
 
   const cardInner = (
     <div
@@ -230,7 +285,8 @@ export const NoteListCard = memo(function NoteListCard({
       onContextMenu={(event) => onContextMenu(event, note.id)}
       style={
         swipeEnabled
-          ? {
+          ? ({
+              "--card-refract-rgb": cardRefractRgb,
               contain: "layout style",
               transform: `translate3d(${translateX}px, 0, 0)`,
               transition:
@@ -238,8 +294,11 @@ export const NoteListCard = memo(function NoteListCard({
                   ? "none"
                   : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
               willChange: dragOffset !== null ? "transform" : undefined,
-            }
-          : { contain: "layout style" }
+            } as CSSProperties)
+          : ({
+              "--card-refract-rgb": cardRefractRgb,
+              contain: "layout style",
+            } as CSSProperties)
       }
       className={`w-full text-left rounded-2xl transition-all duration-150 ease-out cursor-pointer group relative ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
@@ -670,6 +729,7 @@ interface CategoryTreeSectionProps {
   onCommitRename: (oldPath: string) => void;
   onCancelRename: () => void;
   onStartCreateSubcategory: (parentPath: string) => void;
+  onCreateNoteInCategory?: (categoryPath: string) => void;
   onSubcategoryInputChange: (value: string) => void;
   onCommitCreateSubcategory: (parentPath: string) => void;
   onCancelCreateSubcategory: () => void;
@@ -713,6 +773,7 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
   onCommitRename,
   onCancelRename,
   onStartCreateSubcategory,
+  onCreateNoteInCategory,
   onSubcategoryInputChange,
   onCommitCreateSubcategory,
   onCancelCreateSubcategory,
@@ -722,6 +783,7 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
 }: CategoryTreeSectionProps) {
   const filterLabel = t("main.category.filterBy", { defaultValue: "只看这个分类" });
   const newSubLabel = t("main.category.newSubcategory", { defaultValue: "新建子分类" });
+  const newNoteHereLabel = t("main.category.newNoteHere", { defaultValue: "在此分类新建笔记" });
 
   const renderNode = (node: CategoryNode) => {
     const directNotes = notesByCategory.get(node.path) ?? [];
@@ -850,6 +912,36 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
           )}
 
           <div className="flex items-center gap-0.5 shrink-0">
+            {onCreateNoteInCategory && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCreateNoteInCategory(node.path);
+                }}
+                className={`w-6 h-6 flex items-center justify-center rounded-md text-bamboo/75 hover:text-bamboo hover:bg-bamboo-mist/80 transition-all duration-150 cursor-pointer ${
+                  isMobile ? "opacity-85" : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
+                }`}
+                title={newNoteHereLabel}
+                aria-label={newNoteHereLabel}
+              >
+                <svg
+                  width="12.5"
+                  height="12.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="12" y1="12" x2="12" y2="18" />
+                  <line x1="9" y1="15" x2="15" y2="15" />
+                </svg>
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => {
@@ -857,21 +949,23 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
                 onStartCreateSubcategory(node.path);
               }}
               className={`w-5 h-5 flex items-center justify-center rounded text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/70 transition-all duration-150 cursor-pointer ${
-                isMobile ? "opacity-75" : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
+                isMobile ? "opacity-70" : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
               }`}
               title={newSubLabel}
               aria-label={newSubLabel}
             >
               <svg
-                width="11"
-                height="11"
+                width="12"
+                height="12"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2.4"
+                strokeWidth="2"
                 strokeLinecap="round"
+                strokeLinejoin="round"
               >
-                <path d="M12 5v14M5 12h14" />
+                <path d="M12 10v6M9 13h6" />
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
               </svg>
             </button>
 

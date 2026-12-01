@@ -41,6 +41,7 @@ import {
   applyLiquidGlassCards,
   applyPaperTexture,
   applyTheme,
+  getPaperThemeMeta,
   normalizePaperTexture,
   normalizePaperTheme,
   watchSystemTheme,
@@ -274,8 +275,19 @@ export function SettingsPanel({
                 {capabilities.mobile ? "同步联动悬浮窗" : "同步联动桌面便签"}
               </span>
             </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {PAPER_THEMES.map((palette) => {
+            <div className="grid grid-cols-3 gap-1.5">
+              {PAPER_THEMES.map((rawPalette) => {
+                const palette =
+                  rawPalette.id === "monet"
+                    ? getPaperThemeMeta(
+                        "monet",
+                        config.theme === "dark"
+                          ? "dark"
+                          : config.theme === "light"
+                            ? "light"
+                            : undefined,
+                      )
+                    : rawPalette;
                 const activePaper = normalizePaperTheme(config.paperTheme);
                 const isSelected = activePaper === palette.id;
                 return (
@@ -283,7 +295,8 @@ export function SettingsPanel({
                     key={palette.id}
                     type="button"
                     onClick={() => {
-                      const nextMode: ThemeOption = palette.mode;
+                      const nextMode: ThemeOption =
+                        palette.dynamic ? config.theme : palette.mode;
                       onChange({
                         ...config,
                         theme: nextMode,
@@ -293,14 +306,14 @@ export function SettingsPanel({
                       watchSystemTheme(nextMode, palette.id);
                     }}
                     title={`${palette.name} · ${palette.subtitle}`}
-                    className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-xl border transition-all cursor-pointer ${
+                    className={`flex items-center gap-2 py-1.5 px-2 rounded-xl border transition-all cursor-pointer ${
                       isSelected
                         ? "border-bamboo bg-bamboo-mist/70 shadow-xs"
                         : "border-paper-deep/45 bg-paper/65 hover:border-bamboo/35"
                     }`}
                   >
                     <span
-                      className="w-6 h-6 rounded-full flex items-center justify-center border shadow-xs relative overflow-hidden"
+                      className="w-5 h-5 rounded-full flex items-center justify-center border shadow-xs relative overflow-hidden shrink-0"
                       style={{
                         backgroundColor: palette.paper,
                         borderColor: palette.paperDeep,
@@ -311,12 +324,17 @@ export function SettingsPanel({
                         style={{ backgroundColor: palette.accent }}
                       />
                     </span>
-                    <span
-                      className={`text-[10px] font-body leading-none ${
-                        isSelected ? "text-bamboo font-medium" : "text-ink-soft"
-                      }`}
-                    >
-                      {palette.name}
+                    <span className="flex flex-col items-start min-w-0">
+                      <span
+                        className={`text-[11px] font-body leading-tight truncate ${
+                          isSelected ? "text-bamboo font-medium" : "text-ink-soft"
+                        }`}
+                      >
+                        {palette.name}
+                      </span>
+                      <span className="text-[9px] text-ink-ghost leading-tight truncate">
+                        {palette.subtitle}
+                      </span>
                     </span>
                   </button>
                 );

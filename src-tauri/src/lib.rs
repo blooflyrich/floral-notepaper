@@ -62,6 +62,68 @@ fn runtime_capabilities() -> RuntimeCapabilities {
     }
 }
 
+/// v3.1.1：读取系统动态主题主色（Windows 10/11 从 DWM 注册表提取壁纸/系统强调色；
+/// Android 端经原生 `FloralFloating.getMonetSeedHex()` 同步直取 Material You 壁纸色）。
+#[tauri::command]
+fn system_accent_color() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+        };
+
+        fn read_dwm_dword(value_name: &str) -> Option<u32> {
+            let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\DWM\0"
+                .encode_utf16()
+                .collect();
+            let val: Vec<u16> = format!("{value_name}\0").encode_utf16().collect();
+            let mut data: u32 = 0;
+            let mut size: u32 = std::mem::size_of::<u32>() as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    val.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    std::ptr::null_mut(),
+                    (&mut data as *mut u32).cast(),
+                    &mut size,
+                )
+            };
+            if status == ERROR_SUCCESS {
+                Some(data)
+            } else {
+                None
+            }
+        }
+
+        // AccentColor 按 0xAABBGGRR 存储（Windows 10/11 实时跟随壁纸自动取色）
+        if let Some(abgr) = read_dwm_dword("AccentColor") {
+            let r = (abgr & 0xFF) as u8;
+            let g = ((abgr >> 8) & 0xFF) as u8;
+            let b = ((abgr >> 16) & 0xFF) as u8;
+            if (r, g, b) != (0, 0, 0) {
+                return Some(format!("#{r:02x}{g:02x}{b:02x}"));
+            }
+        }
+        // 回退读取 ColorizationColor（按 0xAARRGGBB 存储）
+        if let Some(argb) = read_dwm_dword("ColorizationColor") {
+            let r = ((argb >> 16) & 0xFF) as u8;
+            let g = ((argb >> 8) & 0xFF) as u8;
+            let b = (argb & 0xFF) as u8;
+            if (r, g, b) != (0, 0, 0) {
+                return Some(format!("#{r:02x}{g:02x}{b:02x}"));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 #[tauri::command]
 fn notes_list() -> Result<Vec<NoteMetadata>, AppError> {
     default_store()?.list_notes()
@@ -1050,6 +1112,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_name,
             runtime_capabilities,
+            system_accent_color,
             notes_list,
             notes_get,
             notes_create,
@@ -1273,6 +1336,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_name,
             runtime_capabilities,
+            system_accent_color,
             notes_list,
             notes_get,
             notes_create,

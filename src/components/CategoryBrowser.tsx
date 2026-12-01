@@ -12,15 +12,17 @@ interface CategoryBrowserProps {
   categories: string[];
   activeCategory: string;
   onSelect: (category: string) => void;
+  onCreateNoteInCategory?: (category: string) => void;
   onClose: () => void;
 }
 
-/** v1.3.8：统一树形分类浏览页，与侧栏共享层级导引线、开合文件夹图标与一键展收。 */
+/** v1.3.8 / v3.1.1：统一树形分类浏览页，与侧栏共享层级导引线、开合文件夹图标、一键展收与任意分类直建笔记。 */
 export function CategoryBrowser({
   notes,
   categories,
   activeCategory,
   onSelect,
+  onCreateNoteInCategory,
   onClose,
 }: CategoryBrowserProps) {
   const { t } = useTranslation();
@@ -151,6 +153,36 @@ export function CategoryBrowser({
               {node.totalCount}
             </span>
           </button>
+          {onCreateNoteInCategory && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(node.path);
+                onClose();
+                onCreateNoteInCategory(node.path);
+              }}
+              className="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg text-bamboo/75 hover:text-bamboo hover:bg-bamboo/12 active:scale-95 transition-all cursor-pointer"
+              title={`在「${node.name}」新建笔记`}
+              aria-label={`在「${node.name}」新建笔记`}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="12" y1="12" x2="12" y2="18" />
+                <line x1="9" y1="15" x2="15" y2="15" />
+              </svg>
+            </button>
+          )}
         </div>
         {hasChildren && isOpen ? (
           <div className="ml-[17px] pl-3 mt-0.5 mb-1 border-l border-bamboo/16 space-y-0.5">

@@ -997,6 +997,9 @@ class FloatingBubbleBridge(
   fun hapticFeedback(kind: String) {
     activity.performHaptic(kind)
   }
+
+  @JavascriptInterface
+  fun getMonetSeedHex(): String = activity.getMonetSeedHex()
 }
 
 /**
@@ -1380,6 +1383,36 @@ class MainActivity : TauriActivity() {
         "(function(){ try { if (typeof window.__sujiBiometricResult === 'function') window.__sujiBiometricResult($idJson, $ok, $reasonJson); } catch(e){} })()",
         null,
       )
+    }
+  }
+
+  /** v3.1.1：读取 Android 12+ 系统壁纸莫奈取色（system_accent1_600）；Android 11 及以下返回空串走前端默认竹青兜底。 */
+  @Volatile private var lastMonetSeedHex: String = ""
+
+  fun getMonetSeedHex(): String {
+    if (Build.VERSION.SDK_INT < 31) return ""
+    return try {
+      val colorInt = resources.getColor(android.R.color.system_accent1_600, theme)
+      String.format("#%06X", 0xFFFFFF and colorInt)
+    } catch (_: Throwable) {
+      ""
+    }
+  }
+
+  private fun notifyMonetSeedIfChanged() {
+    val current = getMonetSeedHex()
+    if (current.isEmpty() || current == lastMonetSeedHex) return
+    lastMonetSeedHex = current
+    val view = appWebView ?: return
+    val escaped = JSONObject.quote(current)
+    ui.post {
+      try {
+        view.evaluateJavascript(
+          "(function(){ try { window.dispatchEvent(new CustomEvent('suji-monet-changed', { detail: $escaped })); } catch (e) {} })()",
+          null
+        )
+      } catch (_: Throwable) {
+      }
     }
   }
 
@@ -2095,6 +2128,7 @@ class MainActivity : TauriActivity() {
     }
     injectStatusBarInset()
     dispatchPendingQuickNotesToJs()
+    notifyMonetSeedIfChanged()
   }
 
   private fun handleSystemBack(source: String) {

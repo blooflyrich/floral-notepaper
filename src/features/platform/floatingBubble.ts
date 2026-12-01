@@ -45,6 +45,7 @@ interface NativeFloatingBridge {
   authenticateBiometric?: (requestId: string, title: string, subtitle: string) => void;
   setSecureScreen?: (enabled: boolean) => void;
   hapticFeedback?: (kind: string) => void;
+  getMonetSeedHex?: () => string;
 }
 
 function getBridge(): NativeFloatingBridge | null {
@@ -248,6 +249,19 @@ export function triggerNativeHaptic(kind: "light" | "confirm" = "light"): void {
     getBridge()?.hapticFeedback?.(kind);
   } catch {
     // 桌面端静默忽略
+  }
+}
+
+/** v3.1.1：读取 Android 12+ 系统壁纸莫奈取色（#RRGGBB）；桌面端或旧版 Android 返回 null。 */
+export function getNativeMonetSeedHex(): string | null {
+  try {
+    const raw = getBridge()?.getMonetSeedHex?.();
+    if (typeof raw === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+      return raw.trim().toLowerCase();
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

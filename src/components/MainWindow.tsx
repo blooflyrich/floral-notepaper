@@ -213,6 +213,9 @@ import {
 import { AboutPanel, preloadAboutVersion } from "./AboutPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { VaultLockModal, type VaultModalMode } from "./VaultLockModal";
+import { MobileNoteActionSheet } from "./MobileNoteActionSheet";
+import { NotePrivacyPill } from "./NotePrivacyPill";
+import { refreshSystemMonetSeedHex, setCachedMonetSeedHex } from "../features/settings/monet";
 import { useMobileSwipeBack } from "../features/platform/useMobileSwipeBack";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -554,6 +557,8 @@ export function MainWindow({
     mode: VaultModalMode;
     contextHint?: string | null;
   } | null>(null);
+  const [mobileActionSheetNoteId, setMobileActionSheetNoteId] = useState<string | null>(null);
+  const [monetRevision, setMonetRevision] = useState(0);
   const [logoRipple, setLogoRipple] = useState(false);
   const vaultOpenRef = useRef(vaultOpen);
   vaultOpenRef.current = vaultOpen;
@@ -2536,6 +2541,7 @@ export function MainWindow({
       return true;
     }
     if (vaultModal) { setVaultModal(null); return true; }
+    if (mobileActionSheetNoteId) { setMobileActionSheetNoteId(null); return true; }
     if (imageEditSession) { setImageEditSession(null); return true; }
     if (posterNote) { setPosterNote(null); return true; }
     if (quickTagNoteId) { setQuickTagNoteId(null); return true; }
@@ -2730,13 +2736,18 @@ export function MainWindow({
 
   const handleQuickSelectPaperTheme = useCallback(
     (paperTheme: PaperThemeId) => {
-      const meta = getPaperThemeMeta(paperTheme);
-      applyTheme(meta.mode, paperTheme);
-      watchSystemTheme(meta.mode, paperTheme);
+      const currentThemeOpt = settingsConfig?.theme ?? "system";
+      const meta = getPaperThemeMeta(
+        paperTheme,
+        currentThemeOpt === "dark" ? "dark" : currentThemeOpt === "light" ? "light" : undefined,
+      );
+      const nextMode = meta.dynamic ? currentThemeOpt : meta.mode;
+      applyTheme(nextMode, paperTheme);
+      watchSystemTheme(nextMode, paperTheme);
       if (settingsConfig) {
         handleSettingsChange({
           ...settingsConfig,
-          theme: meta.mode,
+          theme: nextMode,
           paperTheme,
         });
       } else {
@@ -2744,7 +2755,7 @@ export function MainWindow({
           .then((cfg) =>
             handleSettingsChange({
               ...cfg,
-              theme: meta.mode,
+              theme: meta.dynamic ? cfg.theme : meta.mode,
               paperTheme,
             }),
           )
@@ -3014,17 +3025,26 @@ export function MainWindow({
     }
   };
 
-  const handleOpenNoteMenu = useCallback((event: MouseEvent<HTMLElement>, noteId: string) => {
-    event.preventDefault();
-    event.stopPropagation();
+  const handleOpenNoteMenu = useCallback(
+    (event: MouseEvent<HTMLElement>, noteId: string) => {
+      event.preventDefault();
+      event.stopPropagation();
 
-    setNoteMenuClosing(false);
-    setNoteMenu({
-      x: event.clientX,
-      y: event.clientY,
-      noteId,
-    });
-  }, []);
+      if (isMobile) {
+        setSwipedNoteId(null);
+        setMobileActionSheetNoteId(noteId);
+        return;
+      }
+
+      setNoteMenuClosing(false);
+      setNoteMenu({
+        x: event.clientX,
+        y: event.clientY,
+        noteId,
+      });
+    },
+    [isMobile],
+  );
 
   const handleExportNote = async (note: NoteMetadata) => {
     try {
@@ -3945,29 +3965,62 @@ export function MainWindow({
     if (recorder.error) showToast(recorder.error, "error");
   }, [recorder.error]);
 
+  /** v3.1.1：启动与切回前台时自动刷新系统莫奈壁纸色（Android 12+ / Windows DWM）。 */
+  useEffect(() => {
+    const syncMonet = (forcedSeed?: string) => {
+      if (forcedSeed) {
+        setCachedMonetSeedHex(forcedSeed);
+      }
+      const cfg = settingsConfigRef.current;
+      if (cfg?.paperTheme === "monet") {
+        applyTheme(cfg.theme, "monet", cfg.paperTexture);
+      }
+      setMonetRevision((v) => v + 1);
+    };
+    const refreshFromSystem = () => {
+      void refreshSystemMonetSeedHex().then((seed) => {
+        if (seed) syncMonet(seed);
+      });
+    };
+    refreshFromSystem();
+    const onMonetEvent = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (typeof detail === "string" && detail) {
+        syncMonet(detail);
+      }
+    };
+    window.addEventListener("suji-monet-changed", onMonetEvent);
+    window.addEventListener("focus", refreshFromSystem);
+    return () => {
+      window.removeEventListener("suji-monet-changed", onMonetEvent);
+      window.removeEventListener("focus", refreshFromSystem);
+    };
+  }, []);
+
   const mobileListScrollRef = useRef<HTMLDivElement>(null);
   const mobileListContentRef = useRef<HTMLDivElement>(null);
   useMobileRubberBand({
     enabled: isMobile && mobilePane === "list",
     scrollRef: mobileListScrollRef,
     contentRef: mobileListContentRef,
-    maxPull: vaultOpen ? 58 : 74,
-    deepPullThreshold: vaultOpen ? undefined : 44,
-    onTopPullProgress: (pullPx, armed) => {
+    maxPull: vaultOpen ? 58 : 104,
+    deepPullHintRawPx: 115,
+    deepPullTriggerRawPx: vaultOpen ? undefined : 320,
+    onTopPullProgress: (pullPx, armed, rawPx) => {
       const wrap = deepPullWrapRef.current;
       if (!wrap) return;
-      if (pullPx <= 6 || vaultOpenRef.current) {
+      if (rawPx <= 0 || vaultOpenRef.current) {
         wrap.style.opacity = "0";
         wrap.style.transform = "translate3d(-50%, -10px, 0) scale(0.92)";
         wrap.dataset.armed = "false";
         return;
       }
-      const ratio = Math.min(1, (pullPx - 6) / 38);
+      const ratio = Math.min(1, Math.max(0.18, (rawPx - 115) / (320 - 115)));
       wrap.style.opacity = String(ratio);
-      wrap.style.transform = `translate3d(-50%, ${Math.round(Math.min(16, pullPx * 0.24))}px, 0) scale(${(0.92 + 0.08 * ratio).toFixed(3)})`;
+      wrap.style.transform = `translate3d(-50%, ${Math.round(Math.min(26, pullPx * 0.34))}px, 0) scale(${(0.9 + 0.1 * ratio).toFixed(3)})`;
       wrap.dataset.armed = armed ? "true" : "false";
       if (deepPullTextRef.current) {
-        deepPullTextRef.current.textContent = armed ? "松手开启私密暗匣" : "继续下拉开启暗匣";
+        deepPullTextRef.current.textContent = armed ? "松手开启私密暗匣" : "继续深拉开启暗匣";
       }
       if (deepPullIconRef.current) {
         deepPullIconRef.current.textContent = armed ? "🔓" : "🔒";
@@ -3978,6 +4031,20 @@ export function MainWindow({
         void handleRequestOpenVault();
       }
     },
+  });
+
+  /** v3.1.1：移动端进入私密暗匣后，在暗匣列表页直接左滑跟手滑出并自动落锁。 */
+  useMobileSwipeBack({
+    enabled:
+      isMobile &&
+      mobilePane === "list" &&
+      vaultOpen &&
+      !visibleSidePanel &&
+      !visibleSubpage &&
+      !vaultModal &&
+      !mobileActionSheetNoteId,
+    panelRef: sidebarRef,
+    onClose: () => handleLockVault(false),
   });
 
   /** 两类笔记都能插入录音：普通笔记内联 <audio>，Markdown 笔记插入独立 HTML 块。 */
@@ -4781,7 +4848,7 @@ export function MainWindow({
 
   const handleTitleBarMouseDown = (event: MouseEvent<HTMLDivElement>) => {
     if (capabilities.mobile) return;
-    if ((event.target as HTMLElement).closest("button")) return;
+    if ((event.target as HTMLElement).closest("button, [data-no-window-drag]")) return;
     if (event.button !== 0) return;
     if (event.detail === 2) {
       toggleMaximize();
@@ -5281,9 +5348,12 @@ export function MainWindow({
             <>
               <div className="flex items-center gap-2.5 min-w-0">
                 <div
+                  data-no-window-drag="true"
                   className="relative flex items-center gap-2.5 select-none cursor-pointer"
                   title={isMobile ? undefined : "双击可开启或落锁私密暗匣（Ctrl+Shift+L）"}
-                  onDoubleClick={!isMobile ? () => {
+                  onMouseDown={!isMobile ? (e) => e.stopPropagation() : undefined}
+                  onDoubleClick={!isMobile ? (e) => {
+                    e.stopPropagation();
                     triggerLogoRipple();
                     void handleRequestOpenVault();
                   } : undefined}
@@ -5957,6 +6027,7 @@ export function MainWindow({
                   {vaultOpen ? (
                     <span className="text-bamboo font-medium">
                       暗匣 · {filteredNotes.length} 篇私密笔记
+                      {isMobile ? " · 左滑落锁" : ""}
                     </span>
                   ) : (
                     <>
@@ -6223,6 +6294,8 @@ export function MainWindow({
                     <NoteCardWall
                       notes={filteredNotes}
                       selectedId={selectedId}
+                      isMobile={isMobile}
+                      themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${monetRevision}`}
                       activeTags={activeTags}
                       imageBaseDir={imageBaseDir ?? undefined}
                       searchQuery={searchQuery}
@@ -6230,6 +6303,7 @@ export function MainWindow({
                       t={t}
                       onSelectNote={onSidebarSelectNote}
                       onOpenNoteMenu={handleOpenNoteMenu}
+                      onMobileLongPressNote={setMobileActionSheetNoteId}
                       onTogglePin={onSidebarTogglePin}
                       onTagClick={handleToggleTagFilter}
                       onClearTags={handleClearTags}
@@ -6247,7 +6321,7 @@ export function MainWindow({
                       isMobile={isMobile}
                       swipedNoteId={swipedNoteId}
                       onSwipeOpenChange={setSwipedNoteId}
-                      onTogglePin={onSidebarTogglePin}
+                      onTogglePin={vaultOpen && isMobile ? undefined : onSidebarTogglePin}
                       onRequestMoveCategory={onSidebarRequestMoveCategory}
                       onRequestDelete={onSidebarRequestDelete}
                       t={t}
@@ -6277,7 +6351,7 @@ export function MainWindow({
                         imageBaseDir={imageBaseDir ?? undefined}
                         swipedNoteId={swipedNoteId}
                         onSwipeOpenChange={setSwipedNoteId}
-                        onTogglePin={onSidebarTogglePin}
+                        onTogglePin={vaultOpen && isMobile ? undefined : onSidebarTogglePin}
                         onRequestMoveCategory={onSidebarRequestMoveCategory}
                         onRequestDelete={onSidebarRequestDelete}
                         t={t}
@@ -6306,6 +6380,7 @@ export function MainWindow({
                             return next;
                           });
                         }}
+                        onCreateNoteInCategory={(catPath) => void handleNewNote(undefined, catPath)}
                         onSubcategoryInputChange={setSubcategoryInputValue}
                         onCommitCreateSubcategory={(parentPath) =>
                           void handleCreateSubcategory(parentPath)
@@ -6365,7 +6440,7 @@ export function MainWindow({
                             isMobile={isMobile}
                             swipedOpen={swipedNoteId === note.id}
                             onSwipeOpenChange={setSwipedNoteId}
-                            onTogglePin={onSidebarTogglePin}
+                            onTogglePin={vaultOpen && isMobile ? undefined : onSidebarTogglePin}
                             onRequestMoveCategory={onSidebarRequestMoveCategory}
                             onRequestDelete={onSidebarRequestDelete}
                             t={t}
@@ -6797,6 +6872,15 @@ export function MainWindow({
                   </svg>
                 </button>
 
+                {selectedNote && !isExternal && (
+                  <NotePrivacyPill
+                    privacy={selectedNote.privacy ?? ""}
+                    isMobile={false}
+                    iconOnly
+                    onSelectPrivacy={(next) => handleSetNotePrivacy(selectedNote.id, next)}
+                  />
+                )}
+
                 {deleteConfirm ? (
                   <div
                     className={`flex items-center gap-1 ml-1 ${deleteExiting ? "animate-delete-confirm-exit" : "animate-delete-confirm"}`}
@@ -6990,6 +7074,13 @@ export function MainWindow({
                         <span>{t("main.pinned.badge", { defaultValue: "已置顶" })}</span>
                       </button>
                     </>
+                  )}
+                  {selectedNote && !isExternal && (
+                    <NotePrivacyPill
+                      privacy={selectedNote.privacy ?? ""}
+                      isMobile={isMobile}
+                      onSelectPrivacy={(next) => handleSetNotePrivacy(selectedNote.id, next)}
+                    />
                   )}
                 </div>
                 {selectedNote && !isExternal && (
@@ -7774,6 +7865,7 @@ export function MainWindow({
                     categories={categories}
                     activeCategory={activeCategory}
                     onSelect={selectActiveCategory}
+                    onCreateNoteInCategory={(catPath) => void handleNewNote(undefined, catPath)}
                     onClose={() => setCategoryBrowserOpen(false)}
                   />
                 )}
@@ -8127,6 +8219,23 @@ export function MainWindow({
           onRestoreOriginal={imageEditSession.hasOriginal ? handleImageEditorRestore : undefined}
         />
       )}
+
+      <MobileNoteActionSheet
+        note={
+          mobileActionSheetNoteId
+            ? (notes.find((n) => n.id === mobileActionSheetNoteId) ?? null)
+            : null
+        }
+        t={t}
+        onClose={() => setMobileActionSheetNoteId(null)}
+        onSetPrivacy={(noteId, privacy) => handleSetNotePrivacy(noteId, privacy)}
+        onTogglePin={(noteId) => void handleTogglePin(noteId)}
+        onOpenTags={(noteId) => setQuickTagNoteId(noteId)}
+        onRequestMoveCategory={(noteId) => setMobileMoveCategoryNoteId(noteId)}
+        onOpenPoster={(note) => void handleOpenPosterForNote(note)}
+        onExportNote={(note) => void handleExportNote(note)}
+        onDeleteNote={(noteId) => void handleDeleteNote(noteId)}
+      />
 
       {vaultModal && (
         <VaultLockModal

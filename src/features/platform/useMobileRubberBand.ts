@@ -6,28 +6,31 @@ interface MobileRubberBandOptions {
   enabled: boolean;
   scrollRef: RefObject<HTMLElement | null>;
   contentRef: RefObject<HTMLElement | null>;
-  /** 最大阻尼拉出像素（默认 58px，苹果标准回弹手感；开启深拉暗匣时建议 74px） */
+  /** 最大阻尼拉出像素（默认 58px，苹果标准回弹手感；开启深拉暗匣时建议 104px） */
   maxPull?: number;
-  /** v3.1.0：顶部深拉越界触发私密暗匣的阻尼像素阈值（设置后启用，如 44px） */
-  deepPullThreshold?: number;
-  /** 顶部下拉进度回调（直接驱动 DOM 指示器，零 React 重渲染） */
-  onTopPullProgress?: (pullPx: number, armed: boolean) => void;
+  /** v3.1.1：二段阻尼暗门——手指原始下拉超过此距离后才浮现暗匣提示，轻拉完全静默无干扰 */
+  deepPullHintRawPx?: number;
+  /** v3.1.1：二段阻尼暗门——手指原始下拉必须达到此深度（如 320px ≈ 40% 屏高）才武装开启暗匣 */
+  deepPullTriggerRawPx?: number;
+  /** 顶部下拉进度回调（pullPx=阻尼位、rawPx=原始下拉距离、armed=是否已武装） */
+  onTopPullProgress?: (pullPx: number, armed: boolean, rawPx: number) => void;
   /** 松手且越过深拉阈值时触发（如唤起指纹/PIN 暗匣锁） */
   onDeepPullTrigger?: () => void;
 }
 
 /**
- * v3.0.0 / v3.1.0 移动端瀑布流 / 笔记列表顶部与底部纯手感阻尼回弹 + 顶部深拉越界开启暗匣：
- * - 纯 GPU `translate3d(0, pullY, 0)`，零 React 逐帧重渲染，轻拉仍是纯手感回弹；
- * - 苹果对数阻尼曲线 `d * 0.52 * max / (max + d * 0.52)`，松手 340ms 丝滑回弹并释放 will-change；
- * - 顶部深拉越过 `deepPullThreshold` 时触发轻量触感震动并点亮暗匣印锁，松手即唤起暗匣。
+ * v3.0.0 / v3.1.1 移动端瀑布流 / 笔记列表顶部与底部纯手感阻尼回弹 + 二段深拉暗门：
+ * - 纯 GPU `translate3d(0, pullY, 0)`，零 React 逐帧重渲染；
+ * - 轻拉（rawPx < deepPullHintRawPx）保持纯粹苹果弹性回弹，绝不误闪暗匣提示；
+ * - 刻意深拉越过 deepPullTriggerRawPx（~320px）时轻震武装，松手即唤起暗匣。
  */
 export function useMobileRubberBand({
   enabled,
   scrollRef,
   contentRef,
   maxPull = 58,
-  deepPullThreshold,
+  deepPullHintRawPx = 115,
+  deepPullTriggerRawPx,
   onTopPullProgress,
   onDeepPullTrigger,
 }: MobileRubberBandOptions): void {
@@ -144,7 +147,7 @@ export function useMobileRubberBand({
         boundaryAnchorY = null;
         if (deepArmed || currentPull > 0) {
           deepArmed = false;
-          onProgressRef.current?.(0, false);
+          onProgressRef.current?.(0, false, 0);
         }
         if (currentPull !== 0) {
           currentPull = 0;
@@ -155,18 +158,18 @@ export function useMobileRubberBand({
 
       if (e.cancelable) e.preventDefault();
       const abs = Math.abs(rawOver);
-      const damped = (abs * 0.52 * maxPull) / (maxPull + abs * 0.52);
+      const damped = (abs * 0.48 * maxPull) / (maxPull + abs * 0.48);
       currentPull = boundaryDir === 1 ? damped : -damped;
       contentEl.style.willChange = "transform";
       contentEl.style.transform = `translate3d(0, ${currentPull.toFixed(2)}px, 0)`;
 
-      if (boundaryDir === 1 && deepPullThreshold && deepPullThreshold > 0) {
-        const nextArmed = damped >= deepPullThreshold;
+      if (boundaryDir === 1 && deepPullTriggerRawPx && deepPullTriggerRawPx > 0) {
+        const nextArmed = abs >= deepPullTriggerRawPx;
         if (nextArmed && !deepArmed) {
           triggerNativeHaptic("light");
         }
         deepArmed = nextArmed;
-        onProgressRef.current?.(damped, nextArmed);
+        onProgressRef.current?.(damped, nextArmed, abs >= deepPullHintRawPx ? abs : 0);
       }
     };
 
@@ -178,7 +181,7 @@ export function useMobileRubberBand({
       boundaryDir = 0;
       boundaryAnchorY = null;
       deepArmed = false;
-      onProgressRef.current?.(0, false);
+      onProgressRef.current?.(0, false, 0);
       if (Math.abs(currentPull) < 0.25) {
         currentPull = 0;
         resetStylesImmediately();
@@ -207,12 +210,12 @@ export function useMobileRubberBand({
 
     return () => {
       clearCleanupTimer();
-      onProgressRef.current?.(0, false);
+      onProgressRef.current?.(0, false, 0);
       scrollEl.removeEventListener("touchstart", onTouchStart);
       scrollEl.removeEventListener("touchmove", onTouchMove);
       scrollEl.removeEventListener("touchend", finishPull);
       scrollEl.removeEventListener("touchcancel", finishPull);
       resetStylesImmediately();
     };
-  }, [enabled, scrollRef, contentRef, maxPull, deepPullThreshold]);
+  }, [enabled, scrollRef, contentRef, maxPull, deepPullHintRawPx, deepPullTriggerRawPx]);
 }

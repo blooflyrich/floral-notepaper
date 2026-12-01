@@ -1,11 +1,20 @@
 import type { PaperTexture, PaperThemeId, ThemeOption } from "./types";
 import { syncFloatingCardTheme, syncNativeThemeMode } from "../platform/floatingBubble";
+import {
+  buildOrientalMonetPalette,
+  getCachedMonetSeedHex,
+  parseHexRgb,
+  rgbToHsl,
+  hslToRgb,
+} from "./monet";
 
 export interface PaperThemeMeta {
   id: PaperThemeId;
   name: string;
   subtitle: string;
   mode: "light" | "dark";
+  /** 是否自动随日夜与系统壁纸动态取色（莫奈主题） */
+  dynamic?: boolean;
   paper: string;
   paperWarm: string;
   paperDeep: string;
@@ -16,7 +25,7 @@ export interface PaperThemeMeta {
   cloud: string;
 }
 
-/** v1.7.0 五套精选东方纸色主题（3 浅 2 深），全端与桌面磁贴/Android 悬浮窗联动。 */
+/** v1.7.0 / v3.1.1：五套东方宣纸 + 第 6 套「莫奈（跟随壁纸）」动态纸色，全端与悬浮窗/桌面磁贴联动。 */
 export const PAPER_THEMES: readonly PaperThemeMeta[] = [
   {
     id: "xuan",
@@ -88,11 +97,40 @@ export const PAPER_THEMES: readonly PaperThemeMeta[] = [
     accentMist: "#192c21",
     cloud: "#131517",
   },
+  {
+    id: "monet",
+    name: "莫奈",
+    subtitle: "随壁纸日夜",
+    mode: "light",
+    dynamic: true,
+    paper: "#f4f5f2",
+    paperWarm: "#eaece7",
+    paperDeep: "#dce0d8",
+    ink: "#1a1c19",
+    inkSoft: "#3d423c",
+    accent: "#2d5a3d",
+    accentMist: "#e5ede7",
+    cloud: "#fcfdfb",
+  },
 ] as const;
 
 const PAPER_THEME_MAP = new Map<PaperThemeId, PaperThemeMeta>(
   PAPER_THEMES.map((item) => [item.id, item]),
 );
+
+const MONET_CSS_VAR_NAMES = [
+  "--color-paper",
+  "--color-paper-warm",
+  "--color-paper-deep",
+  "--color-ink",
+  "--color-ink-soft",
+  "--color-ink-faint",
+  "--color-ink-ghost",
+  "--color-bamboo",
+  "--color-bamboo-light",
+  "--color-bamboo-mist",
+  "--color-cloud",
+] as const;
 
 export function normalizePaperTheme(value?: string | null): PaperThemeId {
   if (value && PAPER_THEME_MAP.has(value as PaperThemeId)) {
@@ -101,8 +139,52 @@ export function normalizePaperTheme(value?: string | null): PaperThemeId {
   return "xuan";
 }
 
-export function getPaperThemeMeta(id?: string | null): PaperThemeMeta {
-  return PAPER_THEME_MAP.get(normalizePaperTheme(id)) ?? PAPER_THEMES[0];
+function getCurrentResolvedModeFallback(): "light" | "dark" {
+  if (typeof document !== "undefined") {
+    const attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "dark" || attr === "light") return attr;
+  }
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
+}
+
+export function getPaperThemeMeta(
+  id?: string | null,
+  preferredMode?: "light" | "dark",
+): PaperThemeMeta {
+  const normalized = normalizePaperTheme(id);
+  if (normalized === "monet") {
+    const mode = preferredMode ?? getCurrentResolvedModeFallback();
+    const p = buildOrientalMonetPalette(getCachedMonetSeedHex(), mode);
+    return {
+      id: "monet",
+      name: "莫奈",
+      subtitle: mode === "dark" ? "墨韵随壁纸" : "彩宣随壁纸",
+      mode,
+      dynamic: true,
+      paper: p.paper,
+      paperWarm: p.paperWarm,
+      paperDeep: p.paperDeep,
+      ink: p.ink,
+      inkSoft: p.inkSoft,
+      accent: p.bamboo,
+      accentMist: p.bambooMist,
+      cloud: p.cloud,
+    };
+  }
+  return PAPER_THEME_MAP.get(normalized) ?? PAPER_THEMES[0];
+}
+
+/** 读取当前生效主题主色（供液态玻璃无封面卡片和谐棱镜折射使用）。 */
+export function getActiveAccentHex(): string {
+  if (typeof document !== "undefined") {
+    const paperId = document.documentElement.getAttribute("data-paper-theme");
+    const mode = getCurrentResolvedModeFallback();
+    return getPaperThemeMeta(paperId, mode).accent;
+  }
+  return "#2d5a3d";
 }
 
 function resolveMode(option: ThemeOption): "light" | "dark" {
@@ -120,7 +202,11 @@ export function resolvePaperThemeForMode(
   paperTheme?: PaperThemeId | string,
 ): { resolvedMode: "light" | "dark"; resolvedPaper: PaperThemeId } {
   const resolvedMode = resolveMode(option);
-  const meta = getPaperThemeMeta(paperTheme);
+  const normalized = normalizePaperTheme(paperTheme);
+  if (normalized === "monet") {
+    return { resolvedMode, resolvedPaper: "monet" };
+  }
+  const meta = getPaperThemeMeta(normalized, resolvedMode);
   if (meta.mode === resolvedMode) {
     return { resolvedMode, resolvedPaper: meta.id };
   }
@@ -176,8 +262,43 @@ export function applyTheme(
     "xuan";
   const normalizedPaper = normalizePaperTheme(storedPaper);
   const { resolvedMode, resolvedPaper } = resolvePaperThemeForMode(option, normalizedPaper);
-  const meta = getPaperThemeMeta(resolvedPaper);
+  const meta = getPaperThemeMeta(resolvedPaper, resolvedMode);
   applyPaperTexture(paperTexture);
+
+  // 写入或清理「彩笺莫奈」动态 CSS 变量，并为全部 6 套纸色同步液态玻璃棱镜折射三色。
+  if (resolvedPaper === "monet") {
+    const p = buildOrientalMonetPalette(getCachedMonetSeedHex(), resolvedMode);
+    root.style.setProperty("--color-paper", p.paper);
+    root.style.setProperty("--color-paper-warm", p.paperWarm);
+    root.style.setProperty("--color-paper-deep", p.paperDeep);
+    root.style.setProperty("--color-ink", p.ink);
+    root.style.setProperty("--color-ink-soft", p.inkSoft);
+    root.style.setProperty("--color-ink-faint", p.inkFaint);
+    root.style.setProperty("--color-ink-ghost", p.inkGhost);
+    root.style.setProperty("--color-bamboo", p.bamboo);
+    root.style.setProperty("--color-bamboo-light", p.bambooLight);
+    root.style.setProperty("--color-bamboo-mist", p.bambooMist);
+    root.style.setProperty("--color-cloud", p.cloud);
+    root.style.setProperty("--suji-accent-rgb", p.accentRgb);
+    root.style.setProperty("--suji-prism-warm-rgb", p.prismWarmRgb);
+    root.style.setProperty("--suji-prism-cool-rgb", p.prismCoolRgb);
+    try {
+      localStorage.setItem("suji-monet-paper-hex", p.paper);
+    } catch {
+      // 忽略异常
+    }
+  } else {
+    for (const varName of MONET_CSS_VAR_NAMES) {
+      root.style.removeProperty(varName);
+    }
+    const [ar, ag, ab] = parseHexRgb(meta.accent);
+    const [ah, as, al] = rgbToHsl(ar, ag, ab);
+    const [wr, wg, wb] = hslToRgb((ah + 28) % 360, Math.min(56, as + 8), resolvedMode === "dark" ? 62 : 50);
+    const [cr, cg, cb] = hslToRgb((ah + 332) % 360, Math.min(56, as + 8), resolvedMode === "dark" ? 60 : Math.max(44, al + 6));
+    root.style.setProperty("--suji-accent-rgb", `${ar}, ${ag}, ${ab}`);
+    root.style.setProperty("--suji-prism-warm-rgb", `${wr}, ${wg}, ${wb}`);
+    root.style.setProperty("--suji-prism-cool-rgb", `${cr}, ${cg}, ${cb}`);
+  }
 
   try {
     localStorage.setItem("theme-option", option);
@@ -212,7 +333,7 @@ export function applyTheme(
     inkSoft: meta.inkSoft,
     accent: meta.accent,
     accentMist: meta.accentMist,
-    isDark: meta.mode === "dark",
+    isDark: resolvedMode === "dark",
   });
   syncNativeThemeMode(option);
 }

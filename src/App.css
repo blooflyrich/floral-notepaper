@@ -1453,51 +1453,51 @@ input::placeholder {
     0 10px 24px -6px rgba(0, 0, 0, 0.54);
 }
 
-/* v3.1.0：方案 A「饱满水滴凸面 · 4 层光学液态玻璃（Liquid Glass）」
-   ① 顶部曲面高光冠 (::before) ② 下沿厚玻璃内倒角 (inset 亮/暗双棱)
-   ③ 34–48% 通透渐变玻璃体 + blur(12px) saturate(1.85) ④ 饱满悬浮双层投影 + 淡竹青焦散 + 按压压陷回弹 */
+/* v3.1.0 / v3.1.1：方案 A + 莫奈路线 3「饱满水滴凸面 · 4 层光学液态玻璃 + 棱镜色彩折射（含无图卡片）」
+   ① 顶部曲面高光冠 + 天光暖棱镜 (::before) ② 下沿厚玻璃内倒角 + 彩色焦散折射光池 (::after)
+   ③ 34–48% 通透渐变玻璃体 + blur(12px) saturate(1.85) ④ 饱满悬浮双层投影 + 单卡莫奈折射焦散 + 按压压陷回弹 */
 :root[data-card-glass="on"] .floral-apple-card {
   position: relative;
   background: linear-gradient(
     156deg,
-    rgba(255, 255, 255, 0.62) 0%,
+    rgba(255, 255, 255, 0.64) 0%,
     rgba(255, 255, 255, 0.36) 48%,
-    rgba(255, 255, 255, 0.48) 100%
+    rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.065) 100%
   );
-  backdrop-filter: blur(12px) saturate(1.8);
-  -webkit-backdrop-filter: blur(12px) saturate(1.8);
-  border: 1px solid rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(12px) saturate(1.85);
+  -webkit-backdrop-filter: blur(12px) saturate(1.85);
+  border: 1px solid rgba(255, 255, 255, 0.86);
   box-shadow:
-    inset 0 2px 3px rgba(255, 255, 255, 0.95),
+    inset 0 2px 3px rgba(255, 255, 255, 0.96),
     inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 1px 0 2px rgba(255, 255, 255, 0.6),
-    inset 0 -3px 6px rgba(28, 72, 48, 0.11),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.64),
-    0 2px 4px rgba(20, 46, 32, 0.11),
-    0 12px 24px -8px rgba(20, 46, 32, 0.17),
-    0 5px 14px -4px color-mix(in srgb, var(--color-bamboo) 16%, transparent);
+    inset 1px 0 2px rgba(255, 255, 255, 0.64),
+    inset 0 -3px 6px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.14),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.68),
+    0 2px 4px rgba(20, 32, 28, 0.1),
+    0 12px 24px -8px rgba(20, 32, 28, 0.16),
+    0 6px 16px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.19);
 }
 :root[data-card-glass="on"] .floral-wall-card.floral-apple-card {
   position: relative;
   border-radius: 22px;
   background: linear-gradient(
     156deg,
-    rgba(255, 255, 255, 0.64) 0%,
-    rgba(255, 255, 255, 0.34) 46%,
-    rgba(255, 255, 255, 0.48) 100%
+    rgba(255, 255, 255, 0.66) 0%,
+    rgba(255, 255, 255, 0.33) 46%,
+    rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.085) 100%
   );
-  backdrop-filter: blur(12px) saturate(1.85);
-  -webkit-backdrop-filter: blur(12px) saturate(1.85);
-  border: 1px solid rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px) saturate(1.9);
+  -webkit-backdrop-filter: blur(12px) saturate(1.9);
+  border: 1px solid rgba(255, 255, 255, 0.9);
   box-shadow:
     inset 0 2px 3.5px rgba(255, 255, 255, 0.98),
     inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 1.5px 0 2.5px rgba(255, 255, 255, 0.68),
-    inset 0 -4px 7px rgba(28, 72, 48, 0.13),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.72),
-    0 2px 4px rgba(20, 46, 32, 0.13),
-    0 14px 28px -8px rgba(20, 46, 32, 0.2),
-    0 6px 16px -4px color-mix(in srgb, var(--color-bamboo) 20%, transparent);
+    inset 1.5px 0 2.5px rgba(255, 255, 255, 0.7),
+    inset 0 -4px 8px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.17),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.76),
+    0 2px 4px rgba(20, 32, 28, 0.12),
+    0 14px 28px -8px rgba(20, 32, 28, 0.19),
+    0 8px 20px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.25);
   transition:
     transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -1512,26 +1512,52 @@ input::placeholder {
   z-index: 2;
   background:
     radial-gradient(
-      ellipse 94% 40% at 28% -4%,
-      rgba(255, 255, 255, 0.9) 0%,
-      rgba(255, 255, 255, 0.3) 44%,
+      ellipse 92% 40% at 26% -4%,
+      rgba(255, 255, 255, 0.92) 0%,
+      rgba(255, 255, 255, 0.32) 44%,
       transparent 72%
+    ),
+    radial-gradient(
+      ellipse 62% 28% at 88% 4%,
+      rgba(var(--suji-prism-warm-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.11) 0%,
+      transparent 70%
     ),
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.56) 0%,
+      rgba(255, 255, 255, 0.54) 0%,
       rgba(255, 255, 255, 0) 24%,
-      rgba(28, 72, 48, 0.03) 84%,
-      rgba(28, 72, 48, 0.11) 100%
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.04) 80%,
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.14) 100%
+    );
+}
+/* 底部弯曲玻璃棱镜折射光池：无论有无封面主图，卡片底缘均流淌柔和双色折射微光 */
+:root[data-card-glass="on"] .floral-wall-card.floral-apple-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(
+      ellipse 78% 36% at 76% 104%,
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.22) 0%,
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.07) 48%,
+      transparent 76%
+    ),
+    radial-gradient(
+      ellipse 56% 28% at 18% 102%,
+      rgba(var(--suji-prism-cool-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.14) 0%,
+      transparent 72%
     );
 }
 :root[data-card-glass="on"] .floral-wall-card.floral-apple-card:active {
   transform: scale(0.975) translateY(1px);
   box-shadow:
     inset 0 1.5px 2px rgba(255, 255, 255, 0.92),
-    inset 0 -2px 4px rgba(28, 72, 48, 0.15),
-    0 1px 2px rgba(20, 46, 32, 0.14),
-    0 6px 14px -4px rgba(20, 46, 32, 0.18);
+    inset 0 -2px 4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.19),
+    0 1px 2px rgba(20, 32, 28, 0.14),
+    0 6px 14px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.22);
 }
 :root[data-theme="dark"][data-card-glass="on"] .floral-apple-card,
 :root[data-theme="dark"][data-card-glass="on"] .floral-wall-card.floral-apple-card {
@@ -1539,26 +1565,31 @@ input::placeholder {
     156deg,
     rgba(255, 255, 255, 0.16) 0%,
     rgba(255, 255, 255, 0.055) 48%,
-    rgba(255, 255, 255, 0.1) 100%
+    rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.13) 100%
   );
-  backdrop-filter: blur(16px) saturate(1.6);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  backdrop-filter: blur(16px) saturate(1.7);
+  -webkit-backdrop-filter: blur(16px) saturate(1.7);
   border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
     inset 0 2px 3px rgba(255, 255, 255, 0.24),
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    inset 0 -4px 7px rgba(0, 0, 0, 0.42),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -4px 8px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
     0 2px 6px rgba(0, 0, 0, 0.44),
     0 14px 30px -8px rgba(0, 0, 0, 0.62),
-    0 6px 16px -4px color-mix(in srgb, var(--color-bamboo) 24%, transparent);
+    0 8px 20px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.28);
 }
 :root[data-theme="dark"][data-card-glass="on"] .floral-wall-card.floral-apple-card::before {
   background:
     radial-gradient(
-      ellipse 94% 40% at 28% -4%,
-      rgba(255, 255, 255, 0.22) 0%,
+      ellipse 92% 40% at 26% -4%,
+      rgba(255, 255, 255, 0.24) 0%,
       rgba(255, 255, 255, 0.06) 44%,
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 60% 26% at 86% 6%,
+      rgba(var(--suji-prism-warm-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.14) 0%,
       transparent 72%
     ),
     linear-gradient(
@@ -1566,7 +1597,21 @@ input::placeholder {
       rgba(255, 255, 255, 0.14) 0%,
       rgba(255, 255, 255, 0) 26%,
       rgba(0, 0, 0, 0.16) 86%,
-      rgba(0, 0, 0, 0.3) 100%
+      rgba(0, 0, 0, 0.28) 100%
+    );
+}
+:root[data-theme="dark"][data-card-glass="on"] .floral-wall-card.floral-apple-card::after {
+  background:
+    radial-gradient(
+      ellipse 78% 38% at 76% 104%,
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.27) 0%,
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.08) 50%,
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 56% 28% at 18% 102%,
+      rgba(var(--suji-prism-cool-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.18) 0%,
+      transparent 74%
     );
 }
 /* 移动端设置/关于抽屉滑入期禁用单卡毛玻璃，避免滑出时多余逐帧重绘 */
@@ -1574,7 +1619,8 @@ input::placeholder {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-.floral-mobile .floral-side-panel .floral-apple-card::before {
+.floral-mobile .floral-side-panel .floral-apple-card::before,
+.floral-mobile .floral-side-panel .floral-apple-card::after {
   display: none;
 }
 
