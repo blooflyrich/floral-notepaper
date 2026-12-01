@@ -221,6 +221,7 @@ mod tests {
                 deleted_at: 0,
                 pinned: false,
                 tags: vec!["复盘".into()],
+                privacy: String::new(),
             },
             base_content: Some("旧正文".into()),
         };

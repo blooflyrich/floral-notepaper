@@ -67,11 +67,16 @@ const WallCard = memo(function WallCard({
     setImgFailed(false);
   }, [coverUrl]);
 
+  const isMasked = note.privacy === "masked";
+  const isVaultNote = note.privacy === "vault";
   const previewText =
     displayPreview(snippetOverride ?? note.preview) ||
     (note.hasAudio ? "语音记录" : t("common.blankNote", { defaultValue: "空白笔记" }));
-  const showCover = Boolean(coverUrl && !imgFailed);
-  const isVoiceOnlyCard = Boolean(note.hasAudio && !showCover && !displayPreview(snippetOverride ?? note.preview));
+  // v3.1.0：层级 A 防窥遮罩笔记绝不展示封面图与正文摘要，防止恢复码/密码截图在瀑布流暴露。
+  const showCover = Boolean(!isMasked && coverUrl && !imgFailed);
+  const isVoiceOnlyCard = Boolean(
+    !isMasked && note.hasAudio && !showCover && !displayPreview(snippetOverride ?? note.preview),
+  );
   const tags = note.tags ?? [];
   const visibleTags = tags.slice(0, 3);
   const extraTagCount = Math.max(0, tags.length - visibleTags.length);
@@ -151,7 +156,31 @@ const WallCard = memo(function WallCard({
           </button>
         </div>
 
-        {isVoiceOnlyCard ? (
+        {isMasked ? (
+          <div className="suji-masked-seal my-1 px-2.5 py-3 rounded-xl flex flex-col items-center justify-center gap-1 text-center select-none">
+            <span className="w-6 h-6 rounded-full bg-bamboo-mist/90 text-bamboo flex items-center justify-center">
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+            </span>
+            <span className="text-[10.5px] font-body font-medium text-bamboo/90">
+              私密内容已隐藏
+            </span>
+            <span className="text-[9.5px] font-body text-ink-ghost">
+              点开查看完整笔记
+            </span>
+          </div>
+        ) : isVoiceOnlyCard ? (
           <div className="my-1 px-2.5 py-2 rounded-xl bg-bamboo-mist/55 border border-bamboo/15 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-bamboo/90 text-cloud flex items-center justify-center shrink-0">
               <svg width="10" height="10" viewBox="0 0 14 14" fill="currentColor" className="translate-x-[0.5px]">
@@ -212,7 +241,28 @@ const WallCard = memo(function WallCard({
         <div className="flex items-center justify-between gap-1 pt-1 mt-0.5 border-t border-paper-deep/30 text-[9.5px] font-mono text-ink-ghost">
           <div className="flex items-center gap-1 min-w-0">
             <span className="tabular-nums shrink-0">{formatShortDate(note.updatedAt)}</span>
-            {note.hasAudio ? (
+            {isMasked || isVaultNote ? (
+              <span
+                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/90 text-bamboo font-body text-[9px] shrink-0"
+                title={isVaultNote ? "位于私密暗匣" : "列表防窥遮罩"}
+              >
+                <svg
+                  width="8"
+                  height="8"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="4" y="11" width="16" height="10" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                </svg>
+                <span>{isVaultNote ? "暗匣" : "防窥"}</span>
+              </span>
+            ) : null}
+            {note.hasAudio && !isMasked ? (
               <span
                 className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/85 text-bamboo font-body text-[9px] shrink-0"
                 title="包含语音录音"

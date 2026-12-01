@@ -41,6 +41,10 @@ interface NativeFloatingBridge {
     isDark: boolean,
   ) => void;
   setThemeMode?: (mode: string) => void;
+  isBiometricAvailable?: () => boolean;
+  authenticateBiometric?: (requestId: string, title: string, subtitle: string) => void;
+  setSecureScreen?: (enabled: boolean) => void;
+  hapticFeedback?: (kind: string) => void;
 }
 
 function getBridge(): NativeFloatingBridge | null {
@@ -168,6 +172,82 @@ export function syncNativeThemeMode(mode: "light" | "dark" | "system"): void {
     getBridge()?.setThemeMode?.(mode);
   } catch {
     // 忽略旧端或桌面端无此方法的异常
+  }
+}
+
+/** v3.1.0：检测 Android 设备是否可用系统指纹 / 面容生物识别。 */
+export function isNativeBiometricAvailable(): boolean {
+  try {
+    return Boolean(getBridge()?.isBiometricAvailable?.());
+  } catch {
+    return false;
+  }
+}
+
+const pendingBiometricResolvers = new Map<
+  string,
+  (result: { ok: boolean; reason?: string }) => void
+>();
+let biometricSeq = 0;
+
+if (typeof window !== "undefined") {
+  (
+    window as Window & {
+      __sujiBiometricResult?: (requestId: string, ok: boolean, reason: string) => void;
+    }
+  ).__sujiBiometricResult = (requestId: string, ok: boolean, reason: string) => {
+    const resolver = pendingBiometricResolvers.get(requestId);
+    if (!resolver) return;
+    pendingBiometricResolvers.delete(requestId);
+    resolver({ ok: Boolean(ok), reason: reason || undefined });
+  };
+}
+
+/** v3.1.0：调起 Android 原生系统指纹 / 面容验证对话框（桌面端或不支持设备立即返回 unavailable）。 */
+export function requestNativeBiometricAuth(
+  title = "开启素记暗匣",
+  subtitle = "验证指纹或面容以查看私密笔记",
+): Promise<{ ok: boolean; reason?: string }> {
+  const bridge = getBridge();
+  if (!bridge?.authenticateBiometric || !isNativeBiometricAvailable()) {
+    return Promise.resolve({ ok: false, reason: "unavailable" });
+  }
+  const requestId = `bio-${Date.now()}-${++biometricSeq}`;
+  return new Promise((resolve) => {
+    const timeout = window.setTimeout(() => {
+      if (pendingBiometricResolvers.delete(requestId)) {
+        resolve({ ok: false, reason: "timeout" });
+      }
+    }, 60_000);
+    pendingBiometricResolvers.set(requestId, (result) => {
+      window.clearTimeout(timeout);
+      resolve(result);
+    });
+    try {
+      bridge.authenticateBiometric?.(requestId, title, subtitle);
+    } catch {
+      window.clearTimeout(timeout);
+      pendingBiometricResolvers.delete(requestId);
+      resolve({ ok: false, reason: "bridge_error" });
+    }
+  });
+}
+
+/** v3.1.0：控制 Android FLAG_SECURE（在私密暗匣或私密笔记内防截屏、防多任务缩略图泄露）。 */
+export function setNativeSecureScreen(enabled: boolean): void {
+  try {
+    getBridge()?.setSecureScreen?.(enabled);
+  } catch {
+    // 桌面端或旧端静默忽略
+  }
+}
+
+/** v3.1.0：触发 Android 轻量触感震动反馈（如深拉瀑布流越界开启暗匣、长按 Logo 暗门）。 */
+export function triggerNativeHaptic(kind: "light" | "confirm" = "light"): void {
+  try {
+    getBridge()?.hapticFeedback?.(kind);
+  } catch {
+    // 桌面端静默忽略
   }
 }
 

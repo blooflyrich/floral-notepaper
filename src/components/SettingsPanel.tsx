@@ -55,9 +55,20 @@ interface SettingsPanelProps {
   onChange: (config: AppConfig) => void;
   onMigrateDataDir: () => void;
   onClose: () => void;
+  vaultCount?: number;
+  onRequestOpenVault?: () => void;
+  onRequestSetupOrChangePin?: () => void;
 }
 
-export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: SettingsPanelProps) {
+export function SettingsPanel({
+  config,
+  onChange,
+  onMigrateDataDir,
+  onClose,
+  vaultCount = 0,
+  onRequestOpenVault,
+  onRequestSetupOrChangePin,
+}: SettingsPanelProps) {
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
   const [floatingEnabled, setFloatingEnabled] = useState(() => isFloatingBubbleEnabled());
@@ -848,7 +859,62 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           </section>
         )}
 
-        {/* 五、同步、备份与存储 */}
+        {/* 五、私密防窥与暗匣 */}
+        <section className="floral-apple-card rounded-2xl p-3.5 space-y-2.5">
+          <SectionHeader
+            title="私密防窥与暗匣"
+            subtitle="列表防窥遮罩 + 暗匣隐身锁 · 跨端自动同步隐私态"
+          />
+          <ToggleRow
+            label="在顶栏显示暗匣快捷图标"
+            checked={Boolean(config.showVaultTopbarButton)}
+            onChange={(checked) => setConfigValue("showVaultTopbarButton", checked)}
+          />
+          <p className="text-[10.5px] leading-relaxed text-ink-ghost px-0.5">
+            {capabilities.mobile
+              ? "默认隐藏保持极简无痕：可在瀑布流顶部深拉越界，或长按左上角「素记」图标呼出指纹 / PIN 暗匣。"
+              : "默认隐藏保持极简无痕：可双击左上角「素记」图标，或按 Ctrl+Shift+L 呼出 PIN 暗匣。"}
+          </p>
+          <div className="pt-2 border-t border-paper-deep/25 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-medium text-ink-soft">
+                暗匣安全锁（当前已收纳 {vaultCount} 篇）
+              </div>
+              <p className="text-[10px] leading-snug text-ink-ghost mt-0.5">
+                {config.vaultPinHash
+                  ? capabilities.mobile
+                    ? "已设独立 PIN 码，手机端支持指纹 / 面容一键解锁，切后台自动落锁并防截屏。"
+                    : "已设独立 PIN 码，开启暗匣需验证 PIN 码。"
+                  : "尚未设置 PIN 码；首次开启暗匣或移入私密笔记时会引导设置 4–6 位数字 PIN。"}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onRequestSetupOrChangePin && (
+                <button
+                  type="button"
+                  onClick={() => onRequestSetupOrChangePin()}
+                  className="h-7 px-2.5 rounded-lg border border-paper-deep/60 text-[10.5px] text-ink-soft hover:text-bamboo hover:border-bamboo/40 cursor-pointer transition-colors"
+                >
+                  {config.vaultPinHash ? "修改 PIN" : "设置 PIN"}
+                </button>
+              )}
+              {onRequestOpenVault && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onRequestOpenVault();
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-bamboo text-cloud text-[10.5px] font-medium hover:bg-bamboo-light cursor-pointer transition-colors"
+                >
+                  开启暗匣
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* 六、同步、备份与存储 */}
         <section className="floral-apple-card rounded-2xl p-3.5 space-y-3">
           <SectionHeader
             title="同步、备份与存储"

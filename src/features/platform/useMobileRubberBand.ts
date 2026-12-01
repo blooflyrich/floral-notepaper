@@ -1,26 +1,41 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
+import { triggerNativeHaptic } from "./floatingBubble";
 
 interface MobileRubberBandOptions {
   enabled: boolean;
   scrollRef: RefObject<HTMLElement | null>;
   contentRef: RefObject<HTMLElement | null>;
-  /** 最大阻尼拉出像素（默认 58px，苹果标准回弹手感） */
+  /** 最大阻尼拉出像素（默认 58px，苹果标准回弹手感；开启深拉暗匣时建议 74px） */
   maxPull?: number;
+  /** v3.1.0：顶部深拉越界触发私密暗匣的阻尼像素阈值（设置后启用，如 44px） */
+  deepPullThreshold?: number;
+  /** 顶部下拉进度回调（直接驱动 DOM 指示器，零 React 重渲染） */
+  onTopPullProgress?: (pullPx: number, armed: boolean) => void;
+  /** 松手且越过深拉阈值时触发（如唤起指纹/PIN 暗匣锁） */
+  onDeepPullTrigger?: () => void;
 }
 
 /**
- * v3.0.0 移动端瀑布流 / 笔记列表顶部与底部纯手感阻尼回弹：
- * - 纯 GPU `translate3d(0, pullY, 0)`，零 React 逐帧重渲染，零下拉刷新副作用；
+ * v3.0.0 / v3.1.0 移动端瀑布流 / 笔记列表顶部与底部纯手感阻尼回弹 + 顶部深拉越界开启暗匣：
+ * - 纯 GPU `translate3d(0, pullY, 0)`，零 React 逐帧重渲染，轻拉仍是纯手感回弹；
  * - 苹果对数阻尼曲线 `d * 0.52 * max / (max + d * 0.52)`，松手 340ms 丝滑回弹并释放 will-change；
- * - 严格轴向判定：横向左滑卡片手势绝不干扰，连续滚动触顶/触底后才从 0 平滑起拉，杜绝跳帧。
+ * - 顶部深拉越过 `deepPullThreshold` 时触发轻量触感震动并点亮暗匣印锁，松手即唤起暗匣。
  */
 export function useMobileRubberBand({
   enabled,
   scrollRef,
   contentRef,
   maxPull = 58,
+  deepPullThreshold,
+  onTopPullProgress,
+  onDeepPullTrigger,
 }: MobileRubberBandOptions): void {
+  const onProgressRef = useRef(onTopPullProgress);
+  onProgressRef.current = onTopPullProgress;
+  const onTriggerRef = useRef(onDeepPullTrigger);
+  onTriggerRef.current = onDeepPullTrigger;
+
   useEffect(() => {
     if (!enabled) return;
     const scrollEl = scrollRef.current;
@@ -37,6 +52,7 @@ export function useMobileRubberBand({
     let boundaryAnchorY: number | null = null;
     let boundaryDir: 0 | 1 | -1 = 0; // 1 = top pull down, -1 = bottom pull up
     let currentPull = 0;
+    let deepArmed = false;
     let cleanupTimer: number | null = null;
 
     // v3.0.2：非整数倍高 DPI 设备（如魅族 18s Pro 3.6625x）scrollTop 存在 0.7~1.5px 亚像素误差，
@@ -126,6 +142,10 @@ export function useMobileRubberBand({
       if ((boundaryDir === 1 && rawOver <= 0) || (boundaryDir === -1 && rawOver >= 0)) {
         boundaryDir = 0;
         boundaryAnchorY = null;
+        if (deepArmed || currentPull > 0) {
+          deepArmed = false;
+          onProgressRef.current?.(0, false);
+        }
         if (currentPull !== 0) {
           currentPull = 0;
           contentEl.style.transform = "translate3d(0, 0, 0)";
@@ -139,14 +159,26 @@ export function useMobileRubberBand({
       currentPull = boundaryDir === 1 ? damped : -damped;
       contentEl.style.willChange = "transform";
       contentEl.style.transform = `translate3d(0, ${currentPull.toFixed(2)}px, 0)`;
+
+      if (boundaryDir === 1 && deepPullThreshold && deepPullThreshold > 0) {
+        const nextArmed = damped >= deepPullThreshold;
+        if (nextArmed && !deepArmed) {
+          triggerNativeHaptic("light");
+        }
+        deepArmed = nextArmed;
+        onProgressRef.current?.(damped, nextArmed);
+      }
     };
 
     const finishPull = () => {
       if (!tracking) return;
       tracking = false;
       axis = "none";
+      const shouldTriggerVault = boundaryDir === 1 && deepArmed;
       boundaryDir = 0;
       boundaryAnchorY = null;
+      deepArmed = false;
+      onProgressRef.current?.(0, false);
       if (Math.abs(currentPull) < 0.25) {
         currentPull = 0;
         resetStylesImmediately();
@@ -162,6 +194,10 @@ export function useMobileRubberBand({
         contentEl.style.willChange = "";
         cleanupTimer = null;
       }, 360);
+      if (shouldTriggerVault) {
+        triggerNativeHaptic("confirm");
+        onTriggerRef.current?.();
+      }
     };
 
     scrollEl.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -171,11 +207,12 @@ export function useMobileRubberBand({
 
     return () => {
       clearCleanupTimer();
+      onProgressRef.current?.(0, false);
       scrollEl.removeEventListener("touchstart", onTouchStart);
       scrollEl.removeEventListener("touchmove", onTouchMove);
       scrollEl.removeEventListener("touchend", finishPull);
       scrollEl.removeEventListener("touchcancel", finishPull);
       resetStylesImmediately();
     };
-  }, [enabled, scrollRef, contentRef, maxPull]);
+  }, [enabled, scrollRef, contentRef, maxPull, deepPullThreshold]);
 }

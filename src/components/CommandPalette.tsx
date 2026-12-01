@@ -47,6 +47,8 @@ interface CommandPaletteProps {
   onOpenCategories: () => void;
   onOpenTrash: () => void;
   onOpenSettings: () => void;
+  vaultOpen?: boolean;
+  onToggleVault?: () => void;
   allTagStats?: TagStat[];
   onFilterByTag?: (tag: string) => void;
 }
@@ -102,6 +104,8 @@ export function CommandPalette({
   onOpenCategories,
   onOpenTrash,
   onOpenSettings,
+  vaultOpen = false,
+  onToggleVault,
   allTagStats = [],
   onFilterByTag,
 }: CommandPaletteProps) {
@@ -237,6 +241,17 @@ export function CommandPalette({
         keywords: "trash delete 回收站 恢复",
         onRun: onOpenTrash,
       },
+      ...(onToggleVault
+        ? [
+            {
+              id: "cmd-vault",
+              label: vaultOpen ? "立即落锁私密暗匣" : "打开私密暗匣",
+              hint: "Ctrl+Shift+L",
+              keywords: "vault private lock secret 暗匣 私密 机密 密码 锁定",
+              onRun: onToggleVault,
+            },
+          ]
+        : []),
       {
         id: "cmd-settings",
         label: "打开应用设置",
@@ -273,9 +288,11 @@ export function CommandPalette({
     onQuickVoiceRecord,
     onSelectPaperTheme,
     onToggleReadingWidth,
+    onToggleVault,
     onTriggerSync,
     readingWidth,
     t,
+    vaultOpen,
   ]);
 
   const entries = useMemo<PaletteEntry[]>(() => {
@@ -515,13 +532,15 @@ export function CommandPalette({
                           </span>
                         </div>
                         <p className="text-[11px] text-ink-faint truncate mt-0.5">
-                          {highlightQuery(
-                            displayPreview(entry.snippet ?? entry.note.preview) || "空白笔记",
-                            cleanQuery,
-                          )}
+                          {entry.note.privacy === "masked"
+                            ? "🔒 私密内容已隐藏"
+                            : highlightQuery(
+                                displayPreview(entry.snippet ?? entry.note.preview) || "空白笔记",
+                                cleanQuery,
+                              )}
                         </p>
                       </div>
-                      {entry.note.coverImage && (
+                      {entry.note.coverImage && entry.note.privacy !== "masked" && (
                         <div className="w-8 h-8 rounded-md overflow-hidden shrink-0 bg-paper-warm ring-1 ring-paper-deep/50">
                           <img
                             src={resolveMarkdownImageSrc(

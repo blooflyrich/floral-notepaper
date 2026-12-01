@@ -28,6 +28,8 @@ export interface AppConfig {
   paperTheme?: PaperThemeId;
   paperTexture?: PaperTexture;
   liquidGlassCards?: boolean;
+  showVaultTopbarButton?: boolean;
+  vaultPinHash?: string;
   defaultNoteKind?: DefaultNoteKind;
   readingWidth?: ReadingWidth;
   fontSize: number;

@@ -170,4 +170,27 @@ describe("v1.3.0 多级分类", () => {
     expect(extractFirstImageSrc(mixed)).toBe("images/a/1.png");
     expect(extractFirstImageSrc("纯文本无图片")).toBeNull();
   });
+
+  it("hides masked note previews from fallback titles and client-side search, and preserves privacy in metadataFromNote", () => {
+    const maskedNote: Note = {
+      id: "sec-1",
+      title: "",
+      fileName: "sec-1.md",
+      category: "隐私",
+      content: "超级机密恢复码 998877",
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+      wordCount: 12,
+      kind: "markdown",
+      tags: ["账户"],
+      privacy: "masked",
+    };
+    const meta = metadataFromNote(maskedNote);
+    expect(meta.privacy).toBe("masked");
+    expect(getDisplayTitle(meta)).toBe("私密笔记");
+    // 不能通过正文关键词搜出防窥笔记，但可以通过分类或标签命中
+    expect(filterNotes([meta], "998877")).toHaveLength(0);
+    expect(filterNotes([meta], "隐私")).toHaveLength(1);
+    expect(filterNotes([meta], "#账户")).toHaveLength(1);
+  });
 });

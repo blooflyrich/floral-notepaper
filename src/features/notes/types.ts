@@ -1,6 +1,9 @@
 /** v1.2.8：markdown = 源码编辑（默认，兼容历史笔记）；plain = 普通笔记（富文本、图片内联显示）。 */
 export type NoteKind = "markdown" | "plain";
 
+/** v3.1.0：隐私级别："" 普通 / "masked" 列表防窥遮罩 / "vault" 私密暗匣隐匿（跨端同步）。 */
+export type NotePrivacy = "" | "masked" | "vault";
+
 export interface NoteMetadata {
   id: string;
   title: string;
@@ -22,6 +25,8 @@ export interface NoteMetadata {
   tags?: string[];
   /** v3.0.0 是否包含语音录音（用于列表与瀑布流卡片显示声波徽章）。 */
   hasAudio?: boolean;
+  /** v3.1.0 隐私级别："" 普通 / "masked" 防窥遮罩 / "vault" 私密暗匣。 */
+  privacy?: NotePrivacy;
 }
 
 export interface Note extends Omit<NoteMetadata, "preview" | "coverImage"> {

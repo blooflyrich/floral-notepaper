@@ -101,10 +101,14 @@ import {
   collapseToFloatingBubble,
   isFloatingBubbleEnabled,
   isFloatingBubbleSupported,
+  isNativeBiometricAvailable,
   quickTextToPlainHtml,
   readClipboardImageFiles,
+  requestNativeBiometricAuth,
+  setNativeSecureScreen,
   takePendingAndroidShortcut,
   takePendingQuickNotes,
+  triggerNativeHaptic,
   type AndroidShortcutAction,
 } from "../features/platform/floatingBubble";
 import { useMobileRubberBand } from "../features/platform/useMobileRubberBand";
@@ -125,6 +129,7 @@ import {
   renameCategory,
   saveExternalFile,
   searchNotes,
+  setNotePrivacy,
   setNoteTags,
   togglePinNote,
   updateNote,
@@ -167,7 +172,13 @@ import {
   getRuntimeCapabilities,
   useRuntimeCapabilities,
 } from "../features/platform/capabilities";
-import type { ExternalFile, Note, NoteMetadata, NoteSearchHit } from "../features/notes/types";
+import type {
+  ExternalFile,
+  Note,
+  NoteMetadata,
+  NotePrivacy,
+  NoteSearchHit,
+} from "../features/notes/types";
 import {
   buildCategoryTree,
   categoryAncestors,
@@ -201,6 +212,7 @@ import {
 
 import { AboutPanel, preloadAboutVersion } from "./AboutPanel";
 import { SettingsPanel } from "./SettingsPanel";
+import { VaultLockModal, type VaultModalMode } from "./VaultLockModal";
 import { useMobileSwipeBack } from "../features/platform/useMobileSwipeBack";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -536,6 +548,22 @@ export function MainWindow({
   const mobileFabMenuRef = useRef<HTMLDivElement>(null);
   /** v1.7.0：PC 端 Ctrl+K 全局全文快搜与命令面板。 */
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  /** v3.1.0：私密防窥与暗匣状态。落锁时主列表/搜索/分类彻底隔离 privacy === "vault" 笔记。 */
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultModal, setVaultModal] = useState<{
+    mode: VaultModalMode;
+    contextHint?: string | null;
+  } | null>(null);
+  const [logoRipple, setLogoRipple] = useState(false);
+  const vaultOpenRef = useRef(vaultOpen);
+  vaultOpenRef.current = vaultOpen;
+  const pendingVaultActionRef = useRef<(() => void) | null>(null);
+  const logoLongPressTimerRef = useRef<number | null>(null);
+  const logoRippleTimerRef = useRef<number | null>(null);
+  const deepPullWrapRef = useRef<HTMLDivElement>(null);
+  const deepPullTextRef = useRef<HTMLSpanElement>(null);
+  const deepPullIconRef = useRef<HTMLSpanElement>(null);
+  const handleToggleVaultRef = useRef<() => void>(() => undefined);
   /** v1.8.0：列表视图 ↔ 双列图文卡片墙视图切换。 */
   const [listLayout, setListLayout] = useState<"list" | "wall">(() => {
     try {
@@ -742,8 +770,13 @@ export function MainWindow({
     [mobileMoveCategoryNoteId, notes],
   );
   const noteContextMenuItems = useMemo(
-    () => getNoteContextMenuItems(t, Boolean(noteMenuTarget?.pinned)),
-    [t, noteMenuTarget?.pinned],
+    () =>
+      getNoteContextMenuItems(
+        t,
+        Boolean(noteMenuTarget?.pinned),
+        noteMenuTarget?.privacy ?? "",
+      ),
+    [t, noteMenuTarget?.pinned, noteMenuTarget?.privacy],
   );
   const saveStateLabel = useMemo<Record<SaveState, string>>(
     () => ({
@@ -905,15 +938,32 @@ export function MainWindow({
     return map;
   }, [fullTextHits]);
 
-  const allTagStats = useMemo(() => collectTagStats(notes), [notes]);
+  const vaultCount = useMemo(
+    () => notes.filter((note) => note.privacy === "vault").length,
+    [notes],
+  );
+
+  const scopedNotes = useMemo(
+    () =>
+      vaultOpen
+        ? notes.filter((note) => note.privacy === "vault")
+        : notes.filter((note) => note.privacy !== "vault"),
+    [notes, vaultOpen],
+  );
+
+  const allTagStats = useMemo(() => collectTagStats(scopedNotes), [scopedNotes]);
 
   const notesBeforeTagFilter = useMemo(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed) {
-      return filterNotesByCategory(notes, activeCategory);
+      return filterNotesByCategory(scopedNotes, activeCategory);
+    }
+    // 暗匣模式下仅在已解锁的暗匣笔记内存范围内检索，与常规全文检索隔离
+    if (vaultOpen) {
+      return filterNotesByCategory(filterNotes(scopedNotes, trimmed), activeCategory);
     }
     if (fullTextHits !== null) {
-      const byId = new Map(notes.map((n) => [n.id, n]));
+      const byId = new Map(scopedNotes.map((n) => [n.id, n]));
       const seen = new Set<string>();
       const matched: NoteMetadata[] = [];
       for (const hit of fullTextHits) {
@@ -923,8 +973,8 @@ export function MainWindow({
           matched.push(note);
         }
       }
-      // 补齐本地刚修改尚未落盘的标题/预览瞬时匹配
-      for (const note of filterNotes(notes, trimmed)) {
+      // 补齐本地刚修改尚未落盘的标题/预览瞬时匹配（防窥笔记在 filterNotes 中已自动跳过正文摘要）
+      for (const note of filterNotes(scopedNotes, trimmed)) {
         if (!seen.has(note.id)) {
           seen.add(note.id);
           matched.push(note);
@@ -932,8 +982,8 @@ export function MainWindow({
       }
       return filterNotesByCategory(matched, activeCategory);
     }
-    return filterNotesByCategory(filterNotes(notes, trimmed), activeCategory);
-  }, [notes, searchQuery, fullTextHits, activeCategory]);
+    return filterNotesByCategory(filterNotes(scopedNotes, trimmed), activeCategory);
+  }, [scopedNotes, vaultOpen, searchQuery, fullTextHits, activeCategory]);
 
   const ribbonTagStats = useMemo(
     () => collectTagStats(notesBeforeTagFilter),
@@ -959,8 +1009,8 @@ export function MainWindow({
   );
 
   const fullCategoryTree = useMemo(
-    () => buildCategoryTree(notes, categories),
-    [notes, categories],
+    () => buildCategoryTree(scopedNotes, categories),
+    [scopedNotes, categories],
   );
 
   const flatCategories = useMemo(
@@ -970,7 +1020,7 @@ export function MainWindow({
 
   const sidebarTree = useMemo(() => {
     const trimmedQuery = searchQuery.trim();
-    if (trimmedQuery || activeTags.length > 0) {
+    if (trimmedQuery || activeTags.length > 0 || vaultOpen) {
       return buildCategoryTree(unpinnedFilteredNotes, []);
     }
     if (activeCategory) {
@@ -981,7 +1031,7 @@ export function MainWindow({
       return buildCategoryTree(unpinnedFilteredNotes, scopedCategories);
     }
     return buildCategoryTree(unpinnedFilteredNotes, categories);
-  }, [unpinnedFilteredNotes, categories, activeCategory, searchQuery, activeTags]);
+  }, [unpinnedFilteredNotes, categories, activeCategory, searchQuery, activeTags, vaultOpen]);
 
   const notesByCategory = useMemo(() => {
     const map = new Map<string, NoteMetadata[]>();
@@ -1108,8 +1158,8 @@ export function MainWindow({
     return unique;
   }, []);
 
-  const replaceNoteMetadata = useCallback((note: Note) => {
-    const metadata = metadataFromNote(note);
+  const replaceNoteMetadata = useCallback((note: Note | NoteMetadata) => {
+    const metadata: NoteMetadata = "content" in note ? metadataFromNote(note) : note;
     setNotes((current) => {
       const rest = current.filter((item) => item.id !== metadata.id);
       return [metadata, ...rest].sort((left, right) => {
@@ -1238,11 +1288,12 @@ export function MainWindow({
           }
         }
         setCollapsedCategories(initialCollapsed);
-        if (uniqueLoadedNotes[0]) {
+        const firstVisibleNote = uniqueLoadedNotes.find((n) => n.privacy !== "vault");
+        if (firstVisibleNote) {
           if (caps.mobile) {
             // v3.0.2：移动端冷启动停留在笔记列表页，不阻塞首屏等待第一篇正文磁盘读取；
             // 先立刻渲染卡片墙并揭开启动帘，正文后台静默预载。
-            const firstId = uniqueLoadedNotes[0].id;
+            const firstId = firstVisibleNote.id;
             void getNote(firstId)
               .then((note) => {
                 if (!cancelled && !selectedIdRef.current) {
@@ -1251,7 +1302,7 @@ export function MainWindow({
               })
               .catch(() => undefined);
           } else {
-            const note = await getNote(uniqueLoadedNotes[0].id);
+            const note = await getNote(firstVisibleNote.id);
             if (!cancelled) applyNote(note);
           }
         } else {
@@ -1902,6 +1953,16 @@ export function MainWindow({
       if (!isMobile && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
+        return;
+      }
+      if (
+        !isMobile &&
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "l"
+      ) {
+        event.preventDefault();
+        handleToggleVaultRef.current();
       }
     }
 
@@ -2189,7 +2250,11 @@ export function MainWindow({
     await saveCurrentNote();
     const category = targetCategory !== undefined ? targetCategory : activeCategory;
     try {
-      const note = await createNote({ title: "", content: "", category, kind: resolvedKind });
+      let note = await createNote({ title: "", content: "", category, kind: resolvedKind });
+      if (vaultOpenRef.current) {
+        const meta = await setNotePrivacy(note.id, "vault");
+        note = { ...note, privacy: meta.privacy, updatedAt: meta.updatedAt };
+      }
       if (category) {
         setCollapsedCategories((prev) => {
           const next = new Set(prev);
@@ -2470,6 +2535,7 @@ export function MainWindow({
       }
       return true;
     }
+    if (vaultModal) { setVaultModal(null); return true; }
     if (imageEditSession) { setImageEditSession(null); return true; }
     if (posterNote) { setPosterNote(null); return true; }
     if (quickTagNoteId) { setQuickTagNoteId(null); return true; }
@@ -2502,6 +2568,10 @@ export function MainWindow({
     if (activeCategory) { setActiveCategory(""); return true; }
     if (mobilePane === "editor") {
       returnToMobileList();
+      return true;
+    }
+    if (vaultOpen) {
+      handleToggleVaultRef.current();
       return true;
     }
     return false;
@@ -2615,8 +2685,11 @@ export function MainWindow({
 
           if (savedConfig.dataDir !== previousDataDir) {
             const loadedNotes = await refreshNotes();
-            if (loadedNotes[0]) {
-              await loadNote(loadedNotes[0].id);
+            const firstScoped = loadedNotes.find((n) =>
+              vaultOpenRef.current ? n.privacy === "vault" : n.privacy !== "vault",
+            );
+            if (firstScoped) {
+              await loadNote(firstScoped.id);
             } else {
               clearCurrentNote();
             }
@@ -2928,8 +3001,11 @@ export function MainWindow({
       if (noteId === selectedId && isMobile) {
         setMobilePane("list");
       }
-      if (noteId === selectedId && remaining[0]) {
-        await loadNote(remaining[0].id);
+      const nextScoped = remaining.find((n) =>
+        vaultOpenRef.current ? n.privacy === "vault" : n.privacy !== "vault",
+      );
+      if (noteId === selectedId && nextScoped) {
+        await loadNote(nextScoped.id);
       } else if (noteId === selectedId) {
         clearCurrentNote();
       }
@@ -3021,6 +3097,246 @@ export function MainWindow({
     }
   }, []);
 
+  const triggerLogoRipple = useCallback(() => {
+    setLogoRipple(false);
+    if (logoRippleTimerRef.current !== null) {
+      window.clearTimeout(logoRippleTimerRef.current);
+    }
+    requestAnimationFrame(() => {
+      setLogoRipple(true);
+      logoRippleTimerRef.current = window.setTimeout(() => {
+        logoRippleTimerRef.current = null;
+        setLogoRipple(false);
+      }, 620);
+    });
+  }, []);
+
+  const enterVaultUnlocked = useCallback(
+    (afterUnlock?: () => void) => {
+      setVaultModal(null);
+      setVaultOpen(true);
+      setActiveCategory("");
+      setActiveTags([]);
+      setSearchQuery("");
+      setSettingsOpen(false);
+      setAboutOpen(false);
+      setTrashOpen(false);
+      setCategoryBrowserOpen(false);
+      setCommandPaletteOpen(false);
+      if (isMobile) {
+        setMobilePane("list");
+      } else {
+        const firstVault = notesRef.current.find((n) => n.privacy === "vault");
+        if (firstVault) {
+          void loadNote(firstVault.id);
+        } else {
+          clearCurrentNote();
+        }
+      }
+      showToast("私密暗匣已开启 · 切后台自动落锁", "info");
+      afterUnlock?.();
+    },
+    [clearCurrentNote, isMobile, loadNote],
+  );
+
+  const handleLockVault = useCallback(
+    (silent = false) => {
+      if (!vaultOpenRef.current) return;
+      void saveCurrentNote();
+      setVaultOpen(false);
+      setActiveCategory("");
+      setActiveTags([]);
+      setSearchQuery("");
+      setNoteMenu(null);
+      setMobileEditorMoreOpen(false);
+      setCommandPaletteOpen(false);
+      if (selectedNoteRef.current?.privacy === "vault") {
+        clearCurrentNote();
+        if (isMobile) {
+          setMobilePane("list");
+        } else {
+          const firstNormal = notesRef.current.find((n) => n.privacy !== "vault");
+          if (firstNormal) {
+            void loadNote(firstNormal.id);
+          }
+        }
+      }
+      if (!silent) {
+        showToast("暗匣已落锁", "info");
+      }
+    },
+    [clearCurrentNote, isMobile, loadNote, saveCurrentNote],
+  );
+
+  const handleRequestOpenVault = useCallback(async () => {
+    if (vaultOpenRef.current) {
+      handleLockVault(false);
+      return;
+    }
+    const pinHash = settingsConfigRef.current?.vaultPinHash ?? "";
+    if (!pinHash) {
+      pendingVaultActionRef.current = () => enterVaultUnlocked();
+      setVaultModal({
+        mode: "setup",
+        contextHint: "首次开启私密暗匣，请先设置 4–6 位独立 PIN 码",
+      });
+      return;
+    }
+    if (isMobile && isNativeBiometricAvailable()) {
+      const res = await requestNativeBiometricAuth(
+        "开启素记暗匣",
+        "验证指纹或面容以进入私密暗匣",
+      );
+      if (res.ok) {
+        triggerNativeHaptic("confirm");
+        enterVaultUnlocked();
+        return;
+      }
+      if (res.reason === "user_cancelled") {
+        return;
+      }
+    }
+    setVaultModal({ mode: "unlock" });
+  }, [enterVaultUnlocked, handleLockVault, isMobile]);
+
+  handleToggleVaultRef.current = () => {
+    void handleRequestOpenVault();
+  };
+
+  const handleRequestSetupOrChangePin = useCallback(() => {
+    pendingVaultActionRef.current = null;
+    const hasPin = Boolean(settingsConfigRef.current?.vaultPinHash);
+    setVaultModal({ mode: hasPin ? "change" : "setup" });
+  }, []);
+
+  const handleSaveVaultPinHash = useCallback(
+    (nextHash: string) => {
+      const currentCfg = settingsConfigRef.current;
+      if (currentCfg) {
+        handleSettingsChange({ ...currentCfg, vaultPinHash: nextHash });
+      } else {
+        void getConfig()
+          .then((cfg) => handleSettingsChange({ ...cfg, vaultPinHash: nextHash }))
+          .catch(() => undefined);
+      }
+      const hadPin = Boolean(currentCfg?.vaultPinHash);
+      setVaultModal(null);
+      showToast(hadPin ? "暗匣 PIN 码已更新" : "暗匣 PIN 码已设置", "info");
+      const pending = pendingVaultActionRef.current;
+      pendingVaultActionRef.current = null;
+      pending?.();
+    },
+    [handleSettingsChange],
+  );
+
+  const applyNotePrivacy = useCallback(
+    async (noteId: string, nextPrivacy: NotePrivacy) => {
+      try {
+        if (noteId === selectedIdRef.current) {
+          await saveCurrentNote();
+        }
+        const updated = await setNotePrivacy(noteId, nextPrivacy);
+        replaceNoteMetadata(updated);
+
+        if (nextPrivacy === "vault" && !vaultOpenRef.current) {
+          if (noteId === selectedIdRef.current) {
+            clearCurrentNote();
+            if (isMobile) {
+              setMobilePane("list");
+            } else {
+              const nextNormal = notesRef.current.find(
+                (n) => n.id !== noteId && n.privacy !== "vault",
+              );
+              if (nextNormal) void loadNote(nextNormal.id);
+            }
+          }
+          showToast("已移入私密暗匣（主列表已彻底隐藏）", "info");
+        } else if (nextPrivacy === "" && vaultOpenRef.current) {
+          if (noteId === selectedIdRef.current) {
+            clearCurrentNote();
+            if (isMobile) {
+              setMobilePane("list");
+            } else {
+              const nextVault = notesRef.current.find(
+                (n) => n.id !== noteId && n.privacy === "vault",
+              );
+              if (nextVault) void loadNote(nextVault.id);
+            }
+          }
+          showToast("已移出暗匣，回到常规列表", "info");
+        } else if (nextPrivacy === "masked") {
+          showToast("已开启防窥模式（列表隐藏正文与封面）", "info");
+        } else {
+          showToast("已取消私密防窥", "info");
+        }
+      } catch (error) {
+        showToast(getErrorMessage(error), "error");
+      }
+    },
+    [clearCurrentNote, isMobile, loadNote, replaceNoteMetadata, saveCurrentNote],
+  );
+
+  const handleSetNotePrivacy = useCallback(
+    (noteId: string, nextPrivacy: NotePrivacy) => {
+      if (nextPrivacy === "vault" && !settingsConfigRef.current?.vaultPinHash) {
+        pendingVaultActionRef.current = () => {
+          void applyNotePrivacy(noteId, "vault");
+        };
+        setVaultModal({
+          mode: "setup",
+          contextHint: "首次将笔记移入暗匣，请先设置 4–6 位独立 PIN 码",
+        });
+        return;
+      }
+      void applyNotePrivacy(noteId, nextPrivacy);
+    },
+    [applyNotePrivacy],
+  );
+
+  /** v3.1.0：暗匣视觉氛围（data-vault-mode）、Android FLAG_SECURE 防截屏与切后台自动落锁。 */
+  useEffect(() => {
+    const root = document.documentElement;
+    if (vaultOpen) {
+      root.dataset.vaultMode = "open";
+    } else {
+      delete root.dataset.vaultMode;
+    }
+    return () => {
+      delete root.dataset.vaultMode;
+    };
+  }, [vaultOpen]);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const isPrivateActive =
+      vaultOpen ||
+      (mobilePane === "editor" &&
+        (selectedNote?.privacy === "vault" || selectedNote?.privacy === "masked"));
+    setNativeSecureScreen(isPrivateActive);
+    return () => {
+      setNativeSecureScreen(false);
+    };
+  }, [isMobile, vaultOpen, mobilePane, selectedNote?.privacy]);
+
+  useEffect(() => {
+    const onBackground = () => {
+      if (vaultOpenRef.current) {
+        handleLockVault(true);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden && vaultOpenRef.current) {
+        handleLockVault(true);
+      }
+    };
+    window.addEventListener("suji-app-background", onBackground);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("suji-app-background", onBackground);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [handleLockVault]);
+
   const handleNoteMenuAction = (action: NoteContextMenuAction) => {
     const note = noteMenuTarget;
     if (!note) return;
@@ -3028,6 +3344,18 @@ export function MainWindow({
     if (action === "pin") {
       setNoteMenuClosing(true);
       void handleTogglePin(note.id);
+      return;
+    }
+
+    if (action === "mask") {
+      setNoteMenuClosing(true);
+      handleSetNotePrivacy(note.id, note.privacy === "masked" ? "" : "masked");
+      return;
+    }
+
+    if (action === "vault") {
+      setNoteMenuClosing(true);
+      handleSetNotePrivacy(note.id, note.privacy === "vault" ? "" : "vault");
       return;
     }
 
@@ -3623,6 +3951,33 @@ export function MainWindow({
     enabled: isMobile && mobilePane === "list",
     scrollRef: mobileListScrollRef,
     contentRef: mobileListContentRef,
+    maxPull: vaultOpen ? 58 : 74,
+    deepPullThreshold: vaultOpen ? undefined : 44,
+    onTopPullProgress: (pullPx, armed) => {
+      const wrap = deepPullWrapRef.current;
+      if (!wrap) return;
+      if (pullPx <= 6 || vaultOpenRef.current) {
+        wrap.style.opacity = "0";
+        wrap.style.transform = "translate3d(-50%, -10px, 0) scale(0.92)";
+        wrap.dataset.armed = "false";
+        return;
+      }
+      const ratio = Math.min(1, (pullPx - 6) / 38);
+      wrap.style.opacity = String(ratio);
+      wrap.style.transform = `translate3d(-50%, ${Math.round(Math.min(16, pullPx * 0.24))}px, 0) scale(${(0.92 + 0.08 * ratio).toFixed(3)})`;
+      wrap.dataset.armed = armed ? "true" : "false";
+      if (deepPullTextRef.current) {
+        deepPullTextRef.current.textContent = armed ? "松手开启私密暗匣" : "继续下拉开启暗匣";
+      }
+      if (deepPullIconRef.current) {
+        deepPullIconRef.current.textContent = armed ? "🔓" : "🔒";
+      }
+    },
+    onDeepPullTrigger: () => {
+      if (!vaultOpenRef.current) {
+        void handleRequestOpenVault();
+      }
+    },
   });
 
   /** 两类笔记都能插入录音：普通笔记内联 <audio>，Markdown 笔记插入独立 HTML 块。 */
@@ -4768,6 +5123,46 @@ export function MainWindow({
                           >
                             {t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileEditorMoreOpen(false);
+                              handleSetNotePrivacy(
+                                selectedId,
+                                selectedNote?.privacy === "masked" ? "" : "masked",
+                              );
+                            }}
+                            className="w-full px-3.5 py-2.5 border-t border-paper-deep/20 text-left text-[13px] text-ink-soft hover:bg-bamboo-mist/50 flex items-center justify-between cursor-pointer"
+                          >
+                            <span>
+                              {selectedNote?.privacy === "masked"
+                                ? "取消防窥隐藏"
+                                : "防窥隐藏内容"}
+                            </span>
+                            <span className="text-[11px] text-ink-ghost">
+                              {selectedNote?.privacy === "masked" ? "已开启" : "列表遮罩"}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileEditorMoreOpen(false);
+                              handleSetNotePrivacy(
+                                selectedId,
+                                selectedNote?.privacy === "vault" ? "" : "vault",
+                              );
+                            }}
+                            className="w-full px-3.5 py-2.5 border-t border-paper-deep/20 text-left text-[13px] text-bamboo hover:bg-bamboo-mist/50 flex items-center justify-between cursor-pointer"
+                          >
+                            <span>
+                              {selectedNote?.privacy === "vault"
+                                ? "移出私密暗匣"
+                                : "移入私密暗匣"}
+                            </span>
+                            <span className="text-[11px] text-bamboo/75">
+                              {selectedNote?.privacy === "vault" ? "恢复显示" : "彻底隐藏"}
+                            </span>
+                          </button>
                           <div className="my-1 border-t border-paper-deep/30" />
                           <button
                             type="button"
@@ -4885,17 +5280,78 @@ export function MainWindow({
           ) : (
             <>
               <div className="flex items-center gap-2.5 min-w-0">
-                <SujiLogo size={isMobile ? 24 : 20} className="shrink-0" />
-                <span
-                  className={
-                    isMobile
-                      ? "text-[18px] font-serif font-semibold text-ink tracking-wide leading-none"
-                      : "text-[15px] font-serif font-medium text-ink-soft tracking-wide leading-none"
-                  }
+                <div
+                  className="relative flex items-center gap-2.5 select-none cursor-pointer"
+                  title={isMobile ? undefined : "双击可开启或落锁私密暗匣（Ctrl+Shift+L）"}
+                  onDoubleClick={!isMobile ? () => {
+                    triggerLogoRipple();
+                    void handleRequestOpenVault();
+                  } : undefined}
+                  onTouchStart={isMobile ? () => {
+                    if (logoLongPressTimerRef.current !== null) {
+                      window.clearTimeout(logoLongPressTimerRef.current);
+                    }
+                    logoLongPressTimerRef.current = window.setTimeout(() => {
+                      logoLongPressTimerRef.current = null;
+                      triggerNativeHaptic("confirm");
+                      triggerLogoRipple();
+                      void handleRequestOpenVault();
+                    }, 460);
+                  } : undefined}
+                  onTouchEnd={isMobile ? () => {
+                    if (logoLongPressTimerRef.current !== null) {
+                      window.clearTimeout(logoLongPressTimerRef.current);
+                      logoLongPressTimerRef.current = null;
+                    }
+                  } : undefined}
+                  onTouchCancel={isMobile ? () => {
+                    if (logoLongPressTimerRef.current !== null) {
+                      window.clearTimeout(logoLongPressTimerRef.current);
+                      logoLongPressTimerRef.current = null;
+                    }
+                  } : undefined}
+                  onTouchMove={isMobile ? () => {
+                    if (logoLongPressTimerRef.current !== null) {
+                      window.clearTimeout(logoLongPressTimerRef.current);
+                      logoLongPressTimerRef.current = null;
+                    }
+                  } : undefined}
                 >
-                  素记
-                </span>
-                {!isMobile ? (
+                  {logoRipple ? <span className="suji-logo-ripple" aria-hidden="true" /> : null}
+                  <SujiLogo size={isMobile ? 24 : 20} className="shrink-0" />
+                  <span
+                    className={
+                      isMobile
+                        ? "text-[18px] font-serif font-semibold text-ink tracking-wide leading-none"
+                        : "text-[15px] font-serif font-medium text-ink-soft tracking-wide leading-none"
+                    }
+                  >
+                    素记
+                  </span>
+                </div>
+                {vaultOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => handleLockVault(false)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bamboo/15 border border-bamboo/35 text-[11px] font-medium text-bamboo hover:bg-bamboo/25 transition-colors cursor-pointer shrink-0"
+                    title="立即落锁暗匣"
+                  >
+                    <svg
+                      width="11"
+                      height="11"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                    </svg>
+                    <span>暗匣 · 落锁</span>
+                  </button>
+                ) : !isMobile ? (
                   <>
                     <span className="text-[11px] text-ink-ghost font-body leading-none translate-y-px">
                       —
@@ -4907,18 +5363,43 @@ export function MainWindow({
                       })}
                     >
                       {title ||
-                        displayPreview(selectedNote?.preview ?? "") ||
+                        (selectedNote?.privacy === "masked"
+                          ? t("common.privateNote", { defaultValue: "私密笔记" })
+                          : displayPreview(selectedNote?.preview ?? "")) ||
                         t("common.untitledNote", { defaultValue: "无标题笔记" })}
                     </span>
                   </>
                 ) : null}
               </div>
               <div className="flex items-center">
+                {settingsConfig?.showVaultTopbarButton && !vaultOpen && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestOpenVault()}
+                    className="floral-titlebar-icon-btn w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-paper-warm transition-all cursor-pointer"
+                    title="开启私密暗匣"
+                    aria-label="开启私密暗匣"
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                    </svg>
+                  </button>
+                )}
                 <div ref={syncPopoverRef} className="relative flex items-center">
                   <button
                     type="button"
                     onClick={() => setSyncPopoverOpen((open) => !open)}
-                    className="w-8 h-11 flex items-center justify-center hover:bg-paper-warm transition-colors cursor-pointer"
+                    className="floral-titlebar-icon-btn w-8 h-11 flex items-center justify-center hover:bg-paper-warm transition-colors cursor-pointer"
                     title={
                       syncStatus.syncing
                         ? "局域网同步中…"
@@ -5033,7 +5514,7 @@ export function MainWindow({
                 <button
                   type="button"
                   onClick={openTrash}
-                  className="w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-paper-warm transition-all cursor-pointer"
+                  className="floral-titlebar-icon-btn w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-paper-warm transition-all cursor-pointer"
                   title={t("main.trash.title", { defaultValue: "回收站" })}
                   aria-label={t("main.trash.title", { defaultValue: "回收站" })}
                 >
@@ -5043,7 +5524,7 @@ export function MainWindow({
                 </button>
                 <button
                   onClick={() => void handleOpenNotepad()}
-                  className="floral-desktop-only w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer"
+                  className="floral-desktop-only floral-titlebar-icon-btn w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer"
                   title={t("main.window.quickNotepad", { defaultValue: "快捷便签" })}
                 >
                   <svg
@@ -5062,7 +5543,7 @@ export function MainWindow({
                 </button>
                 <button
                   onClick={() => void handleOpenSettings()}
-                  className="w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer"
+                  className="floral-titlebar-icon-btn w-10 h-11 flex items-center justify-center text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-all cursor-pointer"
                   title={t("main.window.settings", { defaultValue: "设置" })}
                 >
                   <svg
@@ -5081,7 +5562,7 @@ export function MainWindow({
                 </button>
                 <button
                   onClick={handleOpenAbout}
-                  className={`h-11 flex items-center justify-center overflow-hidden text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-[width,padding,gap,background-color,color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
+                  className={`floral-titlebar-icon-btn h-11 flex items-center justify-center overflow-hidden text-ink-ghost hover:text-ink-faint hover:bg-paper-warm transition-[width,padding,gap,background-color,color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
                     aboutButtonExpanded ? "w-[72px] gap-1.5 px-3" : "w-10 gap-0 px-0"
                   }`}
                   title={aboutButtonTitle}
@@ -5473,16 +5954,24 @@ export function MainWindow({
 
               <div className="flex items-center justify-between px-4 pb-1.5 shrink-0">
                 <span className="text-[10.5px] text-ink-ghost font-mono tracking-wider">
-                  {t("common.noteCount", {
-                    count: filteredNotes.length,
-                    defaultValue: "{{count}} 篇笔记",
-                  })}
-                  {externalFiles.length > 0
-                    ? ` · ${t("common.externalFileCount", {
-                        count: externalFiles.length,
-                        defaultValue: "{{count}} 个外部文件",
-                      })}`
-                    : ""}
+                  {vaultOpen ? (
+                    <span className="text-bamboo font-medium">
+                      暗匣 · {filteredNotes.length} 篇私密笔记
+                    </span>
+                  ) : (
+                    <>
+                      {t("common.noteCount", {
+                        count: filteredNotes.length,
+                        defaultValue: "{{count}} 篇笔记",
+                      })}
+                      {externalFiles.length > 0
+                        ? ` · ${t("common.externalFileCount", {
+                            count: externalFiles.length,
+                            defaultValue: "{{count}} 个外部文件",
+                          })}`
+                        : ""}
+                    </>
+                  )}
                 </span>
                 <div className="flex items-center gap-1">
                   {listLayout === "list" && allSidebarCategoryPaths.length > 0 && (
@@ -5624,13 +6113,31 @@ export function MainWindow({
 
               <div
                 ref={mobileListScrollRef}
-                className={`suji-rubber-scroll flex-1 overflow-y-auto px-2 ${isMobile ? "pb-24" : "pb-2"}`}
+                className={`suji-rubber-scroll relative flex-1 overflow-y-auto px-2 ${isMobile ? "pb-24" : "pb-2"}`}
                 onScroll={() => {
                   if (swipedNoteId) setSwipedNoteId(null);
                   if (noteMenu) setNoteMenuClosing(true);
                   if (categoryMenu) setCategoryMenuClosing(true);
                 }}
               >
+                {isMobile && !vaultOpen && (
+                  <div
+                    ref={deepPullWrapRef}
+                    data-armed="false"
+                    className="pointer-events-none absolute left-1/2 top-0 z-10 flex items-center gap-1.5 px-3 py-1 rounded-full bg-cloud/88 border border-bamboo/30 text-[11px] font-medium text-bamboo shadow-sm backdrop-blur-md transition-[background-color,border-color] duration-150 data-[armed=true]:bg-bamboo data-[armed=true]:text-cloud data-[armed=true]:border-bamboo"
+                    style={{
+                      opacity: 0,
+                      transform: "translate3d(-50%, -10px, 0) scale(0.92)",
+                    }}
+                  >
+                    <span ref={deepPullIconRef} className="text-[11px] leading-none">
+                      🔒
+                    </span>
+                    <span ref={deepPullTextRef} className="whitespace-nowrap">
+                      继续下拉开启暗匣
+                    </span>
+                  </div>
+                )}
                 <div ref={mobileListContentRef} className="space-y-0.5">
                   {externalFiles.length > 0 && (
                     <>
@@ -7239,6 +7746,9 @@ export function MainWindow({
                   onChange={handleSettingsChange}
                   onMigrateDataDir={() => void handleMigrateDataDir()}
                   onClose={handleCloseSettings}
+                  vaultCount={vaultCount}
+                  onRequestOpenVault={() => void handleRequestOpenVault()}
+                  onRequestSetupOrChangePin={handleRequestSetupOrChangePin}
                 />
               ) : null}
             </div>
@@ -7260,7 +7770,7 @@ export function MainWindow({
                   />
                 ) : (
                   <CategoryBrowser
-                    notes={notes}
+                    notes={scopedNotes}
                     categories={categories}
                     activeCategory={activeCategory}
                     onSelect={selectActiveCategory}
@@ -7541,11 +8051,12 @@ export function MainWindow({
 
       <CommandPalette
         open={commandPaletteOpen}
-        notes={notes}
+        notes={scopedNotes}
         selectedId={selectedId}
         imageBaseDir={imageBaseDir ?? undefined}
         paperTheme={settingsConfig?.paperTheme}
         readingWidth={settingsConfig?.readingWidth ?? "comfortable"}
+        vaultOpen={vaultOpen}
         t={t}
         onClose={() => setCommandPaletteOpen(false)}
         onSelectNote={(id) => void handleSelectNote(id)}
@@ -7557,6 +8068,7 @@ export function MainWindow({
         onTriggerSync={() => void handleQuickTriggerSync()}
         onSelectPaperTheme={handleQuickSelectPaperTheme}
         onToggleReadingWidth={handleToggleReadingWidth}
+        onToggleVault={() => void handleRequestOpenVault()}
         onOpenCategories={openCategoryBrowser}
         onOpenTrash={openTrash}
         onOpenSettings={() => void handleOpenSettings()}
@@ -7613,6 +8125,21 @@ export function MainWindow({
           onSave={(pngDataUrl, objects) => void handleImageEditorSave(pngDataUrl, objects)}
           onCancel={() => setImageEditSession(null)}
           onRestoreOriginal={imageEditSession.hasOriginal ? handleImageEditorRestore : undefined}
+        />
+      )}
+
+      {vaultModal && (
+        <VaultLockModal
+          mode={vaultModal.mode}
+          storedPinHash={settingsConfig?.vaultPinHash}
+          isMobile={isMobile}
+          contextHint={vaultModal.contextHint}
+          onUnlockSuccess={() => enterVaultUnlocked()}
+          onSavePinHash={handleSaveVaultPinHash}
+          onClose={() => {
+            pendingVaultActionRef.current = null;
+            setVaultModal(null);
+          }}
         />
       )}
 

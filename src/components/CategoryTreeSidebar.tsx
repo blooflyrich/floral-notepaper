@@ -207,7 +207,9 @@ export const NoteListCard = memo(function NoteListCard({
 
   const translateX = dragOffset !== null ? dragOffset : swipedOpen ? -SWIPE_ACTION_WIDTH : 0;
   const revealSwipeActions = swipedOpen || (dragOffset !== null && dragOffset < -1);
-  const showThumb = Boolean(coverUrl && !thumbFailed);
+  const isMasked = note.privacy === "masked";
+  const isVaultNote = note.privacy === "vault";
+  const showThumb = Boolean(!isMasked && coverUrl && !thumbFailed);
 
   const cardInner = (
     <div
@@ -288,9 +290,29 @@ export const NoteListCard = memo(function NoteListCard({
               {formatShortDate(note.updatedAt)}
             </span>
           </div>
-          <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors duration-150">
-            {renderHighlightedText(previewText, highlightQuery)}
-          </p>
+          {isMasked ? (
+            <p className="text-[11px] text-bamboo/80 leading-relaxed flex items-center gap-1">
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="shrink-0"
+              >
+                <rect x="4" y="11" width="16" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+              <span>私密内容已隐藏</span>
+            </p>
+          ) : (
+            <p className="text-[11px] text-ink-ghost leading-relaxed line-clamp-2 group-hover:text-ink-faint transition-colors duration-150">
+              {renderHighlightedText(previewText, highlightQuery)}
+            </p>
+          )}
           {(note.tags?.length ?? 0) > 0 ? (
             <div className="flex flex-wrap items-center gap-1 mt-1">
               {(note.tags ?? []).slice(0, 2).map((tag) => (
@@ -321,7 +343,15 @@ export const NoteListCard = memo(function NoteListCard({
                 defaultValue: "{{count}} 字",
               })}
             </span>
-            {note.hasAudio ? (
+            {isMasked || isVaultNote ? (
+              <span
+                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[9px] font-body bg-bamboo-mist/90 text-bamboo shrink-0"
+                title={isVaultNote ? "位于私密暗匣" : "列表防窥遮罩"}
+              >
+                <span>{isVaultNote ? "暗匣" : "防窥"}</span>
+              </span>
+            ) : null}
+            {note.hasAudio && !isMasked ? (
               <span
                 className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[9px] font-body bg-bamboo-mist/85 text-bamboo shrink-0"
                 title="包含语音录音"

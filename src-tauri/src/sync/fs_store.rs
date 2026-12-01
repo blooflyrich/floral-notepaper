@@ -447,6 +447,7 @@ mod tests {
             deleted_at: 0,
             pinned: false,
             tags: Vec::new(),
+            privacy: String::new(),
         };
         store
             .save_note_with_meta("n-empty", "", &meta)

@@ -1,6 +1,6 @@
 import { t, type TFunction } from "i18next";
 import { invoke } from "@tauri-apps/api/core";
-import type { Note, NoteMetadata, NoteSearchHit, SaveNoteRequest } from "./types";
+import type { Note, NoteMetadata, NotePrivacy, NoteSearchHit, SaveNoteRequest } from "./types";
 
 interface SerializedAppError {
   code?: unknown;
@@ -82,6 +82,10 @@ export function togglePinNote(id: string): Promise<NoteMetadata> {
 
 export function setNoteTags(id: string, tags: string[]): Promise<NoteMetadata> {
   return invoke("notes_set_tags", { id, tags });
+}
+
+export function setNotePrivacy(id: string, privacy: NotePrivacy): Promise<NoteMetadata> {
+  return invoke("notes_set_privacy", { id, privacy });
 }
 
 export function listCategories(): Promise<string[]> {

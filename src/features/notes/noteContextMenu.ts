@@ -1,6 +1,15 @@
 import { t, type TFunction } from "i18next";
+import type { NotePrivacy } from "./types";
 
-export type NoteContextMenuAction = "pin" | "tags" | "poster" | "export" | "move" | "delete";
+export type NoteContextMenuAction =
+  | "pin"
+  | "tags"
+  | "mask"
+  | "vault"
+  | "poster"
+  | "export"
+  | "move"
+  | "delete";
 
 export interface NoteContextMenuItem {
   action: NoteContextMenuAction;
@@ -11,7 +20,10 @@ export interface NoteContextMenuItem {
 export function getNoteContextMenuItems(
   translate: TFunction = t,
   isPinned = false,
+  privacy: NotePrivacy = "",
 ): NoteContextMenuItem[] {
+  const isMasked = privacy === "masked";
+  const isVault = privacy === "vault";
   return [
     {
       action: "pin",
@@ -24,8 +36,20 @@ export function getNoteContextMenuItems(
       label: translate("noteMenu.manageTags", { defaultValue: "管理印签（标签）…" }),
     },
     {
+      action: "mask",
+      label: isMasked
+        ? "取消防窥遮罩"
+        : isVault
+          ? "改为防窥遮罩（移出暗匣）"
+          : "防窥遮罩（隐藏列表摘要）",
+    },
+    {
+      action: "vault",
+      label: isVault ? "移出私密暗匣" : "移入私密暗匣",
+    },
+    {
       action: "poster",
-      label: translate("noteMenu.poster", { defaultValue: "生成花笺长图" }),
+      label: translate("noteMenu.poster", { defaultValue: "生成素记长图" }),
     },
     {
       action: "export",

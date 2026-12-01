@@ -19,6 +19,7 @@ const REQUIRED = [
   "android.permission.FOREGROUND_SERVICE_MICROPHONE",
   "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
   "android.permission.POST_NOTIFICATIONS",
+  "android.permission.USE_BIOMETRIC",
 ];
 
 const FLOATING_SERVICE_SNIPPET = `        <service

@@ -97,11 +97,15 @@ export function displayPreview(preview: string): string {
 }
 
 export function getDisplayTitle(
-  note: Pick<NoteMetadata, "title" | "preview">,
+  note: Pick<NoteMetadata, "title" | "preview" | "privacy">,
   translate: TFunction = t,
 ): string {
   const title = note.title.trim();
   if (title) return title;
+
+  if (note.privacy === "masked") {
+    return translate("common.privateNote", { defaultValue: "私密笔记" });
+  }
 
   const preview = displayPreview(note.preview);
   if (preview) return Array.from(preview).slice(0, 20).join("");
@@ -185,6 +189,7 @@ export function metadataFromNote(note: Note): NoteMetadata {
     pinned: Boolean(note.pinned),
     coverImage: extractFirstImageSrc(note.content),
     tags: note.tags ?? [],
+    privacy: note.privacy ?? "",
   };
 }
 
@@ -345,7 +350,7 @@ export function filterNotes(notes: NoteMetadata[], query: string): NoteMetadata[
     const haystack = [
       note.title,
       note.category,
-      note.preview,
+      note.privacy === "masked" ? "" : note.preview,
       note.fileName,
       getDisplayTitle(note),
       ...tagTokens,

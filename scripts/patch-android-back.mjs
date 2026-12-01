@@ -824,6 +824,7 @@ import android.app.UiModeManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -833,9 +834,12 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -846,9 +850,11 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -972,6 +978,24 @@ class FloatingBubbleBridge(
   fun setThemeMode(mode: String) {
     FloatingBubbleStore.saveThemeOption(activity, mode)
     activity.applyApplicationNightMode(mode)
+  }
+
+  @JavascriptInterface
+  fun isBiometricAvailable(): Boolean = activity.isBiometricAvailable()
+
+  @JavascriptInterface
+  fun authenticateBiometric(requestId: String, title: String, subtitle: String) {
+    activity.authenticateBiometric(requestId, title, subtitle)
+  }
+
+  @JavascriptInterface
+  fun setSecureScreen(enabled: Boolean) {
+    activity.setSecureScreen(enabled)
+  }
+
+  @JavascriptInterface
+  fun hapticFeedback(kind: String) {
+    activity.performHaptic(kind)
   }
 }
 
@@ -1266,6 +1290,125 @@ class MainActivity : TauriActivity() {
         NativeDiagLogger.log(this, TAG, "setApplicationNightMode($normalized -> $target)")
       } catch (err: Throwable) {
         NativeDiagLogger.error(this, TAG, "setApplicationNightMode failed", err)
+      }
+    }
+  }
+
+  /** v3.1.0：判断设备是否具备可用的生物识别（指纹 / 面容），无需引入额外 AndroidX 依赖。 */
+  @Suppress("DEPRECATION")
+  fun isBiometricAvailable(): Boolean {
+    return try {
+      when {
+        Build.VERSION.SDK_INT >= 30 -> {
+          val bm = getSystemService(BiometricManager::class.java)
+          bm?.canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+              BiometricManager.Authenticators.BIOMETRIC_WEAK
+          ) == BiometricManager.BIOMETRIC_SUCCESS
+        }
+        Build.VERSION.SDK_INT == 29 -> {
+          val bm = getSystemService(BiometricManager::class.java)
+          bm?.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+        }
+        Build.VERSION.SDK_INT == 28 -> {
+          packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+        }
+        else -> false
+      }
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  /** v3.1.0：唤起 Android 原生系统指纹 / 面容验证对话框，结果回调至 window.__sujiBiometricResult。 */
+  @Suppress("DEPRECATION")
+  fun authenticateBiometric(requestId: String, title: String, subtitle: String) {
+    ui.post {
+      if (isFinishing || isDestroyed) {
+        deliverBiometricResult(requestId, false, "activity_destroyed")
+        return@post
+      }
+      if (Build.VERSION.SDK_INT < 28 || !isBiometricAvailable()) {
+        deliverBiometricResult(requestId, false, "unavailable")
+        return@post
+      }
+      try {
+        val builder = BiometricPrompt.Builder(this)
+          .setTitle(title.ifBlank { "开启素记暗匣" })
+          .setSubtitle(subtitle.ifBlank { "验证指纹或面容以查看私密笔记" })
+          .setNegativeButton("改用 PIN 码", mainExecutor) { _, _ ->
+            deliverBiometricResult(requestId, false, "fallback_pin")
+          }
+        if (Build.VERSION.SDK_INT >= 30) {
+          builder.setAllowedAuthenticators(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+              BiometricManager.Authenticators.BIOMETRIC_WEAK
+          )
+        }
+        val prompt = builder.build()
+        val signal = CancellationSignal()
+        prompt.authenticate(
+          signal,
+          mainExecutor,
+          object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+              deliverBiometricResult(requestId, true, "")
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+              deliverBiometricResult(requestId, false, errString?.toString() ?: "error_$errorCode")
+            }
+
+            override fun onAuthenticationFailed() {
+              // 允许用户重试指纹，不提前关闭弹窗
+            }
+          }
+        )
+      } catch (err: Throwable) {
+        NativeDiagLogger.error(this, TAG, "authenticateBiometric failed", err)
+        deliverBiometricResult(requestId, false, err.message ?: "exception")
+      }
+    }
+  }
+
+  private fun deliverBiometricResult(requestId: String, ok: Boolean, reason: String) {
+    ui.post {
+      val wv = appWebView ?: return@post
+      val idJson = JSONObject.quote(requestId)
+      val reasonJson = JSONObject.quote(reason)
+      wv.evaluateJavascript(
+        "(function(){ try { if (typeof window.__sujiBiometricResult === 'function') window.__sujiBiometricResult($idJson, $ok, $reasonJson); } catch(e){} })()",
+        null,
+      )
+    }
+  }
+
+  /** v3.1.0：进入私密暗匣或查看私密笔记时动态开启 FLAG_SECURE，防系统截屏与多任务后台缩略图泄露。 */
+  fun setSecureScreen(enabled: Boolean) {
+    ui.post {
+      if (isFinishing || isDestroyed) return@post
+      try {
+        if (enabled) {
+          window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+          window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  /** v3.1.0：轻量触感反馈（深拉越界开匣、长按 Logo 暗门）。 */
+  fun performHaptic(kind: String) {
+    ui.post {
+      try {
+        val code = if (kind == "confirm" && Build.VERSION.SDK_INT >= 30) {
+          HapticFeedbackConstants.CONFIRM
+        } else {
+          HapticFeedbackConstants.LONG_PRESS
+        }
+        window?.decorView?.performHapticFeedback(code)
+      } catch (_: Throwable) {
       }
     }
   }
@@ -1913,6 +2056,11 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onPause() {
+    // v3.1.0：切后台/息屏立即通知前端对已解锁的私密暗匣自动落锁
+    appWebView?.evaluateJavascript(
+      "(function(){ try { window.dispatchEvent(new Event('suji-app-background')); } catch(e){} })()",
+      null,
+    )
     // v3.0.2：退出/切后台不再盖白帘，让系统原生退场动画直接顺滑缩小真实界面，彻底消除「先白屏再退出」
     if (
       FloatingBubbleService.isEnabled(this) &&
@@ -2136,13 +2284,16 @@ object FloatingLocalNoteReader {
         val obj = arr.optJSONObject(i) ?: continue
         val deletedAt = obj.optString("deletedAt", "")
         if (deletedAt.isNotBlank() && deletedAt != "null") continue
+        // v3.1.0：悬浮窗内笔记列表严禁暴露暗匣笔记，防窥遮罩笔记隐藏正文摘要
+        val privacy = obj.optString("privacy", "").trim()
+        if (privacy == "vault") continue
         val id = obj.optString("id", "").trim()
         if (id.isEmpty() || !seen.add(id)) continue
         out.add(
           FloatingLocalNote(
             id = id,
             title = obj.optString("title", ""),
-            preview = obj.optString("preview", ""),
+            preview = if (privacy == "masked") "私密内容已隐藏" else obj.optString("preview", ""),
             category = obj.optString("category", ""),
             updatedAt = obj.optString("updatedAt", ""),
             kind = obj.optString("kind", "markdown").ifBlank { "markdown" },

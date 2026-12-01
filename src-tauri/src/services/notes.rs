@@ -53,6 +53,12 @@ pub struct AppConfig {
     pub paper_texture: String,
     #[serde(default)]
     pub liquid_glass_cards: bool,
+    /// v3.1.0：是否在顶栏显示私密暗匣快捷锁图标（默认隐藏，保持界面无痕极简）。
+    #[serde(default)]
+    pub show_vault_topbar_button: bool,
+    /// v3.1.0：本机暗匣独立 PIN 码的加盐 SHA-256 哈希（空字符串表示尚未设置）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vault_pin_hash: String,
     #[serde(default = "default_note_kind")]
     pub default_note_kind: String,
     #[serde(default = "default_reading_width")]
@@ -130,6 +136,15 @@ pub fn normalize_kind(kind: &str) -> String {
     }
 }
 
+/// 归一化隐私级别：仅允许 ""（普通）/ "masked"（防窥遮罩）/ "vault"（暗匣隐匿）。
+pub fn normalize_privacy(privacy: &str) -> String {
+    match privacy.trim() {
+        "masked" => "masked".to_string(),
+        "vault" => "vault".to_string(),
+        _ => String::new(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteMetadata {
@@ -163,6 +178,9 @@ pub struct NoteMetadata {
     /// v3.0.0：笔记是否包含语音录音（用于瀑布流/列表卡片渲染音频小徽章与声波视觉标识）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_audio: bool,
+    /// v3.1.0：隐私级别：""（普通）/ "masked"（列表防窥遮罩）/ "vault"（私密暗匣），随 LWW 跨端同步。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub privacy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -183,6 +201,8 @@ pub struct Note {
     pub pinned: bool,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub privacy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -950,6 +970,29 @@ impl NoteStore {
         Ok(note.clone())
     }
 
+    /// v3.1.0 设置笔记隐私级别（"" 普通 / "masked" 防窥遮罩 / "vault" 私密暗匣）：
+    /// 推进元数据 LWW 时钟，确保两端同步自动隐入暗匣或套上防窥遮罩。
+    pub fn set_privacy(&self, id: &str, privacy: &str) -> Result<NoteMetadata, AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let note = metadata_file
+            .notes
+            .iter_mut()
+            .find(|note| note.id == id)
+            .ok_or_else(|| AppError::note_not_found(id))?;
+        let normalized = normalize_privacy(privacy);
+        if note.privacy != normalized {
+            let now_ms = Utc::now().timestamp_millis();
+            let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+            note.privacy = normalized;
+            note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
+            let updated = note.clone();
+            self.save_metadata(&metadata_file)?;
+            return Ok(updated);
+        }
+        Ok(note.clone())
+    }
+
     /// v1.3.0 回收站：列出软删除笔记。正文、图片、分类全部保留在原地，
     /// 因此同步快照仍能扫到它们，两端回收站内容天然一致。
     pub fn list_trash_notes(&self) -> Result<Vec<NoteMetadata>, AppError> {
@@ -1024,6 +1067,7 @@ impl NoteStore {
             kind: metadata.kind,
             pinned: metadata.pinned,
             tags,
+            privacy: normalize_privacy(&metadata.privacy),
         })
     }
 
@@ -1055,6 +1099,7 @@ impl NoteStore {
             tags: inline_tags.clone(),
             tags_initialized: true,
             has_audio: extract_has_audio(&request.content),
+            privacy: String::new(),
         };
 
         fs::write(&note_path, &request.content)?;
@@ -1074,6 +1119,7 @@ impl NoteStore {
             kind: metadata.kind.clone(),
             pinned: false,
             tags: inline_tags,
+            privacy: String::new(),
         })
     }
 
@@ -1133,6 +1179,7 @@ impl NoteStore {
             kind: note.kind.clone(),
             pinned: note.pinned,
             tags: note.tags.clone(),
+            privacy: normalize_privacy(&note.privacy),
         };
 
         self.save_metadata(&metadata_file)?;
@@ -1185,13 +1232,23 @@ impl NoteStore {
             if note.deleted_at.is_some() {
                 continue;
             }
+            // v3.1.0：暗匣笔记在常规搜索中彻底隐身；防窥遮罩笔记仅匹配标题/分类/印签，绝不泄露正文密钥片段。
+            let privacy = normalize_privacy(&note.privacy);
+            if privacy == "vault" {
+                continue;
+            }
+            let is_masked = privacy == "masked";
             let path = self.note_path_in_category(&note.file_name, &note.category);
             if !path.exists() {
                 continue;
             }
 
-            let raw_body = fs::read_to_string(&path).unwrap_or_default();
-            let plain_body = sync_plain_text(&raw_body);
+            let plain_body = if is_masked {
+                String::new()
+            } else {
+                let raw_body = fs::read_to_string(&path).unwrap_or_default();
+                sync_plain_text(&raw_body)
+            };
 
             let title_norm = normalize_search_text(&note.title);
             let category_norm = normalize_search_text(&note.category);
@@ -1202,15 +1259,22 @@ impl NoteStore {
                 .collect::<Vec<_>>()
                 .join(" ");
             let tags_norm = normalize_search_text(&tags_joined);
-            let file_norm = normalize_search_text(&note.file_name);
-            let body_norm = normalize_search_text(&plain_body);
+            let file_norm = if is_masked {
+                String::new()
+            } else {
+                normalize_search_text(&note.file_name)
+            };
+            let body_norm = if is_masked {
+                String::new()
+            } else {
+                normalize_search_text(&plain_body)
+            };
 
             let all_matched = terms.iter().all(|term| {
                 title_norm.contains(term)
                     || category_norm.contains(term)
                     || tags_norm.contains(term)
-                    || file_norm.contains(term)
-                    || body_norm.contains(term)
+                    || (!is_masked && (file_norm.contains(term) || body_norm.contains(term)))
             });
             if !all_matched {
                 continue;
@@ -1226,7 +1290,7 @@ impl NoteStore {
             if category_norm.contains(&normalized_query) {
                 score += 50;
             }
-            if body_norm.contains(&normalized_query) {
+            if !is_masked && body_norm.contains(&normalized_query) {
                 score += 35;
             }
             for term in &terms {
@@ -1236,13 +1300,17 @@ impl NoteStore {
                 if category_norm.contains(term) {
                     score += 30;
                 }
-                if body_norm.contains(term) {
+                if !is_masked && body_norm.contains(term) {
                     score += 20;
                 }
             }
 
-            let snippet = extract_search_snippet(&plain_body, &terms)
-                .unwrap_or_else(|| note.preview.clone());
+            let snippet = if is_masked {
+                "私密内容已隐藏".to_string()
+            } else {
+                extract_search_snippet(&plain_body, &terms)
+                    .unwrap_or_else(|| note.preview.clone())
+            };
 
             hits.push((
                 score,
@@ -1476,6 +1544,12 @@ impl NoteStore {
                     note.tags_initialized = true;
                     dirty_metadata = true;
                 }
+                // v3.1.0：隐私级别（普通 / 防窥遮罩 / 私密暗匣）随字段级 LWW 跨端同步。
+                let synced_privacy = normalize_privacy(&m.privacy);
+                if note.privacy != synced_privacy {
+                    note.privacy = synced_privacy;
+                    dirty_metadata = true;
+                }
                 // v1.3.0：分类跨端同步。只改 metadata 不搬文件会让下一篇正文
                 // 读不到，因此这里把正文从旧目录迁到胜者分类对应目录。
                 if note.category != m.category {
@@ -1539,6 +1613,7 @@ impl NoteStore {
                     .unwrap_or_else(|| extract_inline_tags(content)),
                 tags_initialized: true,
                 has_audio: extract_has_audio(content),
+                privacy: winner.map(|m| normalize_privacy(&m.privacy)).unwrap_or_default(),
             });
             dirty_metadata = true;
             self.note_path_in_category(&file_name, &category)
@@ -1584,6 +1659,7 @@ impl NoteStore {
                 deleted_at: n.deleted_at.unwrap_or(0),
                 pinned: n.pinned,
                 tags: n.tags,
+                privacy: normalize_privacy(&n.privacy),
             })
             .unwrap_or_default()
     }
@@ -2302,6 +2378,8 @@ impl NoteStore {
             paper_theme: default_paper_theme(),
             paper_texture: default_paper_texture(),
             liquid_glass_cards: false,
+            show_vault_topbar_button: false,
+            vault_pin_hash: String::new(),
             default_note_kind: default_note_kind(),
             reading_width: default_reading_width(),
             font_size: default_font_size(),
@@ -2655,6 +2733,7 @@ impl NoteStore {
                 tags: extract_inline_tags(&content),
                 tags_initialized: true,
                 has_audio: extract_has_audio(&content),
+                privacy: String::new(),
             });
         }
         Ok(())
@@ -3929,6 +4008,8 @@ mod tests {
             paper_theme: "pine-ink".into(),
             paper_texture: "subtle".into(),
             liquid_glass_cards: false,
+            show_vault_topbar_button: false,
+            vault_pin_hash: String::new(),
             default_note_kind: "markdown".into(),
             reading_width: "comfortable".into(),
             font_size: 16,
@@ -4792,6 +4873,7 @@ mod tests {
                     tags: Vec::new(),
                     tags_initialized: false,
                     has_audio: false,
+                    privacy: String::new(),
                 },
                 NoteMetadata {
                     id: id.into(),
@@ -4809,6 +4891,7 @@ mod tests {
                     tags: Vec::new(),
                     tags_initialized: false,
                     has_audio: false,
+                    privacy: String::new(),
                 },
             ],
         };
