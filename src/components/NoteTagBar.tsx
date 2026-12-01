@@ -95,11 +95,18 @@ export function NoteTagBar({
     };
     updatePos();
     requestAnimationFrame(() => inputRef.current?.focus());
+    const dismissFloating = () => {
+      inputRef.current?.blur();
+      setEditing(false);
+      setDraft("");
+    };
     window.addEventListener("resize", updatePos);
     window.addEventListener("scroll", updatePos, true);
+    window.addEventListener("suji-dismiss-floating-menus", dismissFloating);
     return () => {
       window.removeEventListener("resize", updatePos);
       window.removeEventListener("scroll", updatePos, true);
+      window.removeEventListener("suji-dismiss-floating-menus", dismissFloating);
     };
   }, [editing]);
 

@@ -51,8 +51,13 @@ export function NotePrivacyPill({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onDismiss = () => setOpen(false);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("suji-dismiss-floating-menus", onDismiss);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("suji-dismiss-floating-menus", onDismiss);
+    };
   }, [open]);
 
   const toggleOpen = () => {

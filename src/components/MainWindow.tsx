@@ -2147,6 +2147,10 @@ export function MainWindow({
         if (Math.abs(dx) >= Math.abs(dy) * 1.15) {
           locked = "horizontal";
           mobileRootRef.current?.setAttribute("data-swiping-back", "true");
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          setMobileEditorMoreOpen(false);
+          setSyncPopoverOpen(false);
+          window.dispatchEvent(new Event("suji-dismiss-floating-menus"));
         } else {
           locked = "vertical";
           return;
@@ -3671,6 +3675,10 @@ export function MainWindow({
         ) {
           mode = "swipe";
           mobileRootRef.current?.setAttribute("data-swiping-back", "true");
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          setMobileEditorMoreOpen(false);
+          setSyncPopoverOpen(false);
+          window.dispatchEvent(new Event("suji-dismiss-floating-menus"));
         } else if (Math.abs(midDy) >= 18 && Math.abs(midDy) > Math.abs(midDx) * 1.3 && Math.abs(distDelta) < 12) {
           mode = "ignore";
           return;
@@ -8226,6 +8234,7 @@ export function MainWindow({
             ? (notes.find((n) => n.id === mobileActionSheetNoteId) ?? null)
             : null
         }
+        imageBaseDir={imageBaseDir ?? undefined}
         t={t}
         onClose={() => setMobileActionSheetNoteId(null)}
         onSetPrivacy={(noteId, privacy) => handleSetNotePrivacy(noteId, privacy)}

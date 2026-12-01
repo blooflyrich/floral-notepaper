@@ -92,6 +92,8 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
         if (Math.hypot(dx, dy) < 10) return;
         if (Math.abs(dx) >= Math.abs(dy) * 1.25) {
           locked = "horizontal";
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          window.dispatchEvent(new Event("suji-dismiss-floating-menus"));
         } else {
           locked = "vertical";
           return;

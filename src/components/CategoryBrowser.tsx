@@ -142,12 +142,12 @@ export function CategoryBrowser({
               {node.name}
             </span>
             <span
-              className={`ml-auto shrink-0 min-w-[20px] text-center px-1.5 py-[1px] rounded-full text-[10.5px] font-mono tabular-nums ${
+              className={`shrink-0 min-w-[20px] text-center px-1.5 py-[1px] rounded-full text-[10.5px] font-mono tabular-nums ${
                 isActive
-                  ? "bg-bamboo/20 text-bamboo"
+                  ? "bg-bamboo/18 text-bamboo"
                   : node.totalCount > 0
-                    ? "bg-bamboo/8 text-bamboo/75"
-                    : "text-ink-ghost/70"
+                    ? "bg-bamboo/8 text-ink-faint/80"
+                    : "text-ink-ghost/65"
               }`}
             >
               {node.totalCount}
@@ -162,7 +162,7 @@ export function CategoryBrowser({
                 onClose();
                 onCreateNoteInCategory(node.path);
               }}
-              className="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg text-bamboo/75 hover:text-bamboo hover:bg-bamboo/12 active:scale-95 transition-all cursor-pointer"
+              className="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg text-ink-ghost/85 hover:text-bamboo hover:bg-bamboo-mist/70 active:scale-95 transition-all cursor-pointer"
               title={`在「${node.name}」新建笔记`}
               aria-label={`在「${node.name}」新建笔记`}
             >
@@ -172,7 +172,7 @@ export function CategoryBrowser({
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2.1"
+                strokeWidth="1.85"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >

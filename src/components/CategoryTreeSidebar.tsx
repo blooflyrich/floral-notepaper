@@ -896,22 +896,35 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
               className="flex-1 min-w-0 px-1.5 py-0.5 text-[11.5px] font-body text-ink bg-cloud border border-bamboo/40 rounded"
             />
           ) : (
-            <span
-              className={`flex-1 min-w-0 truncate transition-colors duration-150 ${
-                node.depth === 0
-                  ? "text-[12.5px] font-medium"
-                  : "text-[12px] font-normal"
-              } ${
-                isFiltering
-                  ? "text-bamboo font-medium"
-                  : "text-ink-soft group-hover/cat:text-ink"
-              }`}
-            >
-              {node.name}
-            </span>
+            <div className="flex-1 min-w-0 flex items-center gap-1.5">
+              <span
+                className={`truncate transition-colors duration-150 ${
+                  node.depth === 0
+                    ? "text-[12.5px] font-medium"
+                    : "text-[12px] font-normal"
+                } ${
+                  isFiltering
+                    ? "text-bamboo font-medium"
+                    : "text-ink-soft group-hover/cat:text-ink"
+                }`}
+              >
+                {node.name}
+              </span>
+              <span
+                className={`shrink-0 min-w-[18px] text-center px-1.5 py-[1px] rounded-full text-[10px] font-mono tabular-nums transition-colors duration-150 ${
+                  isFiltering
+                    ? "bg-bamboo/18 text-bamboo"
+                    : node.totalCount > 0
+                      ? "bg-bamboo/8 text-ink-faint/80"
+                      : "text-ink-ghost/60"
+                }`}
+              >
+                {node.totalCount}
+              </span>
+            </div>
           )}
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {onCreateNoteInCategory && (
               <button
                 type="button"
@@ -919,19 +932,19 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
                   e.stopPropagation();
                   onCreateNoteInCategory(node.path);
                 }}
-                className={`w-6 h-6 flex items-center justify-center rounded-md text-bamboo/75 hover:text-bamboo hover:bg-bamboo-mist/80 transition-all duration-150 cursor-pointer ${
+                className={`w-[26px] h-[26px] flex items-center justify-center rounded-lg text-ink-ghost/85 hover:text-bamboo hover:bg-bamboo-mist/70 active:scale-95 transition-all duration-150 cursor-pointer ${
                   isMobile ? "opacity-85" : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
                 }`}
                 title={newNoteHereLabel}
                 aria-label={newNoteHereLabel}
               >
                 <svg
-                  width="12.5"
-                  height="12.5"
+                  width="13.5"
+                  height="13.5"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.1"
+                  strokeWidth="1.85"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -948,19 +961,19 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
                 e.stopPropagation();
                 onStartCreateSubcategory(node.path);
               }}
-              className={`w-5 h-5 flex items-center justify-center rounded text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/70 transition-all duration-150 cursor-pointer ${
-                isMobile ? "opacity-70" : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
+              className={`w-[26px] h-[26px] flex items-center justify-center rounded-lg text-ink-ghost/85 hover:text-bamboo hover:bg-bamboo-mist/70 active:scale-95 transition-all duration-150 cursor-pointer ${
+                isMobile ? "opacity-85" : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
               }`}
               title={newSubLabel}
               aria-label={newSubLabel}
             >
               <svg
-                width="12"
-                height="12"
+                width="13.5"
+                height="13.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="1.85"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -969,18 +982,6 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
               </svg>
             </button>
 
-            <span
-              className={`min-w-[18px] text-center px-1.5 py-[1px] rounded-full text-[10px] font-mono tabular-nums transition-colors duration-150 ${
-                isFiltering
-                  ? "bg-bamboo/20 text-bamboo"
-                  : node.totalCount > 0
-                    ? "bg-bamboo/8 text-bamboo/75"
-                    : "text-ink-ghost/65"
-              }`}
-            >
-              {node.totalCount}
-            </span>
-
             <button
               type="button"
               data-testid={`category-filter-${node.path}`}
@@ -988,24 +989,24 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
                 e.stopPropagation();
                 onToggleFilter(node.path);
               }}
-              className={`w-5 h-5 flex items-center justify-center rounded cursor-pointer transition-all duration-150 ${
+              className={`w-[26px] h-[26px] flex items-center justify-center rounded-lg active:scale-95 cursor-pointer transition-all duration-150 ${
                 isFiltering
-                  ? "bg-bamboo/25 text-bamboo opacity-100"
+                  ? "bg-bamboo/18 text-bamboo opacity-100"
                   : isMobile
-                    ? "text-bamboo/55 hover:text-bamboo hover:bg-bamboo-mist/60"
-                    : "text-bamboo/45 opacity-0 group-hover/cat:opacity-100 focus:opacity-100 hover:text-bamboo hover:bg-bamboo-mist/60"
+                    ? "text-ink-ghost/85 opacity-85 hover:text-bamboo hover:bg-bamboo-mist/70"
+                    : "text-ink-ghost/85 opacity-0 group-hover/cat:opacity-100 focus:opacity-100 hover:text-bamboo hover:bg-bamboo-mist/70"
               }`}
               title={isFiltering ? `${filterLabel}（再次点击取消）` : filterLabel}
               aria-label={isFiltering ? `${filterLabel}（再次点击取消）` : filterLabel}
               aria-pressed={isFiltering}
             >
               <svg
-                width="12"
-                height="12"
+                width="13.5"
+                height="13.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="1.85"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
