@@ -820,6 +820,7 @@ class ScreenCaptureService : Service() {
 
 const mainActivityKotlin = `package com.suji.notes
 
+import android.app.UiModeManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -966,6 +967,12 @@ class FloatingBubbleBridge(
     )
     activity.applySavedThemePalette()
   }
+
+  @JavascriptInterface
+  fun setThemeMode(mode: String) {
+    FloatingBubbleStore.saveThemeOption(activity, mode)
+    activity.applyApplicationNightMode(mode)
+  }
 }
 
 /**
@@ -1110,7 +1117,6 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     activeInstance = WeakReference(this)
     NativeDiagLogger.log(this, TAG, "MainActivity.onCreate")
-    writeLocalDeviceModelHint()
     val savedTheme = FloatingBubbleStore.loadThemePalette(this)
     guardColorHex = String.format("#%06X", 0xFFFFFF and savedTheme.paper)
     applyWindowPaperPalette(savedTheme.paper, savedTheme.isDark)
@@ -1119,17 +1125,27 @@ class MainActivity : TauriActivity() {
     installImeInsetsGuard()
     val initAction = intent?.action
     launchedViaShortcut = initAction == ACTION_QUICK_VOICE || initAction == ACTION_QUICK_NEW_NOTE
-    // v3.0.2：挂在 decorView 顶层的冷启动印徽帘不受 setContentView 影响，全程稳盖空白加载期；
-    // 桌面图标长按快捷方式启动时跳过印徽停留直达目标。
+    // v3.0.3：Android 12+ (API 31+) 系统开屏本身已展示定制透明底素记折角矢量标，
+    // 这里仅保留同纸色单层过渡帘承接 WebView 初始化，消灭「系统开屏 + 自绘印徽」双段重复感；
+    // Android 11 及以下仍由原生 SujiLaunchEmblemView 展示开屏印徽。
+    val useInlineEmblem = !launchedViaShortcut && Build.VERSION.SDK_INT < 31
     coldLaunchActive = true
     coldLaunchStartMs = SystemClock.uptimeMillis()
     holdingForContent = true
-    applyShowGuard(showLaunchEmblem = !launchedViaShortcut)
+    applyShowGuard(showLaunchEmblem = useInlineEmblem)
     armSafetyHide(if (launchedViaShortcut) 1400L else 2200L)
     installBackDispatcherGuard()
     handleIncomingShareIntent(intent)
     handleShortcutIntent(intent)
-    reactivateFloatingBubbleIfEnabled(showImmediately = false)
+    // 将非首帧关键的磁盘写入、应用级暗色同步与悬浮球状态检查延后至首帧绘制后，缩短系统开屏停留耗时。
+    ui.post {
+      if (isFinishing || isDestroyed) return@post
+      val persistedOption = FloatingBubbleStore.loadThemeOption(this)
+      val effectiveOption = persistedOption ?: if (savedTheme.isDark) "dark" else "light"
+      applyApplicationNightMode(effectiveOption)
+      writeLocalDeviceModelHint()
+      reactivateFloatingBubbleIfEnabled(showImmediately = false)
+    }
   }
 
   override fun onContentChanged() {
@@ -1220,6 +1236,37 @@ class MainActivity : TauriActivity() {
       val th = FloatingBubbleStore.loadThemePalette(this)
       guardColorHex = String.format("#%06X", 0xFFFFFF and th.paper)
       applyWindowPaperPalette(th.paper, th.isDark)
+    }
+  }
+
+  /**
+   * v3.0.3：Android 12+ 官方应用级明暗持久化（UiModeManager.setApplicationNightMode）。
+   * 写入后由系统服务持久化记住：即便彻底杀进程冷启动、素记代码尚未运行，
+   * SystemUI 也能在第 0ms 直接读取与用户纸色明暗一致的浅/深系统开屏，根治深色系统下黑底硬切亮绿爆闪。
+   */
+  fun applyApplicationNightMode(mode: String) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    ui.post {
+      if (isFinishing || isDestroyed) return@post
+      try {
+        val normalized = when (mode.trim().lowercase()) {
+          "light" -> "light"
+          "dark" -> "dark"
+          else -> "system"
+        }
+        if (FloatingBubbleStore.loadAppliedNightMode(this) == normalized) return@post
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager ?: return@post
+        val target = when (normalized) {
+          "light" -> UiModeManager.MODE_NIGHT_NO
+          "dark" -> UiModeManager.MODE_NIGHT_YES
+          else -> UiModeManager.MODE_NIGHT_AUTO
+        }
+        uiModeManager.setApplicationNightMode(target)
+        FloatingBubbleStore.saveAppliedNightMode(this, normalized)
+        NativeDiagLogger.log(this, TAG, "setApplicationNightMode($normalized -> $target)")
+      } catch (err: Throwable) {
+        NativeDiagLogger.error(this, TAG, "setApplicationNightMode failed", err)
+      }
     }
   }
 
@@ -1711,8 +1758,13 @@ class MainActivity : TauriActivity() {
     holdingForContent = false
     if (coldLaunchActive) {
       val elapsed = SystemClock.uptimeMillis() - coldLaunchStartMs
-      // v3.0.2：桌面图标长按快捷方式启动立即揭帘（0ms）；常规冷启动仅做 220ms 利落轻展，不再干等 500ms
-      val minHoldMs = if (launchedViaShortcut || pendingShortcutAction != null) 0L else 220L
+      // v3.0.3：Android 12+ 已由系统开屏呈现品牌标，WebView 就绪后 0ms 立即淡出（合并单段开屏）；
+      // 桌面图标长按快捷方式同样 0ms 直放；仅 Android 11 及以下保留 200ms 轻展停留。
+      val minHoldMs = if (launchedViaShortcut || pendingShortcutAction != null || Build.VERSION.SDK_INT >= 31) {
+        0L
+      } else {
+        200L
+      }
       val extraHold = (minHoldMs - elapsed).coerceAtLeast(0L)
       if (extraHold > 0L) {
         ui.post {
@@ -1817,7 +1869,7 @@ class MainActivity : TauriActivity() {
     guard.animate().cancel()
     guard.animate()
       .alpha(0f)
-      .setDuration(if (fastShortcut) 120L else 240L)
+      .setDuration(if (fastShortcut) 110L else if (Build.VERSION.SDK_INT >= 31) 160L else 220L)
       .setInterpolator(DecelerateInterpolator(1.8f))
       .withEndAction {
         guard.visibility = View.GONE
@@ -2270,6 +2322,8 @@ object FloatingBubbleStore {
   private const val KEY_TH_ACCENT = "th_accent"
   private const val KEY_TH_MIST = "th_mist"
   private const val KEY_TH_DARK = "th_dark"
+  private const val KEY_THEME_OPTION = "theme_option"
+  private const val KEY_APPLIED_NIGHT_MODE = "applied_night_mode"
 
   private fun parseHex(hex: String?, fallback: Int): Int {
     val raw = hex?.trim().orEmpty()
@@ -2317,6 +2371,29 @@ object FloatingBubbleStore {
       isDark = sp.getBoolean(KEY_TH_DARK, false),
     )
   }
+
+  fun saveThemeOption(context: Context, option: String) {
+    val clean = when (option.trim().lowercase()) {
+      "light" -> "light"
+      "dark" -> "dark"
+      else -> "system"
+    }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putString(KEY_THEME_OPTION, clean)
+      .apply()
+  }
+
+  fun loadThemeOption(context: Context): String? =
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_THEME_OPTION, null)
+
+  fun saveAppliedNightMode(context: Context, mode: String) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putString(KEY_APPLIED_NIGHT_MODE, mode)
+      .apply()
+  }
+
+  fun loadAppliedNightMode(context: Context): String? =
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_APPLIED_NIGHT_MODE, null)
 
   fun isEnabled(context: Context): Boolean =
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)

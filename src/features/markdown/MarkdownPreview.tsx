@@ -376,6 +376,32 @@ function TaskCheckbox({
   );
 }
 
+const MarkdownBody = memo(function MarkdownBody({
+  content,
+  renderHtml,
+  components,
+  emptyHint,
+}: {
+  content: string;
+  renderHtml: boolean;
+  components: Components;
+  emptyHint: string;
+}) {
+  if (!content.trim()) {
+    return <p className="text-ink-ghost leading-[1.9]">{emptyHint}</p>;
+  }
+  return (
+    <Markdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={renderHtml ? rehypePluginsWithHtml : rehypePluginsDefault}
+      urlTransform={allowImageUrlTransform}
+      components={components}
+    >
+      {content}
+    </Markdown>
+  );
+});
+
 export const MarkdownPreview = memo(function MarkdownPreview({
   content,
   fontSize = 14,
@@ -395,6 +421,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
   const loadedSrcsRef = useRef<Set<string>>(new Set());
+  const aspectRatiosRef = useRef<Map<string, string>>(new Map());
 
   const [selectedImage, setSelectedImage] = useState<{
     el: HTMLImageElement;
@@ -538,11 +565,22 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         const customPct = parseImageWidthPercent(imgWidth, imgStyle);
         const canInteract = Boolean(onContentChange || onImageClick || onImageEdit);
 
-        // v1.3.4 骨架淡入 + v3.0.2：已加载过的图片缩放重渲染时直接保持 opacity=1，零闪烁跳动
+        // v1.3.4 骨架淡入 + v3.0.3：已加载过的图片锁定原始纵横比且不触发过渡动画，
+        // 避免调整首图比例时相邻竖图在 Chromium 120 下发生尺寸跳变或闪屏。
         const alreadyLoaded = Boolean(resolvedSrc && loadedSrcsRef.current.has(resolvedSrc));
+        const knownAspect = resolvedSrc ? aspectRatiosRef.current.get(resolvedSrc) : undefined;
         const reveal = (el: HTMLImageElement | null) => {
           if (!el) return;
-          if (resolvedSrc) loadedSrcsRef.current.add(resolvedSrc);
+          if (resolvedSrc) {
+            loadedSrcsRef.current.add(resolvedSrc);
+            if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+              const ratio = `${el.naturalWidth} / ${el.naturalHeight}`;
+              aspectRatiosRef.current.set(resolvedSrc, ratio);
+              if (!el.style.aspectRatio) {
+                el.style.aspectRatio = ratio;
+              }
+            }
+          }
           el.style.opacity = "1";
           el.style.minHeight = "";
           el.style.background = "";
@@ -554,7 +592,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
             data-floral-raw-src={rawSrc}
             alt={alt ?? ""}
             width={customPct !== null ? `${customPct}%` : undefined}
-            className={`max-w-full rounded-lg my-2.5 mx-auto block transition-shadow ${
+            className={`max-w-full rounded-lg my-2.5 mx-auto block ${
               customPct === null ? "w-auto max-h-[62vh] h-auto object-contain" : "h-auto"
             } ${canInteract ? "cursor-pointer hover:ring-2 hover:ring-bamboo/45" : ""}`}
             title={
@@ -582,15 +620,19 @@ export const MarkdownPreview = memo(function MarkdownPreview({
                 : undefined
             }
             {...props}
-            // 放在 {...props} 之后，确保不被 Markdown 原始属性覆盖。
+            // 放在 {...props} 之后，确保不被 Markdown 原始属性覆盖；使用 async 解码避免大图重排期阻塞主线程。
             loading="eager"
-            decoding="sync"
+            decoding="async"
             style={{
               opacity: alreadyLoaded ? 1 : 0,
+              ...(knownAspect ? { aspectRatio: knownAspect } : undefined),
               ...(alreadyLoaded
                 ? undefined
-                : { minHeight: "96px", background: "rgba(90,125,90,0.06)" }),
-              transition: "opacity 120ms ease-out",
+                : {
+                    minHeight: "96px",
+                    background: "rgba(90,125,90,0.06)",
+                    transition: "opacity 120ms ease-out",
+                  }),
               ...(customPct !== null
                 ? { width: `${customPct}%`, maxWidth: "100%", height: "auto", maxHeight: "none" }
                 : undefined),
@@ -606,34 +648,23 @@ export const MarkdownPreview = memo(function MarkdownPreview({
     }),
     [imageBaseDir, onContentChange, onImageClick, onImageEdit, handleSelectImageEl, clearSelectedImage, t],
   );
+  const handleTaskToggle = useCallback((offset: number, checked: boolean) => {
+    const current = contentRef.current;
+    const changeFn = onContentChangeRef.current;
+    if (!changeFn || !/^[ xX]$/.test(current[offset] ?? "")) return;
+    changeFn(current.slice(0, offset) + (checked ? "x" : " ") + current.slice(offset + 1));
+  }, []);
+  const emptyHint = t("markdown.emptyHint", { defaultValue: "预览区会显示当前笔记内容" });
+  const hasContentChange = Boolean(onContentChange);
   return (
-    <TaskListContext.Provider
-      value={
-        onContentChange
-          ? (offset, checked) => {
-              if (!/^[ xX]$/.test(content[offset] ?? "")) return;
-              onContentChange(
-                content.slice(0, offset) + (checked ? "x" : " ") + content.slice(offset + 1),
-              );
-            }
-          : undefined
-      }
-    >
+    <TaskListContext.Provider value={hasContentChange ? handleTaskToggle : undefined}>
       <div ref={rootRef} className="font-body markdown-selectable" style={{ fontSize: `${fontSize}px` }}>
-        {content.trim() ? (
-          <Markdown
-            remarkPlugins={remarkPlugins}
-            rehypePlugins={renderHtml ? rehypePluginsWithHtml : rehypePluginsDefault}
-            urlTransform={allowImageUrlTransform}
-            components={components}
-          >
-            {content}
-          </Markdown>
-        ) : (
-          <p className="text-ink-ghost leading-[1.9]">
-            {t("markdown.emptyHint", { defaultValue: "预览区会显示当前笔记内容" })}
-          </p>
-        )}
+        <MarkdownBody
+          content={content}
+          renderHtml={renderHtml}
+          components={components}
+          emptyHint={emptyHint}
+        />
       </div>
       <InlineImageResizeOverlay
         imageEl={selectedImage?.el ?? null}

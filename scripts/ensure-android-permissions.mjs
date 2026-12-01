@@ -195,6 +195,103 @@ const DARK_THEME_XML = `<resources xmlns:tools="http://schemas.android.com/tools
 </resources>
 `;
 
+// v3.0.3：Android 12+ (API 31+) 专属系统开屏主题，配合 UiModeManager.setApplicationNightMode
+// 实现「进程未起先对齐浅/深底色 + 透明底素记折角矢量标」，根治深色系统下黑底白块图标硬切亮色爆闪。
+const LIGHT_THEME_V31_XML = `<resources>
+    <style name="Theme.suji" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">#F6F3EC</item>
+        <item name="android:colorBackground">#F6F3EC</item>
+        <item name="android:statusBarColor">#F6F3EC</item>
+        <item name="android:navigationBarColor">#F6F3EC</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowSplashScreenBackground">#F6F3EC</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_suji_splash</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+    </style>
+</resources>
+`;
+
+const DARK_THEME_V31_XML = `<resources>
+    <style name="Theme.suji" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">#191B1D</item>
+        <item name="android:colorBackground">#191B1D</item>
+        <item name="android:statusBarColor">#191B1D</item>
+        <item name="android:navigationBarColor">#191B1D</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">#191B1D</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_suji_splash</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+    </style>
+</resources>
+`;
+
+// Android 12+ 开屏安全圆规范：288dp 画布，主体 116dp 居中落在 192dp 安全圆内，纯透明背景零白块。
+const SPLASH_ICON_LIGHT_XML = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <group
+        android:pivotX="138"
+        android:pivotY="148"
+        android:rotation="-6">
+        <path
+            android:fillColor="#E3DDD0"
+            android:pathData="M118,112 L158,112 Q168,112 168,122 L168,174 Q168,184 158,184 L118,184 Q108,184 108,174 L108,122 Q108,112 118,112 Z" />
+    </group>
+    <path
+        android:fillColor="#FFFDF9"
+        android:strokeColor="#382D5A3D"
+        android:strokeWidth="1.6"
+        android:pathData="M126,102 L158,102 L180,124 L180,174 Q180,184 170,184 L126,184 Q116,184 116,174 L116,112 Q116,102 126,102 Z" />
+    <path
+        android:fillColor="#D92D5A3D"
+        android:pathData="M129,130 L148,130 Q150.25,130 150.25,132.25 Q150.25,134.5 148,134.5 L129,134.5 Q126.75,134.5 126.75,132.25 Q126.75,130 129,130 Z" />
+    <path
+        android:fillColor="#5E466853"
+        android:pathData="M129,144 L165,144 Q166.9,144 166.9,145.9 Q166.9,147.8 165,147.8 L129,147.8 Q127.1,147.8 127.1,145.9 Q127.1,144 129,144 Z" />
+    <path
+        android:fillColor="#40466853"
+        android:pathData="M129,156 L156,156 Q157.9,156 157.9,157.9 Q157.9,159.8 156,159.8 L129,159.8 Q127.1,159.8 127.1,157.9 Q127.1,156 129,156 Z" />
+    <path
+        android:fillColor="#2D5A3D"
+        android:pathData="M158,102 L180,124 L164,124 Q158,124 158,118 Z" />
+</vector>
+`;
+
+const SPLASH_ICON_DARK_XML = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <group
+        android:pivotX="138"
+        android:pivotY="148"
+        android:rotation="-6">
+        <path
+            android:fillColor="#2F3633"
+            android:pathData="M118,112 L158,112 Q168,112 168,122 L168,174 Q168,184 158,184 L118,184 Q108,184 108,174 L108,122 Q108,112 118,112 Z" />
+    </group>
+    <path
+        android:fillColor="#252B28"
+        android:strokeColor="#4A4FAA70"
+        android:strokeWidth="1.6"
+        android:pathData="M126,102 L158,102 L180,124 L180,174 Q180,184 170,184 L126,184 Q116,184 116,174 L116,112 Q116,102 126,102 Z" />
+    <path
+        android:fillColor="#E04FAA70"
+        android:pathData="M129,130 L148,130 Q150.25,130 150.25,132.25 Q150.25,134.5 148,134.5 L129,134.5 Q126.75,134.5 126.75,132.25 Q126.75,130 129,130 Z" />
+    <path
+        android:fillColor="#6698ADA0"
+        android:pathData="M129,144 L165,144 Q166.9,144 166.9,145.9 Q166.9,147.8 165,147.8 L129,147.8 Q127.1,147.8 127.1,145.9 Q127.1,144 129,144 Z" />
+    <path
+        android:fillColor="#4798ADA0"
+        android:pathData="M129,156 L156,156 Q157.9,156 157.9,157.9 Q157.9,159.8 156,159.8 L129,159.8 Q127.1,159.8 127.1,157.9 Q127.1,156 129,156 Z" />
+    <path
+        android:fillColor="#4FAA70"
+        android:pathData="M158,102 L180,124 L164,124 Q158,124 158,118 Z" />
+</vector>
+`;
+
 const roots = [path.join(repoRoot, "src-tauri/gen/android")];
 if (process.env.FLORAL_ANDROID_BUILD_DIR) {
   roots.push(path.resolve(process.env.FLORAL_ANDROID_BUILD_DIR));
@@ -267,19 +364,29 @@ for (const baseRoot of roots) {
   // 1d. 写入 XML 与矢量图标资源
   const xmlDir = path.join(mainDir, "res/xml");
   const drawableDir = path.join(mainDir, "res/drawable");
+  const drawableNightDir = path.join(mainDir, "res/drawable-night");
   const lightValuesDir = path.join(mainDir, "res/values");
   const darkValuesDir = path.join(mainDir, "res/values-night");
+  const lightValuesV31Dir = path.join(mainDir, "res/values-v31");
+  const darkValuesV31Dir = path.join(mainDir, "res/values-night-v31");
   fs.mkdirSync(xmlDir, { recursive: true });
   fs.mkdirSync(drawableDir, { recursive: true });
+  fs.mkdirSync(drawableNightDir, { recursive: true });
   fs.mkdirSync(lightValuesDir, { recursive: true });
   fs.mkdirSync(darkValuesDir, { recursive: true });
+  fs.mkdirSync(lightValuesV31Dir, { recursive: true });
+  fs.mkdirSync(darkValuesV31Dir, { recursive: true });
 
   fs.writeFileSync(path.join(xmlDir, "floral_accessibility_service.xml"), ACCESSIBILITY_XML, "utf8");
   fs.writeFileSync(path.join(xmlDir, "shortcuts.xml"), SHORTCUTS_XML, "utf8");
   fs.writeFileSync(path.join(drawableDir, "ic_shortcut_voice.xml"), SHORTCUT_VOICE_ICON_XML, "utf8");
   fs.writeFileSync(path.join(drawableDir, "ic_shortcut_note.xml"), SHORTCUT_NOTE_ICON_XML, "utf8");
+  fs.writeFileSync(path.join(drawableDir, "ic_suji_splash.xml"), SPLASH_ICON_LIGHT_XML, "utf8");
+  fs.writeFileSync(path.join(drawableNightDir, "ic_suji_splash.xml"), SPLASH_ICON_DARK_XML, "utf8");
   fs.writeFileSync(path.join(lightValuesDir, "themes.xml"), LIGHT_THEME_XML, "utf8");
   fs.writeFileSync(path.join(darkValuesDir, "themes.xml"), DARK_THEME_XML, "utf8");
+  fs.writeFileSync(path.join(lightValuesV31Dir, "themes.xml"), LIGHT_THEME_V31_XML, "utf8");
+  fs.writeFileSync(path.join(darkValuesV31Dir, "themes.xml"), DARK_THEME_V31_XML, "utf8");
   fs.writeFileSync(path.join(lightValuesDir, "strings.xml"), STRINGS_XML, "utf8");
 }
 

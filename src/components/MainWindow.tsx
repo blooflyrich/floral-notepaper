@@ -714,6 +714,7 @@ export function MainWindow({
   const loadEpoch = useLoadEpoch();
   // 串行化所有保存请求，避免自动保存与切换触发的保存并发写同一篇笔记
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const lastLocalSaveRef = useRef<{ id: string; updatedAt: string } | null>(null);
 
   const selectedNote = useMemo(
     () => notes.find((note) => note.id === selectedId) ?? null,
@@ -1478,9 +1479,14 @@ export function MainWindow({
           if (isStale()) return;
           const currentId = selectedIdRef.current;
           if (!currentId) return;
-          const stillExists = loaded.some((n) => n.id === currentId);
-          if (stillExists) {
-            if (saveStateRef.current !== "dirty" && saveStateRef.current !== "saving") {
+          const currentMeta = loaded.find((n) => n.id === currentId);
+          if (currentMeta) {
+            // 若本次 notes-changed 只是本窗口刚刚保存完成的回声，跳过重复 getNote 回灌，
+            // 避免打断预览区交互状态或触发整篇图片节点无谓重排。
+            const isOwnSaveEcho =
+              lastLocalSaveRef.current?.id === currentId &&
+              lastLocalSaveRef.current.updatedAt === currentMeta.updatedAt;
+            if (!isOwnSaveEcho && saveStateRef.current !== "dirty" && saveStateRef.current !== "saving") {
               void getNote(currentId)
                 .then((note) => {
                   if (isStale()) return;
@@ -1818,6 +1824,7 @@ export function MainWindow({
             category,
             kind: noteKindRef.current,
           });
+          lastLocalSaveRef.current = { id: note.id, updatedAt: note.updatedAt };
           replaceNoteMetadata(note);
           const contentChanged =
             contentValueRef.current !== contentSnapshot || titleValueRef.current !== titleSnapshot;

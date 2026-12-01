@@ -40,6 +40,7 @@ interface NativeFloatingBridge {
     accentMist: string,
     isDark: boolean,
   ) => void;
+  setThemeMode?: (mode: string) => void;
 }
 
 function getBridge(): NativeFloatingBridge | null {
@@ -158,6 +159,15 @@ export function syncFloatingCardTheme(palette: FloatingCardThemePalette): void {
     );
   } catch {
     // 忽略旧端无此方法的异常
+  }
+}
+
+/** v3.0.3：将用户明暗偏好同步到 Android 12+ UiModeManager.setApplicationNightMode，令下次冷启系统开屏直接匹配明暗色。 */
+export function syncNativeThemeMode(mode: "light" | "dark" | "system"): void {
+  try {
+    getBridge()?.setThemeMode?.(mode);
+  } catch {
+    // 忽略旧端或桌面端无此方法的异常
   }
 }
 

@@ -105,7 +105,9 @@ export function InlineImageResizeOverlay({
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => syncGeom());
+      ro = new ResizeObserver(() => {
+        if (!draggingRef.current) syncGeom();
+      });
       ro.observe(imageEl);
       if (containerEl) ro.observe(containerEl);
     }
@@ -184,30 +186,68 @@ export function InlineImageResizeOverlay({
 
     let latestPct = clampImageWidthPercent((startW / baseW) * 100);
     let hasMoved = false;
+    let pendingClientX = startX;
+    let pendingClientY = startY;
+    let rafId = 0;
+
+    // 拖拽缩放期间临时关闭最近滚动容器的 CSS scroll-anchoring，防止浏览器反复补偿滚动引发相邻图片跳动闪烁
+    let scrollHost: HTMLElement | null = imageEl.parentElement;
+    while (scrollHost && scrollHost !== document.body) {
+      const oy = window.getComputedStyle(scrollHost).overflowY;
+      if (oy === "auto" || oy === "scroll") break;
+      scrollHost = scrollHost.parentElement;
+    }
+    const prevOverflowAnchor = scrollHost ? scrollHost.style.overflowAnchor : "";
+    if (scrollHost) scrollHost.style.overflowAnchor = "none";
+
     draggingRef.current = true;
     setDraggingPct(latestPct);
+
+    const applyDragFrame = () => {
+      rafId = 0;
+      const rawDx = pendingClientX - startX;
+      const dy = pendingClientY - startY;
+      const dx = isCentered ? rawDx * 2 : rawDx;
+      const dyW = dy * aspect;
+      // 同向沿主分量跟手缩放；异向时平滑折中，彻底消除 45° 对角线附近正负号突变导致的忽大忽小
+      const deltaW =
+        dx * dyW >= 0 ? (Math.abs(dx) >= Math.abs(dyW) ? dx : dyW) : (dx + dyW) * 0.5;
+      const targetPx = Math.max(baseW * 0.2, Math.min(baseW, startW + deltaW));
+      const nextPct = clampImageWidthPercent((targetPx / baseW) * 100);
+      if (nextPct !== latestPct || imageEl.style.width !== `${nextPct}%`) {
+        latestPct = nextPct;
+        imageEl.style.width = `${latestPct}%`;
+        imageEl.style.maxHeight = "none";
+        imageEl.style.height = "auto";
+        setDraggingPct(latestPct);
+        setGeom(readGeometry(imageEl, containerEl));
+      }
+    };
 
     const onMove = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return;
       moveEvent.preventDefault();
-      const rawDx = moveEvent.clientX - startX;
-      const dy = moveEvent.clientY - startY;
-      if (!hasMoved && Math.hypot(rawDx, dy) < 2) return;
+      pendingClientX = moveEvent.clientX;
+      pendingClientY = moveEvent.clientY;
+      if (!hasMoved && Math.hypot(pendingClientX - startX, pendingClientY - startY) < 2) return;
       hasMoved = true;
-      const dx = isCentered ? rawDx * 2 : rawDx;
-      // 同时响应水平、垂直或沿对角线拖拉，全程保持原始长宽比不拉伸
-      const deltaW = Math.abs(dx) >= Math.abs(dy * aspect) ? dx : dy * aspect;
-      const targetPx = Math.max(baseW * 0.2, Math.min(baseW, startW + deltaW));
-      latestPct = clampImageWidthPercent((targetPx / baseW) * 100);
-      imageEl.style.width = `${latestPct}%`;
-      imageEl.style.maxHeight = "none";
-      imageEl.style.height = "auto";
-      setDraggingPct(latestPct);
-      setGeom(readGeometry(imageEl, containerEl));
+      if (!rafId) {
+        rafId = requestAnimationFrame(applyDragFrame);
+      }
     };
 
     const onEnd = (endEvent: PointerEvent) => {
       if (endEvent.pointerId !== pointerId) return;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (hasMoved) {
+        applyDragFrame();
+      }
+      if (scrollHost) {
+        scrollHost.style.overflowAnchor = prevOverflowAnchor;
+      }
       try {
         if (handleEl.hasPointerCapture(pointerId)) {
           handleEl.releasePointerCapture(pointerId);

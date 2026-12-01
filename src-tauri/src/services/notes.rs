@@ -51,6 +51,8 @@ pub struct AppConfig {
     pub paper_theme: String,
     #[serde(default = "default_paper_texture")]
     pub paper_texture: String,
+    #[serde(default)]
+    pub liquid_glass_cards: bool,
     #[serde(default = "default_note_kind")]
     pub default_note_kind: String,
     #[serde(default = "default_reading_width")]
@@ -2299,6 +2301,7 @@ impl NoteStore {
             theme: default_theme(),
             paper_theme: default_paper_theme(),
             paper_texture: default_paper_texture(),
+            liquid_glass_cards: false,
             default_note_kind: default_note_kind(),
             reading_width: default_reading_width(),
             font_size: default_font_size(),
@@ -3508,20 +3511,35 @@ fn migrate_html_image_tags(content: &str) -> String {
         };
         let end = start + end_offset + 1;
         let tag = &content[start..end];
-        if let Some(src) = html_attr(tag, "src").filter(|value| is_local_image_ref(value)) {
-            let alt = html_attr(tag, "alt").unwrap_or_default();
-            out.push_str(&content[cursor..start]);
-            // 前后空行：旧笔记里 <img> 常夹在 <div>/<p> 中间，Markdown 会把整行当
-            // HTML 块、把 ![]() 当纯文本。独立成段后 react-markdown 才会渲染成图片。
-            out.push_str(&format!("\n\n![{alt}]({src})\n\n"));
-            cursor = end;
-        } else {
-            out.push_str(&content[cursor..end]);
-            cursor = end;
+        // v3.0.3：用户在 Markdown 预览中主动拖拽缩放图片后会持久化为 `<img ... width="XX%" />`；
+        // 读取迁移时必须保留带百分比宽度的主动缩放标签，绝不能抹回 `![]()` 导致刚调好的比例被还原。
+        let has_explicit_percent_width = html_attr(tag, "width")
+            .map(|w| is_percent_width_attr(&w))
+            .unwrap_or(false);
+        if !has_explicit_percent_width {
+            if let Some(src) = html_attr(tag, "src").filter(|value| is_local_image_ref(value)) {
+                let alt = html_attr(tag, "alt").unwrap_or_default();
+                out.push_str(&content[cursor..start]);
+                // 前后空行：旧笔记里 <img> 常夹在 <div>/<p> 中间，Markdown 会把整行当
+                // HTML 块、把 ![]() 当纯文本。独立成段后 react-markdown 才会渲染成图片。
+                out.push_str(&format!("\n\n![{alt}]({src})\n\n"));
+                cursor = end;
+                continue;
+            }
         }
+        out.push_str(&content[cursor..end]);
+        cursor = end;
     }
     out.push_str(&content[cursor..]);
     out
+}
+
+fn is_percent_width_attr(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some(num) = trimmed.strip_suffix('%') else {
+        return false;
+    };
+    !num.is_empty() && num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0 && v <= 100.0)
 }
 
 fn is_local_image_ref(src: &str) -> bool {
@@ -3910,6 +3928,7 @@ mod tests {
             theme: "dark".into(),
             paper_theme: "pine-ink".into(),
             paper_texture: "subtle".into(),
+            liquid_glass_cards: false,
             default_note_kind: "markdown".into(),
             reading_width: "comfortable".into(),
             font_size: 16,
@@ -4574,6 +4593,13 @@ mod tests {
     fn html_image_migration_keeps_remote_images_untouched() {
         let input = "<img src=\"https://example.com/a.png\" srcset=\"x\">";
         assert_eq!(migrate_html_image_tags(input), input);
+    }
+
+    #[test]
+    fn html_image_migration_preserves_resized_percent_width_tags() {
+        let input = "- [x] 标题\n\n<img src=\"images/n1/a.png\" data-floral-image=\"images/n1/a.png\" width=\"65%\" />\n\n后文";
+        assert_eq!(migrate_html_image_tags(input), input);
+        assert_eq!(cleanup_html_markup(input), input);
     }
 
     #[test]

@@ -35,6 +35,8 @@
             ? savedTexture
             : "subtle";
         document.documentElement.setAttribute("data-paper-texture", resolvedTexture);
+        var savedCardGlass = localStorage.getItem("card-glass");
+        document.documentElement.setAttribute("data-card-glass", savedCardGlass === "on" ? "on" : "off");
         if (/Android/i.test(navigator.userAgent)) {
           var paperHexMap = {
             xuan: "#f6f3ec",

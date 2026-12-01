@@ -38,6 +38,7 @@ import { useShortcutRecorder } from "../features/settings/useShortcutRecorder";
 import { DEFAULT_TILE_COLOR, normalizeTileColor } from "../features/settings/tileColor";
 import {
   PAPER_THEMES,
+  applyLiquidGlassCards,
   applyPaperTexture,
   applyTheme,
   normalizePaperTexture,
@@ -329,6 +330,20 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
                 applyPaperTexture(v);
               }}
             />
+          </div>
+
+          <div className="pt-1 border-t border-paper-deep/25 space-y-1">
+            <ToggleRow
+              label={t("settings.liquidGlassCards.label", { defaultValue: "液态玻璃卡片（Liquid Glass）" })}
+              checked={Boolean(config.liquidGlassCards)}
+              onChange={(checked) => {
+                setConfigValue("liquidGlassCards", checked);
+                applyLiquidGlassCards(checked);
+              }}
+            />
+            <p className="text-[10px] leading-snug text-ink-ghost px-0.5">
+              开启后瀑布流与卡片呈半透明毛玻璃折射光泽，关闭即恢复高对比素纸卡片。
+            </p>
           </div>
 
           {capabilities.desktopFeatures && (

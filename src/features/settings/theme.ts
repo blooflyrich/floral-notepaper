@@ -1,5 +1,5 @@
 import type { PaperTexture, PaperThemeId, ThemeOption } from "./types";
-import { syncFloatingCardTheme } from "../platform/floatingBubble";
+import { syncFloatingCardTheme, syncNativeThemeMode } from "../platform/floatingBubble";
 
 export interface PaperThemeMeta {
   id: PaperThemeId;
@@ -149,6 +149,21 @@ export function applyPaperTexture(texture?: PaperTexture | string | null): void 
   document.documentElement.setAttribute("data-paper-texture", resolved);
 }
 
+/** v3.0.3：开关瀑布流与列表卡片的「液态玻璃（Liquid Glass）」半透明折射质感。 */
+export function applyLiquidGlassCards(enabled?: boolean | null): void {
+  const resolved =
+    typeof enabled === "boolean"
+      ? enabled
+      : typeof localStorage !== "undefined" && localStorage.getItem("card-glass") === "on";
+  const attr = resolved ? "on" : "off";
+  try {
+    localStorage.setItem("card-glass", attr);
+  } catch {
+    // 忽略无痕或受限环境异常
+  }
+  document.documentElement.setAttribute("data-card-glass", attr);
+}
+
 export function applyTheme(
   option: ThemeOption,
   paperTheme?: PaperThemeId | string,
@@ -199,6 +214,7 @@ export function applyTheme(
     accentMist: meta.accentMist,
     isDark: meta.mode === "dark",
   });
+  syncNativeThemeMode(option);
 }
 
 let systemListener: (() => void) | null = null;

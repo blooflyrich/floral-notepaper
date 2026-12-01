@@ -27,6 +27,7 @@ export interface AppConfig {
   theme: ThemeOption;
   paperTheme?: PaperThemeId;
   paperTexture?: PaperTexture;
+  liquidGlassCards?: boolean;
   defaultNoteKind?: DefaultNoteKind;
   readingWidth?: ReadingWidth;
   fontSize: number;

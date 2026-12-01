@@ -1,6 +1,6 @@
 [package]
 name = "suji"
-version = "3.0.2"
+version = "3.0.3"
 description = "Suji - lightweight local-first cross-platform note app"
 authors = ["Suji Contributors"]
 edition = "2021"
