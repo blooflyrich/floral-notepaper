@@ -7,7 +7,10 @@ import {
 } from "../imageEditor/api";
 import { getPaperThemeMeta, type PaperThemeMeta } from "../settings/theme";
 import type { PaperThemeId } from "../settings/types";
-import { shareNativePosterImage } from "../platform/floatingBubble";
+import {
+  saveNativePosterToGallery,
+  shareNativePosterImage,
+} from "../platform/floatingBubble";
 import { getTagPigment } from "../tags/tagUtils";
 
 export interface PosterNoteInput {
@@ -358,8 +361,8 @@ function drawCornerMarks(
   h: number,
   color: string,
 ) {
-  const offset = 14;
-  const len = 12;
+  const offset = 12;
+  const len = 11;
   ctx.save();
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.2;
@@ -380,7 +383,7 @@ function drawCornerMarks(
   ctx.restore();
 }
 
-/** 在海报纸卡内绘制洁净通透的传统手工宣纸「竹帘细纹 + 竖向水线 + 柔光漫射」。 */
+/** 在整张通栏宣纸上绘制洁净通透的传统手工宣纸「竹帘细纹 + 竖向水线 + 顶部柔光天光」。 */
 function drawXuanPaperTexture(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -391,16 +394,17 @@ function drawXuanPaperTexture(
   paperDeep: string,
 ) {
   ctx.save();
-  drawRoundedRect(ctx, x, y, w, h, 18);
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
   ctx.clip();
 
-  // 1. 顶部温润漫射天光（让纯色底卡产生真实纸张呼吸感，绝不发灰脏污）
-  const sheen = ctx.createRadialGradient(x + w * 0.5, y, 20, x + w * 0.5, y + h * 0.25, Math.max(w, 640));
+  // 1. 顶部温润漫射天光（让整张宣纸自然呼吸、绝不灰脏）
+  const sheen = ctx.createRadialGradient(x + w * 0.5, y, 20, x + w * 0.5, y + h * 0.22, Math.max(w, 680));
   if (isDark) {
-    sheen.addColorStop(0, "rgba(255, 255, 255, 0.032)");
+    sheen.addColorStop(0, "rgba(255, 255, 255, 0.038)");
     sheen.addColorStop(1, "rgba(255, 255, 255, 0)");
   } else {
-    sheen.addColorStop(0, "rgba(255, 255, 255, 0.28)");
+    sheen.addColorStop(0, "rgba(255, 255, 255, 0.34)");
     sheen.addColorStop(1, "rgba(255, 255, 255, 0)");
   }
   ctx.fillStyle = sheen;
@@ -408,9 +412,9 @@ function drawXuanPaperTexture(
 
   // 2. 手工竹帘细横纹（帘纹，每 6px 一道极清透同色系细线）
   ctx.save();
-  ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.025)" : paperDeep;
-  ctx.globalAlpha = isDark ? 1 : 0.22;
-  ctx.lineWidth = 0.7;
+  ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.024)" : paperDeep;
+  ctx.globalAlpha = isDark ? 1 : 0.2;
+  ctx.lineWidth = 0.65;
   ctx.beginPath();
   for (let ly = y + 6; ly < y + h; ly += 6) {
     ctx.moveTo(x, ly);
@@ -418,11 +422,11 @@ function drawXuanPaperTexture(
   }
   ctx.stroke();
 
-  // 3. 宣纸传统竖向水线（链线，每 48px 一道极淡竖丝）
-  ctx.globalAlpha = isDark ? 0.65 : 0.14;
-  ctx.lineWidth = 0.6;
+  // 3. 宣纸传统竖向水线（链线，每 50px 一道极淡竖丝）
+  ctx.globalAlpha = isDark ? 0.6 : 0.13;
+  ctx.lineWidth = 0.55;
   ctx.beginPath();
-  for (let lx = x + 36; lx < x + w; lx += 48) {
+  for (let lx = x + 38; lx < x + w; lx += 50) {
     ctx.moveTo(lx, y);
     ctx.lineTo(lx, y + h);
   }
@@ -432,7 +436,7 @@ function drawXuanPaperTexture(
   ctx.restore();
 }
 
-/** 在纸卡内部叠加防盗斜向平铺水印。 */
+/** 在整张宣纸内叠加防盗斜向平铺水印。 */
 function drawDiagonalWatermark(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -453,7 +457,8 @@ function drawDiagonalWatermark(
   const alpha = alphaMap[density];
 
   ctx.save();
-  drawRoundedRect(ctx, x, y, w, h, 18);
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
   ctx.clip();
 
   ctx.font = `500 18px ${bodyFont}`;
@@ -498,12 +503,12 @@ export async function renderNotePoster(
   const opts = normalizePosterOptions(rawOptions);
   const theme: PaperThemeMeta = getPaperThemeMeta(paperThemeId);
   const isDark = theme.mode === "dark";
+  // v3.2.0：取消陈旧的双层外衬边（outerPad=0），采用通栏一体化东方卷轴宣纸排版，
+  // 留白更舒展，内置细框与四季角标直接落于宣纸之上，视觉高级感大幅提升。
   const logicalWidth = 750;
-  const outerPad = 28;
-  const cardX = outerPad;
-  const cardW = logicalWidth - outerPad * 2;
-  const innerPadX = 48;
-  const contentW = cardW - innerPadX * 2;
+  const frameInset = 22;
+  const innerPadX = 56;
+  const contentW = logicalWidth - innerPadX * 2;
   const scale = 2;
 
   const serifFont = '"Source Han Serif SC", "Songti SC", "Noto Serif CJK SC", Georgia, serif';
@@ -532,7 +537,7 @@ export async function renderNotePoster(
   if (!mctx) throw new Error("无法创建长图渲染画布");
 
   const displayTitle = note.title.trim() || "无标题笔记";
-  mctx.font = `700 30px ${serifFont}`;
+  mctx.font = `700 31px ${serifFont}`;
   const titleLines = wrapTextLines(mctx, displayTitle, contentW);
 
   const metaParts: string[] = [];
@@ -544,20 +549,20 @@ export async function renderNotePoster(
   const visibleTags = opts.showTags ? (note.tags ?? []).filter(Boolean).slice(0, 6) : [];
   type TagLayout = { text: string; color: string; x: number; y: number; w: number; h: number };
   const tagLayouts: TagLayout[] = [];
-  const headerTop = outerPad + 54;
-  const metaY = headerTop + 18 + titleLines.length * 44 + 6;
-  let dividerY = metaY + (metaParts.length > 0 ? 30 : 10);
+  const headerTop = 64;
+  const metaY = headerTop + 20 + titleLines.length * 46 + 8;
+  let dividerY = metaY + (metaParts.length > 0 ? 32 : 12);
 
   if (visibleTags.length > 0) {
     mctx.font = `500 12px ${bodyFont}`;
-    const tagH = 22;
+    const tagH = 24;
     const tagGapX = 8;
     const tagGapY = 8;
     let curX = 0;
-    let curY = metaY + (metaParts.length > 0 ? 26 : 4);
+    let curY = metaY + (metaParts.length > 0 ? 28 : 4);
     for (const tag of visibleTags) {
       const label = `#${tag}`;
-      const pillW = Math.min(contentW, Math.ceil(mctx.measureText(label).width) + 18);
+      const pillW = Math.min(contentW, Math.ceil(mctx.measureText(label).width) + 20);
       if (curX > 0 && curX + pillW > contentW) {
         curX = 0;
         curY += tagH + tagGapY;
@@ -573,7 +578,7 @@ export async function renderNotePoster(
       });
       curX += pillW + tagGapX;
     }
-    dividerY = curY + tagH + 16;
+    dividerY = curY + tagH + 20;
   }
 
   type LayoutItem =
@@ -585,70 +590,69 @@ export async function renderNotePoster(
     | { kind: "divider"; y: number; h: number }
     | { kind: "image"; img: HTMLImageElement; drawW: number; drawH: number; y: number; h: number };
 
-  let y = dividerY + 24;
+  let y = dividerY + 28;
   const layoutItems: LayoutItem[] = [];
 
   for (const block of blocks) {
     if (block.type === "heading") {
       const fontSize = block.level === 1 ? 23 : block.level === 2 ? 20 : 18;
-      const lineHeight = Math.round(fontSize * 1.55);
+      const lineHeight = Math.round(fontSize * 1.56);
       mctx.font = `700 ${fontSize}px ${serifFont}`;
       const lines = wrapTextLines(mctx, block.text, contentW);
-      y += 10;
+      y += 14;
       const h = lines.length * lineHeight;
       layoutItems.push({ kind: "heading", level: block.level, lines, lineHeight, fontSize, y, h });
       y += h + 14;
     } else if (block.type === "paragraph") {
-      mctx.font = `400 17px ${bodyFont}`;
+      mctx.font = `400 17.5px ${bodyFont}`;
       const lines = wrapTextLines(mctx, block.text, contentW);
-      const h = lines.length * 31;
+      const h = lines.length * 32;
       layoutItems.push({ kind: "paragraph", lines, y, h });
-      y += h + 16;
+      y += h + 18;
     } else if (block.type === "quote") {
       mctx.font = `400 16px ${bodyFont}`;
-      const lines = wrapTextLines(mctx, block.text, contentW - 32);
-      const h = lines.length * 29 + 20;
+      const lines = wrapTextLines(mctx, block.text, contentW - 34);
+      const h = lines.length * 30 + 22;
       layoutItems.push({ kind: "quote", lines, y, h });
-      y += h + 16;
+      y += h + 18;
     } else if (block.type === "list") {
-      mctx.font = `400 17px ${bodyFont}`;
+      mctx.font = `400 17.5px ${bodyFont}`;
       const lines = wrapTextLines(mctx, block.text, contentW - 28);
-      const h = lines.length * 30;
+      const h = lines.length * 31;
       layoutItems.push({ kind: "list", prefix: block.prefix, lines, checked: block.checked, y, h });
-      y += h + 10;
+      y += h + 11;
     } else if (block.type === "code") {
       mctx.font = `400 13.5px ${monoFont}`;
-      const lines = wrapTextLines(mctx, block.text, contentW - 28);
-      const h = lines.length * 23 + 24;
+      const lines = wrapTextLines(mctx, block.text, contentW - 30);
+      const h = lines.length * 23 + 26;
       layoutItems.push({ kind: "code", lines, y, h });
-      y += h + 16;
+      y += h + 18;
     } else if (block.type === "divider") {
-      layoutItems.push({ kind: "divider", y, h: 24 });
-      y += 24;
+      layoutItems.push({ kind: "divider", y, h: 28 });
+      y += 28;
     } else if (block.type === "image") {
       const img = loadedImages.get(block.src);
       if (!img || !img.naturalWidth || !img.naturalHeight) continue;
       const drawW = Math.min(contentW, img.naturalWidth);
-      const drawH = Math.min(820, Math.round((drawW / img.naturalWidth) * img.naturalHeight));
+      const drawH = Math.min(860, Math.round((drawW / img.naturalWidth) * img.naturalHeight));
       const finalW = Math.round((drawH / img.naturalHeight) * img.naturalWidth);
       layoutItems.push({ kind: "image", img, drawW: finalW, drawH, y, h: drawH });
-      y += drawH + 20;
+      y += drawH + 24;
     }
   }
 
   if (layoutItems.length === 0) {
-    layoutItems.push({ kind: "paragraph", lines: ["（空白笔记）"], y, h: 31 });
-    y += 47;
+    layoutItems.push({ kind: "paragraph", lines: ["（空白笔记）"], y, h: 32 });
+    y += 50;
   }
 
   const trimmedFooter = opts.footerText.trim();
   const trimmedSeal = opts.sealText.trim().slice(0, 4);
   const hasFooterBar = Boolean(trimmedFooter || trimmedSeal);
 
-  const footerTop = y + (hasFooterBar ? 22 : 12);
-  const footerHeight = hasFooterBar ? 76 : 24;
-  const cardBottom = footerTop + footerHeight;
-  const totalHeight = Math.min(12000, Math.max(460, cardBottom + outerPad));
+  const footerTop = y + (hasFooterBar ? 28 : 16);
+  const footerHeight = hasFooterBar ? 96 : 44;
+  const totalHeight = Math.min(12000, Math.max(480, footerTop + footerHeight));
 
   // 第二遍：高分渲染到目标画布
   const canvas = document.createElement("canvas");
@@ -658,44 +662,39 @@ export async function renderNotePoster(
   if (!ctx) throw new Error("无法创建高清长图上下文");
   ctx.scale(scale, scale);
 
-  // 1. 宣纸桌台底色
-  ctx.fillStyle = theme.paperDeep;
+  // 1. 通栏一体化宣纸底面（无割裂的外层异色衬边）
+  ctx.fillStyle = theme.paper;
   ctx.fillRect(0, 0, logicalWidth, totalHeight);
 
-  // 2. 纸卡主体 + 柔和投影 + 宣纸肌理 + 细边框 + 四角裁切标
-  const cardH = totalHeight - outerPad * 2;
-  ctx.save();
-  ctx.shadowColor = isDark ? "rgba(0,0,0,0.45)" : "rgba(26,26,24,0.10)";
-  ctx.shadowBlur = 24;
-  ctx.shadowOffsetY = 8;
-  drawRoundedRect(ctx, cardX, outerPad, cardW, cardH, 18);
-  ctx.fillStyle = theme.paper;
-  ctx.fill();
-  ctx.restore();
-
   if (opts.showPaperTexture) {
-    drawXuanPaperTexture(ctx, cardX, outerPad, cardW, cardH, isDark, theme.paperDeep);
+    drawXuanPaperTexture(ctx, 0, 0, logicalWidth, totalHeight, isDark, theme.paperDeep);
   }
 
-  drawRoundedRect(ctx, cardX, outerPad, cardW, cardH, 18);
+  // 2. 内嵌东方极细书笺框线 + 四角轻雅印标
+  const frameW = logicalWidth - frameInset * 2;
+  const frameH = totalHeight - frameInset * 2;
+  ctx.save();
+  ctx.globalAlpha = isDark ? 0.55 : 0.65;
+  drawRoundedRect(ctx, frameInset, frameInset, frameW, frameH, 8);
   ctx.strokeStyle = theme.paperDeep;
-  ctx.lineWidth = 1.2;
+  ctx.lineWidth = 1;
   ctx.stroke();
+  ctx.restore();
 
-  drawCornerMarks(ctx, cardX, outerPad, cardW, cardH, `${theme.accent}66`);
+  drawCornerMarks(ctx, frameInset, frameInset, frameW, frameH, `${theme.accent}70`);
 
-  const contentX = cardX + innerPadX;
+  const contentX = innerPadX;
 
-  // 3. 顶部竹青细装饰条 + 思源宋体标题 + 元信息 + 印签
+  // 3. 顶部主题细装饰条 + 思源宋体标题 + 元信息 + 印签
   ctx.fillStyle = theme.accent;
-  drawRoundedRect(ctx, contentX, headerTop, 36, 3, 2);
+  drawRoundedRect(ctx, contentX, headerTop, 32, 3, 1.5);
   ctx.fill();
 
   ctx.fillStyle = theme.ink;
-  ctx.font = `700 30px ${serifFont}`;
+  ctx.font = `700 31px ${serifFont}`;
   ctx.textBaseline = "top";
   titleLines.forEach((line, idx) => {
-    ctx.fillText(line, contentX, headerTop + 18 + idx * 44);
+    ctx.fillText(line, contentX, headerTop + 20 + idx * 46);
   });
 
   if (metaParts.length > 0) {
@@ -709,27 +708,35 @@ export async function renderNotePoster(
     for (const pill of tagLayouts) {
       const px = contentX + pill.x;
       ctx.save();
-      drawRoundedRect(ctx, px, pill.y, pill.w, pill.h, 11);
-      ctx.fillStyle = `${pill.color}18`;
+      drawRoundedRect(ctx, px, pill.y, pill.w, pill.h, 12);
+      ctx.fillStyle = `${pill.color}16`;
       ctx.fill();
-      ctx.strokeStyle = `${pill.color}48`;
+      ctx.strokeStyle = `${pill.color}42`;
       ctx.lineWidth = 0.9;
       ctx.stroke();
       ctx.fillStyle = pill.color;
       ctx.textBaseline = "middle";
-      ctx.fillText(pill.text, px + 9, pill.y + pill.h / 2 + 0.5);
+      ctx.fillText(pill.text, px + 10, pill.y + pill.h / 2 + 0.5);
       ctx.restore();
     }
     ctx.textBaseline = "top";
   }
 
-  // 标题底部分隔线
+  // 标题底部双韵分隔线（左侧一点主题色缀饰 + 细宣线）
+  ctx.save();
+  ctx.fillStyle = theme.accent;
+  ctx.globalAlpha = 0.72;
+  ctx.beginPath();
+  ctx.arc(contentX + 2.5, dividerY, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = isDark ? 0.7 : 0.85;
   ctx.strokeStyle = theme.paperDeep;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(contentX, dividerY);
+  ctx.moveTo(contentX + 12, dividerY);
   ctx.lineTo(contentX + contentW, dividerY);
   ctx.stroke();
+  ctx.restore();
 
   // 4. 正文与图片排版
   for (const item of layoutItems) {
@@ -741,32 +748,32 @@ export async function renderNotePoster(
       });
     } else if (item.kind === "paragraph") {
       ctx.fillStyle = theme.inkSoft;
-      ctx.font = `400 17px ${bodyFont}`;
+      ctx.font = `400 17.5px ${bodyFont}`;
       item.lines.forEach((line, idx) => {
-        ctx.fillText(line, contentX, item.y + idx * 31);
+        ctx.fillText(line, contentX, item.y + idx * 32);
       });
     } else if (item.kind === "quote") {
       drawRoundedRect(ctx, contentX, item.y, contentW, item.h, 10);
       ctx.fillStyle = theme.paperWarm;
       ctx.fill();
       ctx.fillStyle = theme.accent;
-      drawRoundedRect(ctx, contentX, item.y, 4, item.h, 2);
+      drawRoundedRect(ctx, contentX, item.y, 3.5, item.h, 2);
       ctx.fill();
       ctx.fillStyle = theme.inkSoft;
       ctx.font = `400 16px ${bodyFont}`;
       item.lines.forEach((line, idx) => {
-        ctx.fillText(line, contentX + 18, item.y + 10 + idx * 29);
+        ctx.fillText(line, contentX + 19, item.y + 11 + idx * 30);
       });
     } else if (item.kind === "list") {
       ctx.fillStyle = item.checked ? theme.accent : theme.inkSoft;
       ctx.font = `600 16px ${bodyFont}`;
-      ctx.fillText(item.prefix, contentX, item.y + 1);
+      ctx.fillText(item.prefix, contentX, item.y + 1.5);
       ctx.save();
       if (item.checked) ctx.globalAlpha = 0.58;
       ctx.fillStyle = theme.inkSoft;
-      ctx.font = `400 17px ${bodyFont}`;
+      ctx.font = `400 17.5px ${bodyFont}`;
       item.lines.forEach((line, idx) => {
-        ctx.fillText(line, contentX + 26, item.y + idx * 30);
+        ctx.fillText(line, contentX + 26, item.y + idx * 31);
       });
       ctx.restore();
     } else if (item.kind === "code") {
@@ -779,26 +786,39 @@ export async function renderNotePoster(
       ctx.fillStyle = theme.inkSoft;
       ctx.font = `400 13.5px ${monoFont}`;
       item.lines.forEach((line, idx) => {
-        ctx.fillText(line, contentX + 14, item.y + 12 + idx * 23);
+        ctx.fillText(line, contentX + 15, item.y + 13 + idx * 23);
       });
     } else if (item.kind === "divider") {
       ctx.strokeStyle = theme.paperDeep;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(contentX + 40, item.y + 12);
-      ctx.lineTo(contentX + contentW - 40, item.y + 12);
+      ctx.moveTo(contentX + 48, item.y + 14);
+      ctx.lineTo(contentX + contentW - 48, item.y + 14);
       ctx.stroke();
     } else if (item.kind === "image") {
       const imgX = contentX + Math.round((contentW - item.drawW) / 2);
       ctx.save();
-      drawRoundedRect(ctx, imgX, item.y, item.drawW, item.drawH, 10);
+      ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.35)" : "rgba(26, 26, 24, 0.08)";
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 5;
+      drawRoundedRect(ctx, imgX, item.y, item.drawW, item.drawH, 12);
+      ctx.fillStyle = theme.paperWarm;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      drawRoundedRect(ctx, imgX, item.y, item.drawW, item.drawH, 12);
       ctx.clip();
       ctx.drawImage(item.img, imgX, item.y, item.drawW, item.drawH);
       ctx.restore();
-      drawRoundedRect(ctx, imgX, item.y, item.drawW, item.drawH, 10);
+
+      ctx.save();
+      ctx.globalAlpha = isDark ? 0.5 : 0.72;
+      drawRoundedRect(ctx, imgX, item.y, item.drawW, item.drawH, 12);
       ctx.strokeStyle = theme.paperDeep;
       ctx.lineWidth = 1;
       ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -814,10 +834,10 @@ export async function renderNotePoster(
     let sealWidthReserved = 0;
     if (trimmedSeal) {
       ctx.font = `700 13px ${serifFont}`;
-      const sealW = Math.max(50, Math.ceil(ctx.measureText(trimmedSeal).width) + 22);
-      const sealH = 27;
+      const sealW = Math.max(52, Math.ceil(ctx.measureText(trimmedSeal).width) + 22);
+      const sealH = 28;
       const sealX = contentX + contentW - sealW;
-      const sealY = footerTop + 20;
+      const sealY = footerTop + 22;
       sealWidthReserved = sealW + 16;
 
       const isCinnabar = opts.sealStyle === "cinnabar";
@@ -862,19 +882,19 @@ export async function renderNotePoster(
       while (footerLine.length > 1 && ctx.measureText(footerLine).width > maxFooterW) {
         footerLine = `${footerLine.slice(0, -2)}…`;
       }
-      ctx.fillText(footerLine, contentX, footerTop + 27);
+      ctx.fillText(footerLine, contentX, footerTop + 29);
       ctx.restore();
     }
   }
 
-  // 6. 整页斜向平铺自定义水印（覆盖纸卡图文与插图）
+  // 6. 整页斜向平铺自定义水印（覆盖宣纸图文与插图）
   if (opts.watermarkEnabled && opts.watermarkText.trim()) {
     drawDiagonalWatermark(
       ctx,
-      cardX,
-      outerPad,
-      cardW,
-      cardH,
+      0,
+      0,
+      logicalWidth,
+      totalHeight,
       opts.watermarkText,
       opts.watermarkDensity,
       isDark,
@@ -896,7 +916,7 @@ export async function savePosterPng(
 ): Promise<string | null> {
   let targetPath: string | null = null;
   if (!isMobile) {
-    const safeTitle = (title.trim() || "花笺长图").replace(/[\\/:*?"<>|]/g, "_").slice(0, 32);
+    const safeTitle = (title.trim() || "素记长图").replace(/[\\/:*?"<>|]/g, "_").slice(0, 32);
     const chosen = await save({
       defaultPath: `${safeTitle}.png`,
       filters: [{ name: "PNG 长图", extensions: ["png"] }],
@@ -913,6 +933,31 @@ export async function savePosterPng(
   if (isMobile) {
     shareNativePosterImage(savedPath);
   }
+  return savedPath;
+}
+
+/** v3.2.0：移动端直存系统相册（Pictures/素记/，免弹出分享面板），失败时自动回退系统分享。 */
+export async function savePosterToGalleryPng(
+  dataUrl: string,
+): Promise<{ path: string; savedToGallery: boolean }> {
+  const savedPath = await invoke<string>("poster_export_png", {
+    pngBase64: dataUrl,
+    targetPath: null,
+  });
+  const ok = saveNativePosterToGallery(savedPath);
+  if (!ok) {
+    shareNativePosterImage(savedPath);
+  }
+  return { path: savedPath, savedToGallery: ok };
+}
+
+/** v3.2.0：移动端一键调起系统分享菜单（微信 / QQ / 其他应用）。 */
+export async function sharePosterPng(dataUrl: string): Promise<string> {
+  const savedPath = await invoke<string>("poster_export_png", {
+    pngBase64: dataUrl,
+    targetPath: null,
+  });
+  shareNativePosterImage(savedPath);
   return savedPath;
 }
 

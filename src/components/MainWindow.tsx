@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -33,12 +35,9 @@ import {
 import type { AppConfig, PaperThemeId, ReadingWidth, ViewMode } from "../features/settings/types";
 import { applyTheme, getPaperThemeMeta, watchSystemTheme } from "../features/settings/theme";
 import { exportFullBackup, formatByteSize } from "../features/backup/api";
-import { CommandPalette } from "./CommandPalette";
 import { NoteCardWall } from "./NoteCardWall";
 import { TagFilterRibbon } from "./TagFilterRibbon";
 import { NoteTagBar } from "./NoteTagBar";
-import { QuickTagModal } from "./QuickTagModal";
-import { PosterExportModal } from "./PosterExportModal";
 import {
   collectTagStats,
   filterNotesByTags,
@@ -89,14 +88,12 @@ import type {
 import { BackgroundLayer } from "./BackgroundLayer";
 import { POPUP_VIEWPORT_MARGIN, useViewportPopupPosition } from "./popupPosition";
 import { SlidingButtonGroup } from "./SlidingButtonGroup";
-import { CategoryBrowser } from "./CategoryBrowser";
 import {
   CategoryBreadcrumbBar,
   CategoryTreeSection,
   NoteListCard,
   PinnedNotesSection,
 } from "./CategoryTreeSidebar";
-import { TrashPanel } from "./TrashPanel";
 import {
   collapseToFloatingBubble,
   isFloatingBubbleEnabled,
@@ -125,6 +122,7 @@ import {
   listCategories,
   listNotes,
   moveNoteCategory,
+  purgeNote,
   readExternalFile,
   renameCategory,
   saveExternalFile,
@@ -149,8 +147,6 @@ import {
 } from "../features/plainNote/history";
 import { audioExtensionFromFile, saveAudio, saveAudioFromPath } from "../features/media/audio";
 import { useAudioRecorder } from "../features/media/useAudioRecorder";
-import { ImageEditor } from "../features/imageEditor/ImageEditor";
-import { ImageLightbox } from "../features/imageEditor/ImageLightbox";
 import {
   bytesToDataUrl,
   extensionFromSource,
@@ -159,7 +155,6 @@ import {
   saveAttachment,
   saveOriginal,
 } from "../features/imageEditor/api";
-import "../features/imageEditor/ImageEditor.css";
 import {
   describeSyncResult,
   getSyncSettings,
@@ -212,11 +207,41 @@ import {
 
 import { AboutPanel, preloadAboutVersion } from "./AboutPanel";
 import { SettingsPanel } from "./SettingsPanel";
-import { VaultLockModal, type VaultModalMode } from "./VaultLockModal";
+import type { VaultModalMode } from "./VaultLockModal";
 import { MobileNoteActionSheet } from "./MobileNoteActionSheet";
 import { NotePrivacyPill } from "./NotePrivacyPill";
 import { refreshSystemMonetSeedHex, setCachedMonetSeedHex } from "../features/settings/monet";
 import { useMobileSwipeBack } from "../features/platform/useMobileSwipeBack";
+import {
+  loadStartupSnapshot,
+  saveStartupSnapshot,
+} from "../features/notes/snapshotCache";
+
+// v3.2.0：非首屏重型弹窗与 Konva 画布按需懒加载，显著压缩冷启动首包 JS 解析耗时
+const LazyImageEditor = lazy(() =>
+  import("../features/imageEditor/ImageEditor").then((m) => ({ default: m.ImageEditor })),
+);
+const LazyImageLightbox = lazy(() =>
+  import("../features/imageEditor/ImageLightbox").then((m) => ({ default: m.ImageLightbox })),
+);
+const LazyPosterExportModal = lazy(() =>
+  import("./PosterExportModal").then((m) => ({ default: m.PosterExportModal })),
+);
+const LazyCommandPalette = lazy(() =>
+  import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const LazyTrashPanel = lazy(() =>
+  import("./TrashPanel").then((m) => ({ default: m.TrashPanel })),
+);
+const LazyCategoryBrowser = lazy(() =>
+  import("./CategoryBrowser").then((m) => ({ default: m.CategoryBrowser })),
+);
+const LazyQuickTagModal = lazy(() =>
+  import("./QuickTagModal").then((m) => ({ default: m.QuickTagModal })),
+);
+const LazyVaultLockModal = lazy(() =>
+  import("./VaultLockModal").then((m) => ({ default: m.VaultLockModal })),
+);
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 type SidePanelMode = "about" | "settings";
@@ -445,6 +470,21 @@ export function pinTileButtonTitle(isPinned: boolean): string {
   return isPinned ? "取消钉屏" : "钉到屏幕";
 }
 
+function isNoteBodyEmpty(raw: string, kind: NoteKind): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (kind === "plain") {
+    if (/<(?:img|audio|video|iframe|hr)\b/i.test(trimmed)) return false;
+    const plainText = trimmed
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/\u200B/g, "")
+      .trim();
+    return plainText.length === 0;
+  }
+  return false;
+}
+
 /**
  * v1.3.4：冷启动首帧就绪后撤除 Android 原生启动挡板，避免黑白爆闪。桌面端无桥则空操作。
  */
@@ -495,7 +535,8 @@ export function MainWindow({
 }: MainWindowProps = {}) {
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
-  const [notes, setNotes] = useState<NoteMetadata[]>([]);
+  const startupSnapshot = useMemo(() => loadStartupSnapshot(), []);
+  const [notes, setNotes] = useState<NoteMetadata[]>(() => startupSnapshot?.notes ?? []);
   const [externalFiles, setExternalFiles] = useState<ExternalFile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -635,6 +676,12 @@ export function MainWindow({
   const [sidePanelContentVisible, setSidePanelContentVisible] = useState(
     Boolean(initialSettingsOpen && initialConfig),
   );
+  // v3.2.0：首屏空闲后在离屏预热 SettingsPanel 与 AboutPanel 并常驻保留（visibility:hidden），
+  // 令首次点击设置/信息页与后续打开保持完全一致的 0ms GPU 瞬开流畅度。
+  const [sidePanelsPrewarmed, setSidePanelsPrewarmed] = useState(false);
+  const freshDraftNoteIdRef = useRef<string | null>(null);
+  const mobileEditorBarRef = useRef<HTMLDivElement>(null);
+  const mobileHomeBarRef = useRef<HTMLDivElement>(null);
   const [aboutUpdateReminder, setAboutUpdateReminder] = useState<AboutUpdateReminderState>(() =>
     createAboutUpdateReminderState(null),
   );
@@ -664,7 +711,7 @@ export function MainWindow({
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deleteExiting, setDeleteExiting] = useState(false);
   const [pinnedTileIds, setPinnedTileIds] = useState<Set<string>>(new Set());
-  const [categories, setCategories] = useState<string[]>([]);
+  const [categories, setCategories] = useState<string[]>(() => startupSnapshot?.categories ?? []);
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
   const [activeCategory, setActiveCategory] = useState<string>("");
   const [activeTags, setActiveTags] = useState<string[]>([]);
@@ -1283,6 +1330,7 @@ export function MainWindow({
         const uniqueLoadedNotes = dedupNotesById(loadedNotes);
         setNotes(uniqueLoadedNotes);
         setCategories(loadedCategories);
+        saveStartupSnapshot(uniqueLoadedNotes, loadedCategories);
         // 移动端（App）进入时默认收起全部各级分类，保持首屏列表清爽紧凑；
         // 桌面端保留展开含子目录的分支节点、折叠叶子文件夹。
         const initialTree = buildCategoryTree(uniqueLoadedNotes, loadedCategories);
@@ -1492,28 +1540,34 @@ export function MainWindow({
 
   const mountedSidePanelRef = useRef<SidePanelMode | null>(mountedSidePanel);
   mountedSidePanelRef.current = mountedSidePanel;
+  const sidePanelsPrewarmedRef = useRef(sidePanelsPrewarmed);
+  sidePanelsPrewarmedRef.current = sidePanelsPrewarmed;
 
   useEffect(() => {
     if (visibleSidePanel) {
+      const alreadyWarm =
+        sidePanelsPrewarmedRef.current || mountedSidePanelRef.current === visibleSidePanel;
       setMountedSidePanel(visibleSidePanel);
+      if (alreadyWarm) {
+        // 面板已完成离屏预热并常驻 DOM：直接同帧翻开 GPU 滑入，消灭首开双帧延迟
+        setSidePanelContentVisible(true);
+        return;
+      }
       setSidePanelContentVisible(false);
 
-      // 双重 rAF 确保浏览器先完成首帧布局与 opacity:0 合成，再平滑启动 GPU 滑入渐显动画，
-      // 彻底消除移动端首次打开设置/关于时的卡顿闪现。
-      let frame2 = 0;
+      // 未及预热（冷启后极短时间内点击）：单帧 rAF 确保首帧合成后再启动平滑滑入
       const frame1 = window.requestAnimationFrame(() => {
-        frame2 = window.requestAnimationFrame(() => {
-          setSidePanelContentVisible(true);
-        });
+        setSidePanelContentVisible(true);
       });
 
       return () => {
         window.cancelAnimationFrame(frame1);
-        if (frame2) window.cancelAnimationFrame(frame2);
       };
     }
 
     setSidePanelContentVisible(false);
+    // 已预热过则常驻保活（visibility:hidden + React.memo 零重渲染），关闭不再销毁重挂
+    if (sidePanelsPrewarmedRef.current) return;
     const prevMounted = mountedSidePanelRef.current;
     if (!prevMounted) return;
 
@@ -2053,13 +2107,108 @@ export function MainWindow({
     setViewMode(normalizeViewMode(settingsConfig?.defaultViewMode ?? "split"));
   }, [isMobile, settingsConfig?.defaultViewMode]);
 
+  /** v3.2.0：从预览切换进编辑时自动将光标定位于正文最末尾并滚到底部，方便顺手续写。 */
+  const focusEditorAtEnd = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (noteKindRef.current === "plain" && !isExternalRef.current) {
+        richEditorRef.current?.focusEnd();
+        return;
+      }
+      const el = contentRef.current;
+      if (!el) return;
+      el.focus();
+      const end = el.value.length;
+      try {
+        el.setSelectionRange(end, end);
+      } catch {
+        // 忽略个别 WebView 选区异常
+      }
+      el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+
+  /**
+   * v3.2.0：移动端跟手滑动返回时，驱动顶栏 1:1 跟手交叉淡化（笔记编辑栏 ↔ 首页栏），
+   * 全程纯 GPU transform + opacity，无 React 重渲染，松手无突兀跳变。
+   */
+  const applySwipeTitlebarProgress = useCallback((progress: number, transition?: string) => {
+    const p = Math.max(0, Math.min(1, progress));
+    const editorBar = mobileEditorBarRef.current;
+    const homeBar = mobileHomeBarRef.current;
+    if (editorBar) {
+      editorBar.style.transition = transition ?? "none";
+      editorBar.style.opacity = String(Math.max(0, 1 - p * 1.35));
+      editorBar.style.transform = `translate3d(${p * 14}px, 0, 0)`;
+    }
+    if (homeBar) {
+      homeBar.style.transition = transition ?? "none";
+      homeBar.style.opacity = String(Math.min(1, Math.max(0, (p - 0.1) / 0.75)));
+      homeBar.style.transform = `translate3d(${(1 - p) * -12}px, 0, 0)`;
+    }
+  }, []);
+
+  const clearSwipeTitlebarStyles = useCallback(() => {
+    const editorBar = mobileEditorBarRef.current;
+    const homeBar = mobileHomeBarRef.current;
+    if (editorBar) {
+      editorBar.style.transition = "";
+      editorBar.style.opacity = "";
+      editorBar.style.transform = "";
+    }
+    if (homeBar) {
+      homeBar.style.transition = "";
+      homeBar.style.opacity = "";
+      homeBar.style.transform = "";
+    }
+  }, []);
+
+  /**
+   * v3.2.0：自动清理误点新建的纯空白草稿（标题与正文均为空且无图片/录音），
+   * 离开时静默彻底清除，不产生空白笔记也不污染回收站。
+   */
+  const discardEmptyFreshDraftIfNeeded = useCallback(
+    async (clearSelectionAfter = false): Promise<boolean> => {
+      const draftId = freshDraftNoteIdRef.current;
+      if (!draftId || selectedIdRef.current !== draftId || isExternalRef.current) {
+        return false;
+      }
+      if (noteKindRef.current === "plain") {
+        richEditorRef.current?.flush();
+      }
+      const isBlank =
+        titleValueRef.current.trim().length === 0 &&
+        isNoteBodyEmpty(contentValueRef.current, noteKindRef.current);
+      freshDraftNoteIdRef.current = null;
+      if (!isBlank) {
+        return false;
+      }
+      saveStateRef.current = "idle";
+      setSaveState("idle");
+      setNotes((prev) => prev.filter((item) => item.id !== draftId));
+      if (clearSelectionAfter) {
+        clearCurrentNote();
+      }
+      try {
+        await purgeNote(draftId);
+      } catch {
+        // 静默兜底：即使磁盘已被同步清理也不阻塞返回
+      }
+      return true;
+    },
+    [clearCurrentNote],
+  );
+
   const returnToMobileList = useCallback(() => {
     setMobileEditorMoreOpen(false);
     setDeleteConfirm(false);
-    void saveCurrentNote();
     resetMobileViewModeToDefault();
     setMobilePane("list");
-  }, [saveCurrentNote, resetMobileViewModeToDefault]);
+    void discardEmptyFreshDraftIfNeeded(true).then((discarded) => {
+      if (!discarded) {
+        void saveCurrentNote();
+      }
+    });
+  }, [discardEmptyFreshDraftIfNeeded, saveCurrentNote, resetMobileViewModeToDefault]);
 
   /**
    * v1.5.4：移动端 Markdown 预览页丝滑跟手滑动返回（左滑为主、兼容右滑）。
@@ -2094,6 +2243,7 @@ export function MainWindow({
         sidebar.style.transform = "";
         sidebar.style.opacity = "";
       }
+      clearSwipeTitlebarStyles();
     };
 
     const onTouchStart = (event: globalThis.TouchEvent) => {
@@ -2173,6 +2323,7 @@ export function MainWindow({
         sidebar.style.transform = `scale(${0.965 + 0.035 * progress})`;
         sidebar.style.opacity = String(0.72 + 0.28 * progress);
       }
+      applySwipeTitlebarProgress(progress);
     };
 
     const finishSwipe = () => {
@@ -2202,6 +2353,10 @@ export function MainWindow({
           sidebar.style.transform = "scale(1)";
           sidebar.style.opacity = "1";
         }
+        applySwipeTitlebarProgress(
+          1,
+          "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 175ms ease-out",
+        );
         finishTimer = window.setTimeout(() => {
           finishTimer = null;
           animating = false;
@@ -2227,6 +2382,10 @@ export function MainWindow({
           sidebar.style.transform = "scale(0.965)";
           sidebar.style.opacity = "0.72";
         }
+        applySwipeTitlebarProgress(
+          0,
+          "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out",
+        );
         finishTimer = window.setTimeout(() => {
           finishTimer = null;
           animating = false;
@@ -2248,7 +2407,16 @@ export function MainWindow({
       editorPane.removeEventListener("touchcancel", finishSwipe);
       clearStyles();
     };
-  }, [isMobile, mobilePane, noteKind, isExternal, renderMode, returnToMobileList]);
+  }, [
+    isMobile,
+    mobilePane,
+    noteKind,
+    isExternal,
+    renderMode,
+    returnToMobileList,
+    applySwipeTitlebarProgress,
+    clearSwipeTitlebarStyles,
+  ]);
 
   const handleNewNote = async (kind?: NoteKind, targetCategory?: string) => {
     const resolvedKind: NoteKind = kind ?? defaultNoteKind;
@@ -2256,7 +2424,10 @@ export function MainWindow({
     setMobileFabMenuOpen(false);
     setMobileEditorMoreOpen(false);
     setNewNoteMenuOpen(false);
-    await saveCurrentNote();
+    const discarded = await discardEmptyFreshDraftIfNeeded(false);
+    if (!discarded) {
+      await saveCurrentNote();
+    }
     const category = targetCategory !== undefined ? targetCategory : activeCategory;
     try {
       let note = await createNote({ title: "", content: "", category, kind: resolvedKind });
@@ -2274,6 +2445,7 @@ export function MainWindow({
       replaceNoteMetadata(note);
       // 原子批次提交新笔记与切页，确保移动端进入编辑页第一帧就是空白新笔记，零旧笔记残留
       applyNote(note);
+      freshDraftNoteIdRef.current = note.id;
       if (isMobile) {
         if (resolvedKind === "markdown") setViewMode("edit");
         setMobilePane("editor");
@@ -2845,6 +3017,12 @@ export function MainWindow({
     renderMode !== "split" &&
     (settingsConfig?.readingWidth ?? "comfortable") === "comfortable";
 
+  const handleMigrateDataDirRef = useRef(handleMigrateDataDir);
+  handleMigrateDataDirRef.current = handleMigrateDataDir;
+  const onSettingsMigrateDataDir = useCallback(() => {
+    void handleMigrateDataDirRef.current();
+  }, []);
+
   const handleCloseSettings = useCallback(() => {
     setSettingsOpen(false);
   }, []);
@@ -2921,8 +3099,11 @@ export function MainWindow({
       return;
     }
     ++noteSwitchEpochRef.current;
-    // 排队保存：等待可能在途的自动保存，并把尚未落盘的修改一并存掉
-    await saveCurrentNote();
+    // 若上一篇是刚新建且完全空白的草稿，直接静默丢弃；否则排队落盘
+    const discarded = await discardEmptyFreshDraftIfNeeded(false);
+    if (!discarded) {
+      await saveCurrentNote();
+    }
 
     setIsLoading(true);
     try {
@@ -2952,7 +3133,10 @@ export function MainWindow({
       return;
     }
     setDeleteConfirm(false);
-    await saveCurrentNote();
+    const discarded = await discardEmptyFreshDraftIfNeeded(false);
+    if (!discarded) {
+      await saveCurrentNote();
+    }
 
     const file = externalFiles.find((f) => f.id === id);
     if (!file) return;
@@ -3166,7 +3350,11 @@ export function MainWindow({
   const handleLockVault = useCallback(
     (silent = false) => {
       if (!vaultOpenRef.current) return;
-      void saveCurrentNote();
+      void discardEmptyFreshDraftIfNeeded(false).then((discarded) => {
+        if (!discarded) {
+          void saveCurrentNote();
+        }
+      });
       setVaultOpen(false);
       setActiveCategory("");
       setActiveTags([]);
@@ -3189,7 +3377,7 @@ export function MainWindow({
         showToast("暗匣已落锁", "info");
       }
     },
-    [clearCurrentNote, isMobile, loadNote, saveCurrentNote],
+    [clearCurrentNote, discardEmptyFreshDraftIfNeeded, isMobile, loadNote, saveCurrentNote],
   );
 
   const handleRequestOpenVault = useCallback(async () => {
@@ -3603,6 +3791,7 @@ export function MainWindow({
         sidebar.style.transform = "";
         sidebar.style.opacity = "";
       }
+      clearSwipeTitlebarStyles();
     };
 
     const findImageSrc = (touch: Touch): string | null => {
@@ -3716,6 +3905,7 @@ export function MainWindow({
         sidebar.style.transform = `scale(${0.965 + 0.035 * progress})`;
         sidebar.style.opacity = String(0.72 + 0.28 * progress);
       }
+      applySwipeTitlebarProgress(progress);
     };
 
     const finishGesture = (event: globalThis.TouchEvent) => {
@@ -3755,6 +3945,10 @@ export function MainWindow({
           sidebar.style.transform = "scale(1)";
           sidebar.style.opacity = "1";
         }
+        applySwipeTitlebarProgress(
+          1,
+          "transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 175ms ease-out",
+        );
         finishTimer = window.setTimeout(() => {
           finishTimer = null;
           animating = false;
@@ -3780,6 +3974,10 @@ export function MainWindow({
           sidebar.style.transform = "scale(0.965)";
           sidebar.style.opacity = "0.72";
         }
+        applySwipeTitlebarProgress(
+          0,
+          "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out",
+        );
         finishTimer = window.setTimeout(() => {
           finishTimer = null;
           animating = false;
@@ -3810,6 +4008,8 @@ export function MainWindow({
     returnToMobileList,
     handleOpenImageLightbox,
     persistSettings,
+    applySwipeTitlebarProgress,
+    clearSwipeTitlebarStyles,
   ]);
 
   /** 点击预览中的图片：加载为 dataUrl 并打开编辑画布。 */
@@ -4677,14 +4877,25 @@ export function MainWindow({
     return () => observer.disconnect();
   }, [scheduleScrollMeasurement, viewMode]);
 
-  // v2.4.0：冷启动单向零闪烁过渡——首屏数据与自定义字体就绪（最多等 220ms）后再放行原生启动帘，
-  // 揭帘同拍由预置下移态单向平滑过渡至终态，全程 opacity=1 彻底根治 1→0→1 闪白重绘与字体跳动。
-  const [coldLaunchArmed, setColdLaunchArmed] = useState(false);
+  // v2.4.0 / v3.2.0：冷启动单向零闪烁过渡——若移动端已有首帧元数据快照则第 0 帧立刻武装，
+  // 让 Android 12+ 系统开屏直切已绘制好的瀑布流卡片；无快照时等待首屏数据就绪后再放行。
+  const [coldLaunchArmed, setColdLaunchArmed] = useState(
+    () => Boolean(isMobile && startupSnapshot && startupSnapshot.notes.length > 0),
+  );
   useEffect(() => {
     if (!isLoading && !coldLaunchArmed) {
       setColdLaunchArmed(true);
     }
   }, [isLoading, coldLaunchArmed]);
+
+  // 首屏完成真实数据加载后，随笔记/分类变动静默刷新脱敏快照缓存，保障下次冷启第 0 帧即最新。
+  useEffect(() => {
+    if (isLoading) return;
+    const timer = window.setTimeout(() => {
+      saveStartupSnapshot(notes, categories);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [isLoading, notes, categories]);
 
   useEffect(() => {
     if (!coldLaunchArmed) return;
@@ -4724,11 +4935,18 @@ export function MainWindow({
 
     void waitFonts().then(() => {
       if (cancelled) return;
+      // v3.2.0：与 Android 12+ OnPreDrawListener 协同防互锁：rAF 与 48ms 定时器竞速，
+      // 确保系统开屏承接态不会因等待 WebView rAF 被延迟到超时上限。
+      let released = false;
+      const fireRelease = () => {
+        if (released || cancelled) return;
+        released = true;
+        releaseFrameGuard();
+      };
       requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (!cancelled) releaseFrameGuard();
-        });
+        requestAnimationFrame(fireRelease);
       });
+      window.setTimeout(fireRelease, 48);
     });
 
     return () => {
@@ -4738,23 +4956,34 @@ export function MainWindow({
     };
   }, [coldLaunchArmed, isMobile]);
 
-  // v2.3.0：首屏就绪后在浏览器空闲期静默预热关于版本号与 MarkdownPreview 预览引擎
+  // v2.3.0 / v3.2.0：首屏就绪后在浏览器空闲期静默预热关于版本号、MarkdownPreview 预览引擎，
+  // 并在离屏静默预挂载设置/关于面板（visibility:hidden），让首次点开设置或信息页 0ms 瞬滑。
   useEffect(() => {
     if (isLoading) return;
+    let panelTimer: number | null = null;
     const warm = () => {
       void preloadAboutVersion();
       void import("../features/markdown/MarkdownPreview");
+      panelTimer = window.setTimeout(() => {
+        setSidePanelsPrewarmed(true);
+      }, 420);
     };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(warm, { timeout: 1200 });
-      return () => w.cancelIdleCallback?.(id);
+      const id = w.requestIdleCallback(warm, { timeout: 900 });
+      return () => {
+        w.cancelIdleCallback?.(id);
+        if (panelTimer !== null) window.clearTimeout(panelTimer);
+      };
     }
-    const timer = window.setTimeout(warm, 500);
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(warm, 450);
+    return () => {
+      window.clearTimeout(timer);
+      if (panelTimer !== null) window.clearTimeout(panelTimer);
+    };
   }, [isLoading]);
 
   // Reset preview scroll & mobile floating capsule on note/mode switch
@@ -4965,6 +5194,70 @@ export function MainWindow({
         >
           {isMobile && mobilePane === "editor" ? (
             <>
+              {/* v3.2.0：跟手左滑返回时作为底层渐显的首页顶栏镜像层（零点击拦截），实现 1:1 丝滑交叉淡化 */}
+              <div
+                ref={mobileHomeBarRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex items-center justify-between pl-[14px] pr-[10px]"
+                style={{ opacity: 0, transform: "translate3d(-12px, 0, 0)" }}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <SujiLogo size={24} className="shrink-0" />
+                  <span className="text-[18px] font-serif font-semibold text-ink tracking-wide leading-none">
+                    素记
+                  </span>
+                  {vaultOpen && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-bamboo/15 border border-bamboo/35 text-[11px] font-medium text-bamboo shrink-0">
+                      暗匣 · 落锁
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center text-ink-ghost">
+                  {settingsConfig?.showVaultTopbarButton && !vaultOpen && (
+                    <span className="w-10 h-11 flex items-center justify-center">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                        <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                      </svg>
+                    </span>
+                  )}
+                  <span className="w-8 h-11 flex items-center justify-center">
+                    <span
+                      className={`w-[6.5px] h-[6.5px] rounded-full ${
+                        syncStatus.syncing
+                          ? "bg-bamboo"
+                          : !syncStatus.enabled
+                            ? "bg-amber-500/70"
+                            : syncStatus.trustedCount > 0
+                              ? "bg-bamboo/65"
+                              : "bg-ink-ghost/55"
+                      }`}
+                    />
+                  </span>
+                  <span className="w-10 h-11 flex items-center justify-center">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5" />
+                    </svg>
+                  </span>
+                  <span className="w-10 h-11 flex items-center justify-center">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="3" />
+                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                    </svg>
+                  </span>
+                  <span className="w-10 h-11 flex items-center justify-center">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="M12 16v-4" />
+                      <path d="M12 8h.01" />
+                    </svg>
+                  </span>
+                </div>
+              </div>
+              <div
+                ref={mobileEditorBarRef}
+                className="relative z-10 w-full flex items-center justify-between"
+              >
               <div className="flex items-center gap-1.5 min-w-0">
                 <button
                   type="button"
@@ -5099,7 +5392,7 @@ export function MainWindow({
                         setViewMode("preview");
                       } else {
                         setViewMode("edit");
-                        requestAnimationFrame(() => contentRef.current?.focus());
+                        focusEditorAtEnd();
                       }
                     }}
                     className={`h-8 px-3 rounded-full text-[12px] font-medium cursor-pointer shrink-0 ${
@@ -5350,6 +5643,7 @@ export function MainWindow({
                     </div>
                   )}
                 </div>
+              </div>
               </div>
             </>
           ) : (
@@ -5827,16 +6121,9 @@ export function MainWindow({
                   setSyncPopoverOpen(false);
                   void handleOpenSettings();
                 }}
-                className="h-8 px-3 rounded-xl border border-paper-deep/60 text-[12px] text-ink-soft hover:text-bamboo hover:border-bamboo/40 transition-colors cursor-pointer"
+                className="h-8 px-4 rounded-xl border border-paper-deep/60 text-[12px] text-ink-soft hover:text-bamboo hover:border-bamboo/40 transition-colors cursor-pointer"
               >
                 设置
-              </button>
-              <button
-                type="button"
-                onClick={() => setSyncPopoverOpen(false)}
-                className="h-8 px-2.5 rounded-xl text-[12px] text-ink-ghost hover:text-ink-soft cursor-pointer"
-              >
-                关闭
               </button>
             </div>
           </div>
@@ -7029,7 +7316,7 @@ export function MainWindow({
                         richEditorRef.current?.focus();
                       } else if (viewMode === "preview") {
                         setViewMode("edit");
-                        requestAnimationFrame(() => contentRef.current?.focus());
+                        focusEditorAtEnd();
                       } else {
                         contentRef.current?.focus();
                       }
@@ -7663,49 +7950,26 @@ export function MainWindow({
                       : "translate-y-0 opacity-100 pointer-events-auto"
                   }`}
                 >
+                  {/* v3.2.0：右手大拇指顺手布局，核心「编辑」置最右侧，并直达正文末尾续写 */}
                   <div className="floral-glass-pill inline-flex items-center gap-1 px-1.5 py-1.5 rounded-full">
                     <button
                       type="button"
-                      onClick={() => {
-                        setViewMode("edit");
-                        requestAnimationFrame(() => contentRef.current?.focus());
-                      }}
-                      className="h-9 px-4 rounded-full bg-bamboo text-cloud text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      onClick={() => setMobileMoveCategoryNoteId(selectedId)}
+                      className="w-9 h-9 rounded-full text-ink-soft hover:bg-paper-warm inline-flex items-center justify-center cursor-pointer"
+                      title={t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
+                      aria-label={t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
                     >
                       <svg
-                        width="13"
-                        height="13"
+                        width="14"
+                        height="14"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="2.2"
+                        strokeWidth="2"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       >
-                        <path d="M12 20h9" />
-                        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
-                      </svg>
-                      <span>{t("settings.defaultView.edit", { defaultValue: "编辑" })}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleRecording()}
-                      className="w-9 h-9 rounded-full text-bamboo hover:bg-bamboo-mist/70 inline-flex items-center justify-center cursor-pointer"
-                      title={t("main.toolbar.startRecording", { defaultValue: "追加语音录音" })}
-                      aria-label={t("main.toolbar.startRecording", { defaultValue: "追加语音录音" })}
-                    >
-                      <svg
-                        width="14.5"
-                        height="14.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.1"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <rect x="9" y="2" width="6" height="12" rx="3" />
-                        <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
                       </svg>
                     </button>
                     <button
@@ -7743,23 +8007,47 @@ export function MainWindow({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMobileMoveCategoryNoteId(selectedId)}
-                      className="w-9 h-9 rounded-full text-ink-soft hover:bg-paper-warm inline-flex items-center justify-center cursor-pointer"
-                      title={t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
-                      aria-label={t("noteMenu.moveToCategory", { defaultValue: "移动到分类" })}
+                      onClick={() => void handleToggleRecording()}
+                      className="w-9 h-9 rounded-full text-bamboo hover:bg-bamboo-mist/70 inline-flex items-center justify-center cursor-pointer"
+                      title={t("main.toolbar.startRecording", { defaultValue: "追加语音录音" })}
+                      aria-label={t("main.toolbar.startRecording", { defaultValue: "追加语音录音" })}
                     >
                       <svg
-                        width="14"
-                        height="14"
+                        width="14.5"
+                        height="14.5"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="2"
+                        strokeWidth="2.1"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       >
-                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                        <rect x="9" y="2" width="6" height="12" rx="3" />
+                        <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
                       </svg>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewMode("edit");
+                        focusEditorAtEnd();
+                      }}
+                      className="h-9 px-4 rounded-full bg-bamboo text-cloud text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                      <span>{t("settings.defaultView.edit", { defaultValue: "编辑" })}</span>
                     </button>
                   </div>
                 </div>
@@ -7808,7 +8096,7 @@ export function MainWindow({
             className={`floral-side-panel relative shrink-0 overflow-hidden h-full transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               visibleSidePanel ? "floral-side-panel-open" : ""
             } ${
-              sidePanelExpanded || mountedSidePanel ? "border-l border-paper-deep/20" : "border-l-0"
+              sidePanelExpanded ? "border-l border-paper-deep/20" : "border-l-0"
             } ${
               settingsOverlay
                 ? `absolute right-0 top-0 bottom-0 z-30 ${visibleSidePanel ? "w-[360px] shadow-xl" : "w-0"}`
@@ -7817,36 +8105,43 @@ export function MainWindow({
           >
             <div
               ref={aboutSwipeRef}
+              aria-hidden={visibleSidePanel !== "about"}
               className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                mountedSidePanel === "about"
-                  ? sidePanelContentVisible && visibleSidePanel === "about"
-                    ? "translate-x-0 opacity-100"
-                    : "pointer-events-none translate-x-6 opacity-0"
-                  : "pointer-events-none translate-x-6 opacity-0"
+                sidePanelContentVisible && visibleSidePanel === "about"
+                  ? "floral-side-panel-visible translate-x-0 opacity-100 visible"
+                  : "pointer-events-none translate-x-6 opacity-0 invisible"
               }`}
             >
-              {mountedSidePanel === "about" ? (
-                <AboutPanel onClose={handleCloseAbout} />
+              {sidePanelsPrewarmed ||
+              mountedSidePanel === "about" ||
+              visibleSidePanel === "about" ? (
+                <AboutPanel
+                  onClose={handleCloseAbout}
+                  active={visibleSidePanel === "about"}
+                />
               ) : null}
             </div>
             <div
               ref={settingsSwipeRef}
+              aria-hidden={visibleSidePanel !== "settings"}
               className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                mountedSidePanel === "settings"
-                  ? sidePanelContentVisible && visibleSidePanel === "settings"
-                    ? "translate-x-0 opacity-100"
-                    : "pointer-events-none translate-x-6 opacity-0"
-                  : "pointer-events-none translate-x-6 opacity-0"
+                sidePanelContentVisible && visibleSidePanel === "settings"
+                  ? "floral-side-panel-visible translate-x-0 opacity-100 visible"
+                  : "pointer-events-none translate-x-6 opacity-0 invisible"
               }`}
             >
-              {mountedSidePanel === "settings" && settingsConfig ? (
+              {(sidePanelsPrewarmed ||
+                mountedSidePanel === "settings" ||
+                visibleSidePanel === "settings") &&
+              settingsConfig ? (
                 <SettingsPanel
                   config={settingsConfig}
                   onChange={handleSettingsChange}
-                  onMigrateDataDir={() => void handleMigrateDataDir()}
+                  onMigrateDataDir={onSettingsMigrateDataDir}
                   onClose={handleCloseSettings}
+                  active={visibleSidePanel === "settings"}
                   vaultCount={vaultCount}
-                  onRequestOpenVault={() => void handleRequestOpenVault()}
+                  onRequestOpenVault={handleRequestOpenVault}
                   onRequestSetupOrChangePin={handleRequestSetupOrChangePin}
                 />
               ) : null}
@@ -7862,21 +8157,23 @@ export function MainWindow({
                     : "pointer-events-none translate-x-6 opacity-0"
                 }`}
               >
-                {mountedSubpage === "trash" ? (
-                  <TrashPanel
-                    onClose={() => setTrashOpen(false)}
-                    onChanged={() => void refreshNotes()}
-                  />
-                ) : (
-                  <CategoryBrowser
-                    notes={scopedNotes}
-                    categories={categories}
-                    activeCategory={activeCategory}
-                    onSelect={selectActiveCategory}
-                    onCreateNoteInCategory={(catPath) => void handleNewNote(undefined, catPath)}
-                    onClose={() => setCategoryBrowserOpen(false)}
-                  />
-                )}
+                <Suspense fallback={null}>
+                  {mountedSubpage === "trash" ? (
+                    <LazyTrashPanel
+                      onClose={() => setTrashOpen(false)}
+                      onChanged={() => void refreshNotes()}
+                    />
+                  ) : (
+                    <LazyCategoryBrowser
+                      notes={scopedNotes}
+                      categories={categories}
+                      activeCategory={activeCategory}
+                      onSelect={selectActiveCategory}
+                      onCreateNoteInCategory={(catPath) => void handleNewNote(undefined, catPath)}
+                      onClose={() => setCategoryBrowserOpen(false)}
+                    />
+                  )}
+                </Suspense>
               </div>
             </div>
           ) : null}
@@ -8149,42 +8446,50 @@ export function MainWindow({
         onSelect={applyMarkdownSlashCommand}
       />
 
-      <CommandPalette
-        open={commandPaletteOpen}
-        notes={scopedNotes}
-        selectedId={selectedId}
-        imageBaseDir={imageBaseDir ?? undefined}
-        paperTheme={settingsConfig?.paperTheme}
-        readingWidth={settingsConfig?.readingWidth ?? "comfortable"}
-        vaultOpen={vaultOpen}
-        t={t}
-        onClose={() => setCommandPaletteOpen(false)}
-        onSelectNote={(id) => void handleSelectNote(id)}
-        onNewNote={(kind) => void handleNewNote(kind)}
-        onQuickVoiceRecord={() => void handleStartQuickVoice()}
-        onImportNote={() => void handleImportNote()}
-        onExportBackup={() => void handleQuickExportBackup()}
-        onExportPoster={selectedId ? () => void handleOpenPosterForNote() : undefined}
-        onTriggerSync={() => void handleQuickTriggerSync()}
-        onSelectPaperTheme={handleQuickSelectPaperTheme}
-        onToggleReadingWidth={handleToggleReadingWidth}
-        onToggleVault={() => void handleRequestOpenVault()}
-        onOpenCategories={openCategoryBrowser}
-        onOpenTrash={openTrash}
-        onOpenSettings={() => void handleOpenSettings()}
-        allTagStats={allTagStats}
-        onFilterByTag={(tag) => {
-          setActiveTags([tag]);
-          setSidebarCollapsed(false);
-        }}
-      />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <LazyCommandPalette
+            open={commandPaletteOpen}
+            notes={scopedNotes}
+            selectedId={selectedId}
+            imageBaseDir={imageBaseDir ?? undefined}
+            paperTheme={settingsConfig?.paperTheme}
+            readingWidth={settingsConfig?.readingWidth ?? "comfortable"}
+            vaultOpen={vaultOpen}
+            t={t}
+            onClose={() => setCommandPaletteOpen(false)}
+            onSelectNote={(id) => void handleSelectNote(id)}
+            onNewNote={(kind) => void handleNewNote(kind)}
+            onQuickVoiceRecord={() => void handleStartQuickVoice()}
+            onImportNote={() => void handleImportNote()}
+            onExportBackup={() => void handleQuickExportBackup()}
+            onExportPoster={selectedId ? () => void handleOpenPosterForNote() : undefined}
+            onTriggerSync={() => void handleQuickTriggerSync()}
+            onSelectPaperTheme={handleQuickSelectPaperTheme}
+            onToggleReadingWidth={handleToggleReadingWidth}
+            onToggleVault={() => void handleRequestOpenVault()}
+            onOpenCategories={openCategoryBrowser}
+            onOpenTrash={openTrash}
+            onOpenSettings={() => void handleOpenSettings()}
+            allTagStats={allTagStats}
+            onFilterByTag={(tag) => {
+              setActiveTags([tag]);
+              setSidebarCollapsed(false);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <QuickTagModal
-        note={quickTagNoteId ? (notes.find((n) => n.id === quickTagNoteId) ?? null) : null}
-        allTagStats={allTagStats}
-        onClose={() => setQuickTagNoteId(null)}
-        onSaveTags={(noteId, nextTags) => void handleSetNoteTags(noteId, nextTags)}
-      />
+      {quickTagNoteId && (
+        <Suspense fallback={null}>
+          <LazyQuickTagModal
+            note={notes.find((n) => n.id === quickTagNoteId) ?? null}
+            allTagStats={allTagStats}
+            onClose={() => setQuickTagNoteId(null)}
+            onSaveTags={(noteId, nextTags) => void handleSetNoteTags(noteId, nextTags)}
+          />
+        </Suspense>
+      )}
 
       {pinchZoomBadge !== null &&
         createPortal(
@@ -8194,38 +8499,46 @@ export function MainWindow({
           document.body,
         )}
 
-      <PosterExportModal
-        note={posterNote}
-        initialPaperTheme={settingsConfig?.paperTheme}
-        isMobile={isMobile}
-        onClose={() => setPosterNote(null)}
-      />
+      {posterNote && (
+        <Suspense fallback={null}>
+          <LazyPosterExportModal
+            note={posterNote}
+            initialPaperTheme={settingsConfig?.paperTheme}
+            isMobile={isMobile}
+            onClose={() => setPosterNote(null)}
+          />
+        </Suspense>
+      )}
 
       {lightboxSession && (
-        <ImageLightbox
-          images={lightboxSession.images}
-          initialIndex={lightboxSession.index}
-          imageBaseDir={imageBaseDir ?? undefined}
-          isMobile={isMobile}
-          onClose={() => setLightboxSession(null)}
-          onEdit={
-            !isExternal
-              ? (rawSrc) => {
-                  setLightboxSession(null);
-                  void handleImageClick(rawSrc);
-                }
-              : undefined
-          }
-        />
+        <Suspense fallback={null}>
+          <LazyImageLightbox
+            images={lightboxSession.images}
+            initialIndex={lightboxSession.index}
+            imageBaseDir={imageBaseDir ?? undefined}
+            isMobile={isMobile}
+            onClose={() => setLightboxSession(null)}
+            onEdit={
+              !isExternal
+                ? (rawSrc) => {
+                    setLightboxSession(null);
+                    void handleImageClick(rawSrc);
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
       )}
 
       {imageEditSession && (
-        <ImageEditor
-          imageSrc={imageEditSession.dataUrl}
-          onSave={(pngDataUrl, objects) => void handleImageEditorSave(pngDataUrl, objects)}
-          onCancel={() => setImageEditSession(null)}
-          onRestoreOriginal={imageEditSession.hasOriginal ? handleImageEditorRestore : undefined}
-        />
+        <Suspense fallback={null}>
+          <LazyImageEditor
+            imageSrc={imageEditSession.dataUrl}
+            onSave={(pngDataUrl, objects) => void handleImageEditorSave(pngDataUrl, objects)}
+            onCancel={() => setImageEditSession(null)}
+            onRestoreOriginal={imageEditSession.hasOriginal ? handleImageEditorRestore : undefined}
+          />
+        </Suspense>
       )}
 
       <MobileNoteActionSheet
@@ -8247,18 +8560,20 @@ export function MainWindow({
       />
 
       {vaultModal && (
-        <VaultLockModal
-          mode={vaultModal.mode}
-          storedPinHash={settingsConfig?.vaultPinHash}
-          isMobile={isMobile}
-          contextHint={vaultModal.contextHint}
-          onUnlockSuccess={() => enterVaultUnlocked()}
-          onSavePinHash={handleSaveVaultPinHash}
-          onClose={() => {
-            pendingVaultActionRef.current = null;
-            setVaultModal(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyVaultLockModal
+            mode={vaultModal.mode}
+            storedPinHash={settingsConfig?.vaultPinHash}
+            isMobile={isMobile}
+            contextHint={vaultModal.contextHint}
+            onUnlockSuccess={() => enterVaultUnlocked()}
+            onSavePinHash={handleSaveVaultPinHash}
+            onClose={() => {
+              pendingVaultActionRef.current = null;
+              setVaultModal(null);
+            }}
+          />
+        </Suspense>
       )}
 
       {createPortal(

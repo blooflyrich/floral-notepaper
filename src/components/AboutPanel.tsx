@@ -1,11 +1,12 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { useRuntimeCapabilities } from "../features/platform/capabilities";
 import contributorsData from "../generated/contributors.json";
 import { SujiLogo } from "./SujiLogo";
+import { showToast } from "./Toast";
 
 interface Contributor {
   login: string;
@@ -17,6 +18,7 @@ const contributors = contributorsData as Contributor[];
 
 const REPO_URL = "https://github.com/blooflyrich/suji";
 const UPSTREAM_URL = "https://github.com/Achilng/floral-notepaper";
+const COMMUNITY_GROUP_ID = "1093040272";
 
 const FEATURE_PILLS = [
   "纯本地无云",
@@ -33,12 +35,13 @@ const ABOUT_TIPS = [
   "按 Ctrl+K 可全局全文快搜，输入 #标签 直达印签筛选，输入 > 执行快捷指令。",
   "在正文写下 #复盘 或 #交易/早盘，系统会自动解析为东方矿物色印签，跨端同步。",
   "点击笔记内任意图片即可直接拖动右下角手柄等比例缩放，再点进入高清缩放灯箱。",
-  "在设置中可自由切换 5 套东方纸色与 3 档宣纸纤维肌理质感，并同步联动桌面便签与悬浮窗。",
+  "在设置中可自由切换 6 套东方纸色（含壁纸莫奈取色）与 3 档宣纸肌理质感，并同步联动悬浮窗与桌面便签。",
   "长图分享支持自定义底部落款、右下角印章文字（竹青/朱砂红）以及斜向防盗轻水印。",
 ] as const;
 
 interface AboutPanelProps {
   onClose: () => void;
+  active?: boolean;
 }
 
 let cachedAppVersion = "";
@@ -53,18 +56,51 @@ export function preloadAboutVersion(): Promise<string> {
     .catch(() => "");
 }
 
-export function AboutPanel({ onClose }: AboutPanelProps) {
+export const AboutPanel = memo(function AboutPanel({
+  onClose,
+  active = true,
+}: AboutPanelProps) {
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
   const [version, setVersion] = useState(cachedAppVersion);
+  const [groupCopied, setGroupCopied] = useState(false);
+
+  const handleCopyGroupId = useCallback(async () => {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(COMMUNITY_GROUP_ID);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = COMMUNITY_GROUP_ID;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setGroupCopied(true);
+      showToast(`已复制交流群号 ${COMMUNITY_GROUP_ID}`, "info");
+      window.setTimeout(() => setGroupCopied(false), 1800);
+    } else {
+      showToast(`交流群号：${COMMUNITY_GROUP_ID}`, "info");
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
+    let mounted = true;
     void preloadAboutVersion().then((v) => {
-      if (active && v) setVersion(v);
+      if (mounted && v) setVersion(v);
     });
     return () => {
-      active = false;
+      mounted = false;
     };
   }, []);
 
@@ -92,8 +128,10 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
   }, []);
 
   useEffect(() => {
-    requestAnimationFrame(checkTipOverflow);
-  }, [tipText, checkTipOverflow]);
+    if (!active) return;
+    const raf = requestAnimationFrame(checkTipOverflow);
+    return () => cancelAnimationFrame(raf);
+  }, [active, tipText, checkTipOverflow]);
 
   return (
     <aside className="w-[360px] h-full shrink-0 border-l border-paper-deep/30 bg-cloud/92 backdrop-blur-sm flex flex-col">
@@ -166,8 +204,36 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
 
         {capabilities.inAppUpdates && <UpdateSettingsSection mode="checkOnly" />}
 
-        {/* 快捷链接卡片 */}
+        {/* 快捷链接与交流群卡片 */}
         <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/35 divide-y divide-paper-deep/25 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => void handleCopyGroupId()}
+            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-bamboo-mist/45 transition-colors cursor-pointer group"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[12px] font-body text-ink-soft group-hover:text-bamboo transition-colors">
+                  用户交流群
+                </span>
+                <span className="px-1.5 py-[1px] rounded bg-bamboo/12 text-bamboo text-[9.5px] font-mono">
+                  QQ 群
+                </span>
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-ink-faint mt-0.5">
+                {COMMUNITY_GROUP_ID}
+              </div>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10.5px] font-body border shrink-0 transition-colors ${
+                groupCopied
+                  ? "border-bamboo/55 bg-bamboo-mist text-bamboo font-medium"
+                  : "border-paper-deep/55 bg-paper/75 text-ink-faint group-hover:text-bamboo group-hover:border-bamboo/45"
+              }`}
+            >
+              {groupCopied ? "已复制 ✓" : "复制群号"}
+            </span>
+          </button>
           {[
             {
               label: t("about.github", { defaultValue: "GitHub 开源仓库" }),
@@ -257,7 +323,13 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
                   className="flex items-center gap-1.5 group cursor-pointer rounded-full px-2 py-0.5 bg-paper/75 border border-paper-deep/40 hover:border-bamboo/40 transition-colors"
                   title={c.login}
                 >
-                  <img src={c.avatar_url} alt={c.login} className="w-4 h-4 rounded-full" />
+                  <img
+                    src={c.avatar_url}
+                    alt={c.login}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-4 h-4 rounded-full"
+                  />
                   <span className="text-[10px] text-ink-faint group-hover:text-bamboo transition-colors">
                     {c.login}
                   </span>
@@ -290,4 +362,4 @@ export function AboutPanel({ onClose }: AboutPanelProps) {
       </div>
     </aside>
   );
-}
+});

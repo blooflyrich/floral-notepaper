@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { checkGlobalShortcut, chooseBackgroundImage } from "../features/settings/api";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
@@ -46,8 +46,15 @@ import {
   normalizePaperTheme,
   watchSystemTheme,
 } from "../features/settings/theme";
+import {
+  getCachedMonetSeedHex,
+  getManualMonetSeedHex,
+  refreshSystemMonetSeedHex,
+  setManualMonetSeedHex,
+} from "../features/settings/monet";
 import { LOCALE_OPTIONS } from "../locales/locale-whitelist";
 import { SlidingButtonGroup } from "./SlidingButtonGroup";
+import { showToast } from "./Toast";
 
 const HARMONY_FONT_LICENSE_URL = new URL("../assets/fonts/LICENSE_Fonts", import.meta.url).href;
 
@@ -56,16 +63,18 @@ interface SettingsPanelProps {
   onChange: (config: AppConfig) => void;
   onMigrateDataDir: () => void;
   onClose: () => void;
+  active?: boolean;
   vaultCount?: number;
   onRequestOpenVault?: () => void;
   onRequestSetupOrChangePin?: () => void;
 }
 
-export function SettingsPanel({
+export const SettingsPanel = memo(function SettingsPanel({
   config,
   onChange,
   onMigrateDataDir,
   onClose,
+  active = true,
   vaultCount = 0,
   onRequestOpenVault,
   onRequestSetupOrChangePin,
@@ -85,6 +94,9 @@ export function SettingsPanel({
   const [backupError, setBackupError] = useState<string | null>(null);
   const [wallpaperExpanded, setWallpaperExpanded] = useState(false);
   const [tileSettingsExpanded, setTileSettingsExpanded] = useState(false);
+  const [monetSeedHex, setMonetSeedHex] = useState(() => getCachedMonetSeedHex());
+  const [monetIsManual, setMonetIsManual] = useState(() => Boolean(getManualMonetSeedHex()));
+  const [monetRefreshing, setMonetRefreshing] = useState(false);
 
   const handleExportBackup = async () => {
     if (backupBusy) return;
@@ -114,7 +126,18 @@ export function SettingsPanel({
   };
 
   useEffect(() => {
-    if (!capabilities.mobile) return;
+    if (!active) return;
+    const syncMonet = () => {
+      setMonetSeedHex(getCachedMonetSeedHex());
+      setMonetIsManual(Boolean(getManualMonetSeedHex()));
+    };
+    syncMonet();
+    window.addEventListener("suji-monet-changed", syncMonet);
+    return () => window.removeEventListener("suji-monet-changed", syncMonet);
+  }, [active]);
+
+  useEffect(() => {
+    if (!capabilities.mobile || !active) return;
     const syncFloating = () => {
       setFloatingEnabled(isFloatingBubbleEnabled());
       setFloatingPermGranted(hasFloatingBubblePermission());
@@ -128,7 +151,7 @@ export function SettingsPanel({
       window.removeEventListener("floral-floating-changed", syncFloating);
       window.removeEventListener("focus", syncFloating);
     };
-  }, [capabilities.mobile]);
+  }, [capabilities.mobile, active]);
 
   const setConfigValue = <Key extends keyof AppConfig>(key: Key, value: AppConfig[Key]) => {
     onChange({ ...config, [key]: value });
@@ -340,6 +363,68 @@ export function SettingsPanel({
                 );
               })}
             </div>
+            {normalizePaperTheme(config.paperTheme) === "monet" && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border border-paper-deep/40 bg-paper/65">
+                <div className="flex items-center gap-2 min-w-0">
+                  <label
+                    className="relative w-5 h-5 rounded-full border border-paper-deep/70 shadow-xs shrink-0 cursor-pointer overflow-hidden"
+                    style={{ backgroundColor: monetSeedHex }}
+                    title="点击手动微调莫奈种子色"
+                  >
+                    <input
+                      type="color"
+                      value={monetSeedHex}
+                      onChange={(e) => {
+                        const chosen = e.target.value.toLowerCase();
+                        setManualMonetSeedHex(chosen);
+                        setMonetSeedHex(chosen);
+                        setMonetIsManual(true);
+                        applyTheme(config.theme, "monet", currentPaperTexture);
+                        window.dispatchEvent(new CustomEvent("suji-monet-changed", { detail: chosen }));
+                      }}
+                      className="absolute inset-0 opacity-0 cursor-pointer"
+                      aria-label="自定义莫奈种子色"
+                    />
+                  </label>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-mono uppercase text-ink-soft">
+                        {monetSeedHex}
+                      </span>
+                      <span className="text-[9.5px] px-1.5 py-[1px] rounded bg-bamboo/12 text-bamboo font-body">
+                        {monetIsManual ? "自选色" : capabilities.mobile ? "壁纸取色" : "系统强调色"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={monetRefreshing}
+                  onClick={async () => {
+                    if (monetRefreshing) return;
+                    setMonetRefreshing(true);
+                    try {
+                      const nextHex = await refreshSystemMonetSeedHex(true);
+                      setMonetSeedHex(nextHex);
+                      setMonetIsManual(false);
+                      applyTheme(config.theme, "monet", currentPaperTexture);
+                      window.dispatchEvent(new CustomEvent("suji-monet-changed", { detail: nextHex }));
+                      showToast(
+                        capabilities.mobile
+                          ? `已重新读取壁纸色 (${nextHex.toUpperCase()})`
+                          : `已重新读取系统强调色 (${nextHex.toUpperCase()})`,
+                        "info",
+                      );
+                    } finally {
+                      setMonetRefreshing(false);
+                    }
+                  }}
+                  className="h-7 px-2.5 rounded-lg border border-paper-deep/55 bg-paper text-[10.5px] font-body text-ink-soft hover:text-bamboo hover:border-bamboo/45 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {monetRefreshing ? "读取中…" : capabilities.mobile ? "重刷壁纸色" : "重刷系统色"}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -939,7 +1024,7 @@ export function SettingsPanel({
             subtitle="纯本地文件管理 · 局域网端到端加密"
           />
 
-          <SyncSettingsSection />
+          <SyncSettingsSection active={active} />
 
           <div className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper/60 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -1019,7 +1104,7 @@ export function SettingsPanel({
       </div>
     </aside>
   );
-}
+});
 
 function SectionHeader({ title, subtitle }: { title: string; subtitle: string }) {
   return (

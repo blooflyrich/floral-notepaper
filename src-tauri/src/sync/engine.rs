@@ -401,9 +401,32 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         {
             return e;
         }
-        let hello_reply = match self.recv_frame(channel, SyncPhase::Connect).await {
-            Ok(v) => v,
-            Err(r) => return r,
+        let hello_reply = match tokio::time::timeout(STAGE_TIMEOUT, channel.recv()).await {
+            Ok(Ok(frame)) => match envelope::decode(&frame) {
+                Ok(env) => env,
+                Err(e) => return self.fail(SyncPhase::Connect, &e),
+            },
+            Ok(Err(TransportError { message, .. })) => {
+                let lower = message.to_ascii_lowercase();
+                // v3.2.0：三设备并发同步时，对端可能正与另一台设备同步而主动关闭入站连接，
+                // 握手首帧读到 EOF/reset 属正常退避，记 info 跳过而非红色报错。
+                if lower.contains("unexpected end of file")
+                    || lower.contains("early eof")
+                    || lower.contains("connection reset")
+                    || lower.contains("broken pipe")
+                {
+                    let reason = "对端正与其他设备同步，下轮自动重试".to_string();
+                    self.diag.log(SyncPhase::Connect, "info", &reason);
+                    return SyncResult::Skipped { reason };
+                }
+                return self.fail(SyncPhase::Connect, &message);
+            }
+            Err(_) => {
+                return self.fail(
+                    SyncPhase::Connect,
+                    &SyncError::new("timeout", "接收超时"),
+                );
+            }
         };
         let (peer_attachments, peer_device_name) = match hello_reply {
             Envelope::Hello {
@@ -411,6 +434,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 attachments,
                 device_name,
             } if device_id == peer.device_id => (attachments, device_name),
+            Envelope::Abort { reason } => {
+                self.diag.log(SyncPhase::Connect, "info", &reason);
+                return SyncResult::Skipped { reason };
+            }
             other => {
                 return self.fail(
                     SyncPhase::Connect,
@@ -985,10 +1012,35 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             return SyncResult::Disabled;
         }
         let local_id = self.local_device_id.clone();
-        let _lock = match self.round_lock.try_lock() {
+        // v3.2.0：多设备并发同步时（如 2 台手机 + 1 台 PC），被动端短暂退让等待 1.8s 锁释放，
+        // 常规同步仅 300–600ms 即可顺利衔接完成；若仍繁忙则礼貌回发 Abort 再关闭，避免对端报 EOF。
+        let _lock = match tokio::time::timeout(
+            std::time::Duration::from_millis(1800),
+            self.round_lock.lock(),
+        )
+        .await
+        {
             Ok(g) => g,
             Err(_) => {
-                return SyncResult::Skipped { reason: "已有同步轮次在进行".into() }
+                if let Ok(Ok(_)) = tokio::time::timeout(
+                    std::time::Duration::from_millis(600),
+                    channel.recv(),
+                )
+                .await
+                {
+                    if let Ok(frame) = envelope::encode(&Envelope::Abort {
+                        reason: "对端正与其他设备同步，下轮自动重试".into(),
+                    }) {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_millis(600),
+                            channel.send(&frame),
+                        )
+                        .await;
+                    }
+                }
+                return SyncResult::Skipped {
+                    reason: "已有同步轮次在进行".into(),
+                };
             }
         };
 

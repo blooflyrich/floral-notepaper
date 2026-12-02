@@ -1124,7 +1124,14 @@ input::placeholder {
   width: 100% !important;
   transition:
     transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 190ms ease-out !important;
+    opacity 190ms ease-out,
+    visibility 0s linear 230ms !important;
+}
+.floral-mobile .floral-side-panel > div.floral-side-panel-visible {
+  transition:
+    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms ease-out,
+    visibility 0s linear 0s !important;
 }
 .floral-mobile .floral-side-panel > div[data-swiping="true"] {
   will-change: transform, opacity;

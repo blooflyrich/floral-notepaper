@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import "./ImageEditor.css";
 import Konva from "konva";
 import type { KonvaEventObject } from "konva/lib/Node";
 import {

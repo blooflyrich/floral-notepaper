@@ -24,6 +24,7 @@ export interface OrientalMonetPalette {
 
 const DEFAULT_SEED_HEX = "#2d5a3d";
 const STORAGE_KEY = "suji-monet-seed-hex";
+const MANUAL_STORAGE_KEY = "suji-monet-manual-seed-hex";
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
@@ -205,8 +206,34 @@ export function deriveCardFallbackPrismRgb(
   return hslRgbStr(safeH, safeS, safeL);
 }
 
+export function getManualMonetSeedHex(): string | null {
+  try {
+    return normalizeHexColor(localStorage.getItem(MANUAL_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function setManualMonetSeedHex(hex: string | null): void {
+  try {
+    if (!hex) {
+      localStorage.removeItem(MANUAL_STORAGE_KEY);
+      return;
+    }
+    const normalized = normalizeHexColor(hex);
+    if (normalized) {
+      localStorage.setItem(MANUAL_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // 忽略受限环境
+  }
+}
+
 export function getCachedMonetSeedHex(): string {
-  // Android 12+ 同步桥优先：首帧就能拿到实时壁纸莫奈色
+  // 若用户在设置页手动指定了自定义彩笺色，优先尊重用户选择
+  const manual = getManualMonetSeedHex();
+  if (manual) return manual;
+  // Android 原生壁纸取色同步桥优先：首帧就能拿到实时壁纸莫奈色
   const nativeHex = getNativeMonetSeedHex();
   if (nativeHex) {
     setCachedMonetSeedHex(nativeHex);
@@ -231,8 +258,14 @@ export function setCachedMonetSeedHex(hex: string): void {
   }
 }
 
-/** 异步拉取桌面端（Windows DWM）或 Android 原生系统莫奈主色并写入缓存。 */
-export async function refreshSystemMonetSeedHex(): Promise<string> {
+/** 异步拉取桌面端（Windows DWM）或 Android 原生系统莫奈主色并写入缓存；forceWallpaper=true 时清除手动色覆盖。 */
+export async function refreshSystemMonetSeedHex(forceWallpaper = false): Promise<string> {
+  if (forceWallpaper) {
+    setManualMonetSeedHex(null);
+  } else {
+    const manual = getManualMonetSeedHex();
+    if (manual) return manual;
+  }
   const nativeHex = getNativeMonetSeedHex();
   if (nativeHex) {
     setCachedMonetSeedHex(nativeHex);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   copyPosterToClipboard,
@@ -7,11 +7,17 @@ import {
   renderNotePoster,
   savePosterOptions,
   savePosterPng,
+  savePosterToGalleryPng,
+  sharePosterPng,
   type PosterNoteInput,
   type PosterOptions,
   type PosterWatermarkDensity,
 } from "../features/poster/posterRenderer";
-import { PAPER_THEMES, normalizePaperTheme } from "../features/settings/theme";
+import {
+  getPaperThemeMeta,
+  PAPER_THEMES,
+  normalizePaperTheme,
+} from "../features/settings/theme";
 import type { PaperThemeId } from "../features/settings/types";
 import { getErrorMessage } from "../features/notes/api";
 import { showToast } from "./Toast";
@@ -50,11 +56,30 @@ export function PosterExportModal({
   const [posterSize, setPosterSize] = useState<{ width: number; height: number } | null>(null);
   const [rendering, setRendering] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [monetRevision, setMonetRevision] = useState(0);
+  const themePillRefs = useRef<Partial<Record<PaperThemeId, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
     setPaperTheme(normalizePaperTheme(initialPaperTheme));
   }, [initialPaperTheme, note]);
+
+  // 弹窗打开或纸色切换时，自动把当前选中的纸色胶囊（尤其是排在右侧的「莫奈」）滚动进视野中心
+  useEffect(() => {
+    if (!note) return;
+    const raf = requestAnimationFrame(() => {
+      const btn = themePillRefs.current[paperTheme];
+      btn?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [note, paperTheme]);
+
+  useEffect(() => {
+    const onMonetChanged = () => setMonetRevision((v) => v + 1);
+    window.addEventListener("suji-monet-changed", onMonetChanged);
+    return () => window.removeEventListener("suji-monet-changed", onMonetChanged);
+  }, []);
 
   const updateOption = <Key extends keyof PosterOptions>(key: Key, value: PosterOptions[Key]) => {
     setOptions((prev) => {
@@ -90,7 +115,7 @@ export function PosterExportModal({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [note, paperTheme, options]);
+  }, [note, paperTheme, options, monetRevision]);
 
   useEffect(() => {
     if (!note) return;
@@ -110,17 +135,34 @@ export function PosterExportModal({
     if (!posterUrl || saving) return;
     setSaving(true);
     try {
-      const path = await savePosterPng(posterUrl, note.title, isMobile);
-      if (path) {
+      if (isMobile) {
+        const res = await savePosterToGalleryPng(posterUrl);
         showToast(
-          isMobile ? "已生成高清长图，请选择保存或分享" : "高清长图已保存",
+          res.savedToGallery ? "已保存到系统相册（Pictures/素记）" : "已生成长图，请选择保存方式",
           "info",
         );
+      } else {
+        const path = await savePosterPng(posterUrl, note.title, false);
+        if (path) {
+          showToast("高清长图已保存", "info");
+        }
       }
     } catch (err) {
       showToast(`保存失败：${getErrorMessage(err)}`, "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleShareMobile = async () => {
+    if (!posterUrl || sharing) return;
+    setSharing(true);
+    try {
+      await sharePosterPng(posterUrl);
+    } catch (err) {
+      showToast(`分享失败：${getErrorMessage(err)}`, "error");
+    } finally {
+      setSharing(false);
     }
   };
 
@@ -207,15 +249,19 @@ export function PosterExportModal({
           </div>
         </div>
 
-        {/* 5 套东方纸色实时切换条 */}
+        {/* 6 套东方纸色（含实时莫奈色块）切换条 */}
         <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-paper-deep/30 bg-paper-warm/45 shrink-0 overflow-x-auto scrollbar-hidden">
           <span className="text-[11px] font-body text-ink-faint shrink-0">海报纸色</span>
           <div className="flex items-center gap-1.5">
             {PAPER_THEMES.map((item) => {
               const selected = item.id === paperTheme;
+              const liveMeta = item.id === "monet" ? getPaperThemeMeta("monet") : item;
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    themePillRefs.current[item.id] = el;
+                  }}
                   type="button"
                   onClick={() => setPaperTheme(item.id)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-body border transition-all cursor-pointer shrink-0 ${
@@ -226,7 +272,7 @@ export function PosterExportModal({
                 >
                   <span
                     className="w-3 h-3 rounded-full border shrink-0"
-                    style={{ backgroundColor: item.paper, borderColor: item.accent }}
+                    style={{ backgroundColor: liveMeta.paper, borderColor: liveMeta.accent }}
                   />
                   <span>{item.name}</span>
                 </button>
@@ -410,26 +456,47 @@ export function PosterExportModal({
           ) : null}
         </div>
 
-        {/* 底部保存/复制操作栏 */}
+        {/* 底部保存/分享/复制操作栏 */}
         <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-paper-deep/40 bg-paper shrink-0">
-          {!isMobile && (
-            <button
-              type="button"
-              disabled={!posterUrl || copying}
-              onClick={() => void handleCopy()}
-              className="h-9 px-4 rounded-xl border border-paper-deep/65 text-[12.5px] font-body text-ink-soft hover:text-bamboo hover:border-bamboo/45 transition-colors cursor-pointer disabled:opacity-45"
-            >
-              {copying ? "复制中…" : "复制图片"}
-            </button>
+          {isMobile ? (
+            <>
+              <button
+                type="button"
+                disabled={!posterUrl || sharing || saving}
+                onClick={() => void handleShareMobile()}
+                className="h-9 px-4 rounded-xl border border-paper-deep/65 text-[12.5px] font-body text-ink-soft hover:text-bamboo hover:border-bamboo/45 transition-colors cursor-pointer disabled:opacity-45"
+              >
+                {sharing ? "调起中…" : "分享"}
+              </button>
+              <button
+                type="button"
+                disabled={!posterUrl || saving || sharing}
+                onClick={() => void handleSave()}
+                className="h-9 px-5 rounded-xl bg-bamboo text-cloud text-[12.5px] font-medium hover:bg-bamboo-light transition-colors cursor-pointer disabled:opacity-45"
+              >
+                {saving ? "保存中…" : "保存到相册"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={!posterUrl || copying}
+                onClick={() => void handleCopy()}
+                className="h-9 px-4 rounded-xl border border-paper-deep/65 text-[12.5px] font-body text-ink-soft hover:text-bamboo hover:border-bamboo/45 transition-colors cursor-pointer disabled:opacity-45"
+              >
+                {copying ? "复制中…" : "复制图片"}
+              </button>
+              <button
+                type="button"
+                disabled={!posterUrl || saving}
+                onClick={() => void handleSave()}
+                className="h-9 px-5 rounded-xl bg-bamboo text-cloud text-[12.5px] font-medium hover:bg-bamboo-light transition-colors cursor-pointer disabled:opacity-45"
+              >
+                {saving ? "导出中…" : "保存高清 PNG"}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            disabled={!posterUrl || saving}
-            onClick={() => void handleSave()}
-            className="h-9 px-5 rounded-xl bg-bamboo text-cloud text-[12.5px] font-medium hover:bg-bamboo-light transition-colors cursor-pointer disabled:opacity-45"
-          >
-            {saving ? "导出中…" : isMobile ? "保存 / 分享长图" : "保存高清 PNG"}
-          </button>
         </div>
       </div>
     </div>,

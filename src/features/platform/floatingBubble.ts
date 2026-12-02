@@ -25,6 +25,7 @@ interface NativeFloatingBridge {
   readClipboardImage?: () => string | null;
   shareBackupFile?: (filePath: string) => boolean;
   sharePosterImage?: (filePath: string) => boolean;
+  savePosterToGallery?: (filePath: string) => boolean;
   isQuickScreenshotReady?: () => boolean;
   getQuickScreenshotState?: () => string;
   openQuickScreenshotSettings?: () => void;
@@ -387,6 +388,15 @@ export function shareNativeBackupFile(filePath: string): boolean {
 export function shareNativePosterImage(filePath: string): boolean {
   try {
     return Boolean(getBridge()?.sharePosterImage?.(filePath));
+  } catch {
+    return false;
+  }
+}
+
+/** v3.2.0：将长图直接写入 Android 系统相册（Pictures/素记/），无需弹出系统分享菜单。 */
+export function saveNativePosterToGallery(filePath: string): boolean {
+  try {
+    return Boolean(getBridge()?.savePosterToGallery?.(filePath));
   } catch {
     return false;
   }

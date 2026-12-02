@@ -55,6 +55,8 @@ export interface RichTextEditorHandle {
   /** 在当前光标处插入一段 HTML（图片 / 录音），自动转换为可显示的 asset URL。 */
   insertHtml: (fragment: string) => void;
   focus: () => void;
+  /** 将光标直接定位到正文最末尾并滚到底部（用于预览切换编辑直达续写）。 */
+  focusEnd: () => void;
   undo: () => boolean;
   redo: () => boolean;
   /** 立即冲刷尚未回写的防抖打字内容，确保保存或切笔记前零丢字。 */
@@ -811,6 +813,18 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
         focus() {
           divRef.current?.focus();
+        },
+        focusEnd() {
+          const el = divRef.current;
+          if (!el || disabled) return;
+          el.focus();
+          const trailingLine = ensureTrailingEditableLine(el);
+          if (trailingLine) {
+            placeCaretInside(trailingLine, true);
+          } else {
+            placeCaretInside(el, true);
+          }
+          el.scrollTop = el.scrollHeight;
         },
         undo() {
           return performUndo();

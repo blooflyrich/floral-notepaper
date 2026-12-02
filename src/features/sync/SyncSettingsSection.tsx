@@ -53,7 +53,7 @@ function ToggleRow({
   );
 }
 
-export function SyncSettingsSection() {
+export function SyncSettingsSection({ active = true }: { active?: boolean }) {
   const { t } = useTranslation();
   const tr = (key: string, fallback: string) => t(key, { defaultValue: fallback });
   const capabilities = useRuntimeCapabilities();
@@ -101,7 +101,8 @@ export function SyncSettingsSection() {
   }, []);
 
   useEffect(() => {
-    // 移动端在设置页 230ms 滑入动画结束后再发起 4 路同步 IPC，彻底避免首次打开时动效中途重排掉帧
+    // 预热挂起态不触发同步 IPC，仅在设置面板真正打开时刷新（移动端等 230ms 滑入动画结束后发起，零掉帧）
+    if (!active) return;
     if (capabilities.mobile) {
       const timer = window.setTimeout(() => {
         void refresh();
@@ -109,11 +110,11 @@ export function SyncSettingsSection() {
       return () => window.clearTimeout(timer);
     }
     void refresh();
-  }, [refresh, capabilities.mobile]);
+  }, [active, refresh, capabilities.mobile]);
 
-  // 后台每轮同步都会 emit「sync-progress」：把真实结果显示在面板上，
-  // 不再像旧版那样点了按钮只弹「已触发一轮同步」、结果只躺在日志里。
+  // 后台每轮同步都会 emit「sync-progress」：仅在设置页打开期间订阅，避免隐藏预热态无谓重渲染。
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     let unlistenProgress: (() => void) | undefined;
     let unlistenPeers: (() => void) | undefined;
@@ -145,7 +146,7 @@ export function SyncSettingsSection() {
       unlistenProgress?.();
       unlistenPeers?.();
     };
-  }, [refresh]);
+  }, [active, refresh]);
 
   const loadLogs = useCallback(async () => {
     try {
