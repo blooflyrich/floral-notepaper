@@ -309,19 +309,23 @@ export function applyTheme(
     // 无痕或受限环境下忽略 localStorage 异常
   }
 
+  const isAndroidUa = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
   const changed =
     root.getAttribute("data-theme") !== resolvedMode ||
     root.getAttribute("data-paper-theme") !== resolvedPaper;
   if (changed) {
-    root.classList.add("theme-transition");
+    // v3.2.1：移动端禁用全树 `*` theme-transition 避免切纸色时重绘 1500+ 节点阴影引发剧烈卡顿，直切瞬达 120fps
+    if (!isAndroidUa) {
+      root.classList.add("theme-transition");
+      setTimeout(() => root.classList.remove("theme-transition"), 360);
+    }
     root.setAttribute("data-theme", resolvedMode);
     root.setAttribute("data-paper-theme", resolvedPaper);
-    setTimeout(() => root.classList.remove("theme-transition"), 400);
   } else if (!root.hasAttribute("data-paper-theme")) {
     root.setAttribute("data-paper-theme", resolvedPaper);
   }
 
-  if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)) {
+  if (isAndroidUa) {
     root.style.backgroundColor = meta.paper;
   }
 

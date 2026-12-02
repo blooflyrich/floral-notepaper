@@ -985,8 +985,10 @@ class FloatingBubbleBridge(
 
   @JavascriptInterface
   fun setThemeMode(mode: String) {
+    // v3.2.1：仅持久化偏好，切主题期间不在前台调用 UiModeManager.setApplicationNightMode，
+    // 彻底消除三星 One UI 等系统实时重配夜间模式引发的切纸色暴卡与半黑半白撕裂；
+    // 真正切入后台（onStop）时再一次性写入系统服务，确保下次冷启开屏明暗精准匹配。
     FloatingBubbleStore.saveThemeOption(activity, mode)
-    activity.applyApplicationNightMode(mode)
   }
 
   @JavascriptInterface
@@ -1162,9 +1164,8 @@ class MainActivity : TauriActivity() {
     applyWindowPaperPalette(savedTheme.paper, savedTheme.isDark)
     val initAction = intent?.action
     launchedViaShortcut = initAction == ACTION_QUICK_VOICE || initAction == ACTION_QUICK_NEW_NOTE
-    // v3.2.0：Android 12+ (API 31+) 用 OnPreDrawListener 优雅承接系统开屏 Logo 直至前端首帧渲染完成，
-    // 消除「系统开屏 Logo 消失 → 纯色空白纸 600ms → 卡片出现」的视觉断层；
-    // Android 11 及以下仍由原生 SujiLaunchEmblemView 展示开屏印徽。
+    // v3.2.1：解除 OnPreDrawListener 阻塞（Android 16 / Chromium 130+ 阻塞首绘会令 WebView 卡死至超时），
+    // 让 WebView 第 0ms 全速启动；frameGuard 以真实用户纸色平滑承接系统开屏，首帧就绪即 200ms 柔散。
     val useInlineEmblem = !launchedViaShortcut && Build.VERSION.SDK_INT < 31
     coldLaunchActive = true
     coldLaunchStartMs = SystemClock.uptimeMillis()
@@ -1173,16 +1174,13 @@ class MainActivity : TauriActivity() {
     installFrameGuard(savedTheme)
     installImeInsetsGuard()
     applyShowGuard(showLaunchEmblem = useInlineEmblem)
-    armSafetyHide(if (launchedViaShortcut) 1400L else 2200L)
+    armSafetyHide(if (launchedViaShortcut) 1200L else 1800L)
     installBackDispatcherGuard()
     handleIncomingShareIntent(intent)
     handleShortcutIntent(intent)
-    // 将非首帧关键的磁盘写入、应用级暗色同步、壁纸莫奈取色记录与悬浮球状态检查延后至首帧绘制后，缩短系统开屏停留耗时。
+    // 将非首帧关键的磁盘写入、壁纸莫奈取色记录与悬浮球状态检查延后至首帧绘制后，避免拖慢冷启动。
     ui.post {
       if (isFinishing || isDestroyed) return@post
-      val persistedOption = FloatingBubbleStore.loadThemeOption(this)
-      val effectiveOption = persistedOption ?: if (savedTheme.isDark) "dark" else "light"
-      applyApplicationNightMode(effectiveOption)
       writeLocalDeviceModelHint()
       reactivateFloatingBubbleIfEnabled(showImmediately = false)
       val initialSeed = getMonetSeedHex()
@@ -1202,64 +1200,18 @@ class MainActivity : TauriActivity() {
   private fun installSplashTransition() {
     if (Build.VERSION.SDK_INT >= 31) {
       try {
-        splashHoldStartMs = SystemClock.uptimeMillis()
-        val content = findViewById<View>(android.R.id.content)
-        if (content != null && !launchedViaShortcut) {
-          splashStillHeld = true
-          val preDrawListener = object : ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-              val elapsed = SystemClock.uptimeMillis() - splashHoldStartMs
-              val ready = !holdingForContent || launchedViaShortcut || elapsed >= 1350L
-              if (ready) {
-                splashStillHeld = false
-                try {
-                  content.viewTreeObserver.removeOnPreDrawListener(this)
-                } catch (_: Throwable) {
-                }
-                return true
-              }
-              return false
-            }
-          }
-          content.viewTreeObserver.addOnPreDrawListener(preDrawListener)
-          // 安全兜底唤醒：确保达到 1350ms 上限时视图树一定触发重绘放行系统开屏
-          ui.postDelayed({
-            if (splashStillHeld && !isFinishing && !isDestroyed) {
-              try {
-                content.invalidate()
-              } catch (_: Throwable) {
-              }
-            }
-          }, 1380L)
-        }
+        splashStillHeld = false
         splashScreen.setOnExitAnimationListener { splashView ->
-          // 若此时前端已释放首帧，直接撤掉 frameGuard，让系统开屏微放大并丝滑淡出到瀑布流卡片
-          if (!holdingForContent) {
-            coldLaunchActive = false
-            frameGuard?.apply {
-              animate().cancel()
-              visibility = View.GONE
-              alpha = 1f
-            }
-          }
-          appWebView?.evaluateJavascript(
-            "(function(){ try { window.dispatchEvent(new Event('floral-launch-reveal')); } catch(e){} })()",
-            null,
-          )
           splashView.animate()
             .alpha(0f)
-            .scaleX(1.045f)
-            .scaleY(1.045f)
-            .setStartDelay(24L)
-            .setDuration(220L)
-            .setInterpolator(DecelerateInterpolator(2.0f))
+            .setDuration(130L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
             .withEndAction {
               try { splashView.remove() } catch (_: Throwable) {}
             }
             .start()
         }
       } catch (_: Throwable) {
-        splashStillHeld = false
       }
     }
   }
@@ -1452,9 +1404,9 @@ class MainActivity : TauriActivity() {
   }
 
   /**
-   * v3.2.0：真实壁纸莫奈取色（优先 WallpaperManager.getWallpaperColors(FLAG_SYSTEM)，API 27+ 免权限，
-   * 解决魅族 Flyme / 部分国产定制系统不更新 system_accent1_600 导致莫奈永远偏绿的问题），
-   * 未取到有效彩度色时再回退 Android 12+ system_accent1_600。
+   * v3.2.1：真实壁纸莫奈取色（优先 WallpaperManager.getWallpaperColors(FLAG_SYSTEM)，API 27+ 免权限，
+   * 兼容深棕/摩卡/大地色等低明度壁纸主色；其次探测 Android 12+ system_accent1_500/600/accent3_500；
+   * 若壁纸本身为极简石墨灰/黑白无彩色，忠实返回由前端生成高级钛灰墨韵，不再强拐成竹青绿）。
    */
   @Volatile private var lastMonetSeedHex: String = ""
   @Volatile private var lastLoggedMonetHex: String = ""
@@ -1470,16 +1422,16 @@ class MainActivity : TauriActivity() {
       Color.colorToHSV(argb, hsv)
       val sat = hsv[1]
       val value = hsv[2]
-      // 优先挑选彩度鲜明、非极黑极白的壁纸主/辅色
-      if (sat >= 0.16f && value >= 0.14f && value <= 0.98f) {
+      // 优先挑选彩度鲜明、非纯黑纯白的壁纸主/辅色（放宽暗色暖棕/大地壁纸的亮度下限至 0.08）
+      if (sat >= 0.14f && value >= 0.08f && value <= 0.98f) {
         return argb
       }
-      if (sat > bestSat && value >= 0.12f) {
+      if (sat > bestSat && value >= 0.07f) {
         bestSat = sat
         bestFallback = argb
       }
     }
-    return if (bestSat >= 0.08f) bestFallback else null
+    return if (bestSat >= 0.055f) bestFallback else null
   }
 
   fun getMonetSeedHex(): String {
@@ -1500,11 +1452,30 @@ class MainActivity : TauriActivity() {
       }
     }
     if (pickedHex.isEmpty() && Build.VERSION.SDK_INT >= 31) {
-      try {
-        val colorInt = resources.getColor(android.R.color.system_accent1_600, theme)
-        pickedHex = String.format("#%06X", 0xFFFFFF and colorInt)
-        source = "system_accent1_600"
-      } catch (_: Throwable) {
+      val accentResIds = intArrayOf(
+        android.R.color.system_accent1_500,
+        android.R.color.system_accent1_600,
+        android.R.color.system_accent3_500,
+      )
+      val hsv = FloatArray(3)
+      var fallbackHex = ""
+      for (resId in accentResIds) {
+        try {
+          val colorInt = resources.getColor(resId, theme)
+          val hex = String.format("#%06X", 0xFFFFFF and colorInt)
+          if (fallbackHex.isEmpty()) fallbackHex = hex
+          Color.colorToHSV(colorInt, hsv)
+          if (hsv[1] >= 0.10f) {
+            pickedHex = hex
+            source = "system_accent"
+            break
+          }
+        } catch (_: Throwable) {
+        }
+      }
+      if (pickedHex.isEmpty() && fallbackHex.isNotEmpty()) {
+        pickedHex = fallbackHex
+        source = "system_accent_neutral"
       }
     }
     if (pickedHex.isNotEmpty() && pickedHex != lastLoggedMonetHex) {
@@ -2299,6 +2270,16 @@ class MainActivity : TauriActivity() {
     super.onPause()
   }
 
+  override fun onStop() {
+    super.onStop()
+    // v3.2.1：仅在退入后台时同步应用级明暗模式给 SystemUI，供下次冷启匹配系统开屏；
+    // 绝不在设置页切换纸色期间实时触发系统 UiModeManager 配置重载。
+    val savedTheme = FloatingBubbleStore.loadThemePalette(this)
+    val persistedOption = FloatingBubbleStore.loadThemeOption(this)
+    val effectiveOption = persistedOption ?: if (savedTheme.isDark) "dark" else "light"
+    applyApplicationNightMode(effectiveOption)
+  }
+
   override fun onResume() {
     super.onResume()
     activeInstance = WeakReference(this)
@@ -2866,56 +2847,38 @@ object FloatingBubbleStore {
 }
 
 /**
- * v3.2.0：Apple Liquid Glass 风格半透晶莹液态玻璃悬浮球（多光学层自绘 + 自动跟随当前纸色/莫奈主色）：
- * - 外层柔和着色焦散环境投影
- * - 半透果冻折射球体（底层页面微透可见）
- * - 底部内反射焦散暖光斑 + 顶部弯月液态高光穹顶 + 左上微星高光点
- * - 顶亮底柔的双极玻璃描边环
- * - 居中纯净折角素纸白标（带极淡浮雕阴影，浅色/深色应用背景皆清晰）
+ * v3.2.1：极简磨砂玉石 / 雾黑琉璃悬浮球（告别反光塑料感，贴近现代 Apple AssistiveTouch × 东方素笺审美）：
+ * - 极柔中性悬浮接触影（无浑浊彩色光晕）
+ * - 干净克制的半透磨砂玉白 / 曜石雾黑圆盘，仅微染极淡主题色气韵，无卡通大白椭圆反光斑与高光点
+ * - 1dp 极细微光玻璃描边（上微亮下柔暗，呈现真实切割玻璃边缘厚度）
+ * - 居中绘制与素记图标一致的折角素纸标（主题主色描边 + 极淡素纸内衬 + 实心主色折角），在任意明暗背景下皆高级耐看
  */
 private class BubbleButtonView(context: Context) : View(context) {
   private val dp = context.resources.displayMetrics.density
+  private var themePaper: Int = FloatingBubbleStore.loadThemePalette(context).paper
   private var themeAccent: Int = FloatingBubbleStore.loadThemePalette(context).accent
   private var themeIsDark: Boolean = FloatingBubbleStore.loadThemePalette(context).isDark
   private var lastW: Int = 0
   private var lastH: Int = 0
 
   private val ambientShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-  private val glassBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-  private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-  private val specularCrownPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-  private val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.FILL
-    color = Color.argb(215, 255, 255, 255)
-  }
-  private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+  private val discBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+  private val outerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
-    strokeWidth = 1.35f * dp
+    strokeWidth = 1.15f * dp
   }
-  private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+  private val innerHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
-    strokeWidth = 0.75f * dp
-    color = Color.argb(58, 255, 255, 255)
+    strokeWidth = 0.7f * dp
   }
-  private val iconShadowStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.argb(64, 0, 0, 0)
-    style = Paint.Style.STROKE
-    strokeCap = Paint.Cap.ROUND
-    strokeJoin = Paint.Join.ROUND
-  }
+  private val pageFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.argb(248, 255, 255, 255)
     style = Paint.Style.STROKE
     strokeWidth = 1.85f * dp
     strokeCap = Paint.Cap.ROUND
     strokeJoin = Paint.Join.ROUND
   }
-  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.WHITE
-    style = Paint.Style.FILL
-  }
-  private val clipPath = Path()
-  private val crownRect = RectF()
+  private val flapFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   private val pagePath = Path()
   private val flapPath = Path()
 
@@ -2925,7 +2888,8 @@ private class BubbleButtonView(context: Context) : View(context) {
   }
 
   fun updateTheme(th: FloatingThemePalette) {
-    if (themeAccent == th.accent && themeIsDark == th.isDark) return
+    if (themePaper == th.paper && themeAccent == th.accent && themeIsDark == th.isDark) return
+    themePaper = th.paper
     themeAccent = th.accent
     themeIsDark = th.isDark
     rebuildShaders(width, height)
@@ -2946,77 +2910,65 @@ private class BubbleButtonView(context: Context) : View(context) {
     if (w <= 0 || h <= 0) return
     val cx = w / 2f
     val cy = h / 2f
-    val r = minOf(w, h) * 0.42f
+    val r = minOf(w, h) * 0.415f
 
-    // 1. 柔和着色焦散阴影
-    val shadowDeep = mixColor(themeAccent, Color.BLACK, 0.45f)
+    // 1. 干净柔和的悬浮接触影（纯中性炭影，无脏色光晕）
     ambientShadowPaint.shader = RadialGradient(
       cx,
-      cy + 2.2f * dp,
+      cy + 2.4f * dp,
       r * 1.18f,
       intArrayOf(
-        withAlpha(shadowDeep, if (themeIsDark) 110 else 78),
-        withAlpha(shadowDeep, if (themeIsDark) 42 else 28),
+        Color.argb(if (themeIsDark) 120 else 58, 12, 14, 16),
+        Color.argb(if (themeIsDark) 44 else 20, 12, 14, 16),
         Color.TRANSPARENT,
       ),
-      floatArrayOf(0.55f, 0.84f, 1f),
+      floatArrayOf(0.58f, 0.84f, 1f),
       Shader.TileMode.CLAMP,
     )
 
-    // 2. 半透晶莹主球体（透出底层画面的真实液态玻璃质感）
-    val lightTint = mixColor(themeAccent, Color.WHITE, if (themeIsDark) 0.30f else 0.44f)
-    val midTint = mixColor(themeAccent, Color.WHITE, if (themeIsDark) 0.08f else 0.14f)
-    val deepTint = mixColor(themeAccent, Color.BLACK, if (themeIsDark) 0.34f else 0.22f)
-    glassBodyPaint.shader = RadialGradient(
-      cx - r * 0.26f,
-      cy - r * 0.30f,
-      r * 1.42f,
-      intArrayOf(
-        withAlpha(lightTint, 178),
-        withAlpha(midTint, 166),
-        withAlpha(deepTint, 206),
-      ),
-      floatArrayOf(0f, 0.56f, 1f),
-      Shader.TileMode.CLAMP,
-    )
-
-    // 3. 底部透射焦散光斑
-    val causticBright = mixColor(themeAccent, Color.WHITE, 0.76f)
-    causticPaint.shader = RadialGradient(
-      cx + r * 0.14f,
-      cy + r * 0.58f,
-      r * 0.82f,
-      intArrayOf(withAlpha(causticBright, 150), withAlpha(causticBright, 40), Color.TRANSPARENT),
-      floatArrayOf(0f, 0.55f, 1f),
-      Shader.TileMode.CLAMP,
-    )
-
-    // 4. 顶部弯月液态玻璃高光穹顶
-    crownRect.set(cx - r * 0.74f, cy - r * 0.92f, cx + r * 0.74f, cy - r * 0.02f)
-    specularCrownPaint.shader = LinearGradient(
+    // 2. 克制磨砂玉石 / 曜石玻璃圆盘（上下仅 4% 细微自然漫射明暗，彻底杜绝廉价高光塑料感）
+    val topSurface = if (themeIsDark) {
+      mixColor(Color.parseColor("#262A2D"), themeAccent, 0.08f)
+    } else {
+      mixColor(Color.parseColor("#FDFDFB"), themePaper, 0.45f)
+    }
+    val bottomSurface = if (themeIsDark) {
+      mixColor(Color.parseColor("#181B1D"), themeAccent, 0.06f)
+    } else {
+      mixColor(themePaper, themeAccent, 0.05f)
+    }
+    discBodyPaint.shader = LinearGradient(
       cx,
-      crownRect.top,
+      cy - r,
       cx,
-      crownRect.bottom,
-      intArrayOf(Color.argb(195, 255, 255, 255), Color.argb(72, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-      floatArrayOf(0f, 0.48f, 1f),
+      cy + r,
+      withAlpha(topSurface, if (themeIsDark) 216 else 224),
+      withAlpha(bottomSurface, if (themeIsDark) 226 else 232),
       Shader.TileMode.CLAMP,
     )
 
-    // 5. 晶莹双极折射玻璃外环
-    rimPaint.shader = LinearGradient(
-      cx - r * 0.7f,
-      cy - r * 0.85f,
-      cx + r * 0.7f,
-      cy + r * 0.85f,
-      intArrayOf(
-        Color.argb(242, 255, 255, 255),
-        Color.argb(85, 255, 255, 255),
-        Color.argb(192, 255, 255, 255),
-      ),
-      floatArrayOf(0f, 0.52f, 1f),
+    // 3. 1dp 极细微光切边环（顶部极细清亮，底部柔和收敛）
+    outerRimPaint.shader = LinearGradient(
+      cx,
+      cy - r,
+      cx,
+      cy + r,
+      if (themeIsDark) Color.argb(95, 255, 255, 255) else Color.argb(235, 255, 255, 255),
+      if (themeIsDark) withAlpha(themeAccent, 90) else withAlpha(themeAccent, 68),
       Shader.TileMode.CLAMP,
     )
+    innerHairlinePaint.color =
+      if (themeIsDark) Color.argb(26, 255, 255, 255) else Color.argb(120, 255, 255, 255)
+
+    // 4. 居中素记折角标配色（与当前纸色/莫奈主色严格和谐）
+    val iconColor = if (themeIsDark) {
+      mixColor(themeAccent, Color.WHITE, 0.24f)
+    } else {
+      themeAccent
+    }
+    strokePaint.color = iconColor
+    flapFillPaint.color = iconColor
+    pageFillPaint.color = withAlpha(iconColor, if (themeIsDark) 34 else 24)
   }
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -3038,34 +2990,24 @@ private class BubbleButtonView(context: Context) : View(context) {
     }
     val cx = w / 2f
     val cy = h / 2f
-    val r = minOf(w, h) * 0.42f
+    val r = minOf(w, h) * 0.415f
 
-    // Layer 0：底部柔和焦散投影
-    canvas.drawCircle(cx, cy + 2.2f * dp, r * 1.16f, ambientShadowPaint)
+    // 底层柔和悬浮影
+    canvas.drawCircle(cx, cy + 2.4f * dp, r * 1.18f, ambientShadowPaint)
 
-    // Layer 1~3：裁切在球体内的半透液态玻璃与光学折射层
-    canvas.save()
-    clipPath.reset()
-    clipPath.addCircle(cx, cy, r, Path.Direction.CW)
-    canvas.clipPath(clipPath)
-    canvas.drawCircle(cx, cy, r, glassBodyPaint)
-    canvas.drawCircle(cx, cy, r, causticPaint)
-    canvas.drawOval(crownRect, specularCrownPaint)
-    canvas.drawCircle(cx - r * 0.36f, cy - r * 0.48f, r * 0.085f, glintPaint)
-    canvas.restore()
+    // 磨砂玻璃圆盘主体 + 双层极细玻璃切边
+    canvas.drawCircle(cx, cy, r, discBodyPaint)
+    canvas.drawCircle(cx, cy, r - 0.58f * dp, outerRimPaint)
+    canvas.drawCircle(cx, cy, r - 1.65f * dp, innerHairlinePaint)
 
-    // Layer 4：晶莹玻璃内外描边环
-    canvas.drawCircle(cx, cy, r - 0.65f * dp, rimPaint)
-    canvas.drawCircle(cx, cy, r - 2.1f * dp, innerRimPaint)
-
-    // Layer 5：素记极简折角素纸白标（无文字，居中，配微弱投影保障对比度）
-    val iconScale = r * 1.92f
-    val px0 = cx - iconScale * 0.21f
-    val py0 = cy - iconScale * 0.25f
-    val px1 = px0 + iconScale * 0.42f
-    val py1 = py0 + iconScale * 0.50f
-    val fold = iconScale * 0.14f
-    val cr = iconScale * 0.06f
+    // 素记极简折角素纸标（无文字，居中，现代线条比例）
+    val iconScale = r * 1.88f
+    val px0 = cx - iconScale * 0.205f
+    val py0 = cy - iconScale * 0.245f
+    val px1 = px0 + iconScale * 0.41f
+    val py1 = py0 + iconScale * 0.49f
+    val fold = iconScale * 0.145f
+    val cr = iconScale * 0.065f
 
     pagePath.reset()
     pagePath.moveTo(px0 + cr, py0)
@@ -3085,25 +3027,17 @@ private class BubbleButtonView(context: Context) : View(context) {
     flapPath.lineTo(px1 - fold, py0 + fold)
     flapPath.close()
 
-    val lx = px0 + iconScale * 0.08f
-    val ly1 = py0 + iconScale * 0.24f
-    val ly2 = py0 + iconScale * 0.34f
-
-    // 极柔和图标浮雕底影
-    canvas.save()
-    canvas.translate(0f, 0.9f * dp)
-    iconShadowStrokePaint.strokeWidth = 2.0f * dp
-    canvas.drawPath(pagePath, iconShadowStrokePaint)
-    canvas.restore()
-
-    // 纯白折角纸轮廓 + 实心折角 + 两条纸线
-    strokePaint.strokeWidth = 1.85f * dp
+    canvas.drawPath(pagePath, pageFillPaint)
+    strokePaint.strokeWidth = 1.75f * dp
     canvas.drawPath(pagePath, strokePaint)
-    fillPaint.alpha = 242
-    canvas.drawPath(flapPath, fillPaint)
-    strokePaint.strokeWidth = 1.55f * dp
-    canvas.drawLine(lx, ly1, lx + iconScale * 0.16f, ly1, strokePaint)
-    canvas.drawLine(lx, ly2, lx + iconScale * 0.24f, ly2, strokePaint)
+    canvas.drawPath(flapPath, flapFillPaint)
+
+    val lx = px0 + iconScale * 0.085f
+    val ly1 = py0 + iconScale * 0.245f
+    val ly2 = py0 + iconScale * 0.345f
+    strokePaint.strokeWidth = 1.45f * dp
+    canvas.drawLine(lx, ly1, lx + iconScale * 0.155f, ly1, strokePaint)
+    canvas.drawLine(lx, ly2, lx + iconScale * 0.23f, ly2, strokePaint)
   }
 }
 

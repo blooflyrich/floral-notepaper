@@ -117,8 +117,10 @@ export function NoteTagBar({
     if (next.length !== normalizedCurrent.length) {
       onChangeTags(next);
     }
+    // v3.2.1：选好或回车确认印签后自动收起弹出面板，需再加标签时主动点击「+ 标签」
     setDraft("");
-    requestAnimationFrame(() => inputRef.current?.focus());
+    setEditing(false);
+    inputRef.current?.blur();
   };
 
   const removeTag = (target: string) => {

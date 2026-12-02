@@ -22,7 +22,25 @@ export interface OrientalMonetPalette {
   prismCoolRgb: string;
 }
 
-const DEFAULT_SEED_HEX = "#2d5a3d";
+export interface DesignerMonetPreset {
+  id: string;
+  name: string;
+  hex: string;
+}
+
+/** v3.2.1：8 款流行高级设计师精选莫奈主色（Pantone / Apple 钛金属 / 莫兰迪东方低饱和色盘）。 */
+export const DESIGNER_MONET_PRESETS: readonly DesignerMonetPreset[] = [
+  { id: "mocha", name: "摩卡慕斯", hex: "#8b6f5c" },
+  { id: "slate-blue", name: "远山黛", hex: "#547696" },
+  { id: "sage", name: "鼠尾草", hex: "#668572" },
+  { id: "terracotta", name: "赤陶红", hex: "#b56a54" },
+  { id: "dusty-rose", name: "烟熏玫瑰", hex: "#a46877" },
+  { id: "wisteria", name: "暮色紫藤", hex: "#7a6d9b" },
+  { id: "desert-gold", name: "沙漠鎏金", hex: "#a68856" },
+  { id: "graphite", name: "钛空石墨", hex: "#5e5e5f" },
+] as const;
+
+const DEFAULT_SEED_HEX = "#547696";
 const STORAGE_KEY = "suji-monet-seed-hex";
 const MANUAL_STORAGE_KEY = "suji-monet-manual-seed-hex";
 
@@ -106,10 +124,11 @@ function hslRgbStr(h: number, s: number, l: number): string {
 }
 
 /**
- * v3.1.1「彩笺莫奈」东方低饱和矿物护栏算法：
- * - 提取系统壁纸莫奈主色相 Hue，避免 Material You 原生刺眼高饱和荧光色破坏宣纸观感；
- * - 浅色模式锁定 96% 高明度 + 极轻壁纸气韵（淡彩宣纸），深色模式锁定 12% 静谧暗墨底；
- * - 若系统壁纸为纯黑白灰（饱和度极低），温柔回退至温润竹青色相（144°）。
+ * v3.2.1「彩笺莫奈」东方低饱和矿物护栏算法：
+ * - 忠实保留壁纸或自选色的真实色相（摩卡暖棕 / 远山雾蓝 / 烟熏玫瑰 / 赤陶红等绝不漂绿）；
+ * - 若壁纸或自选色为极简无彩色（如三星 #5E5E5F 钛空石墨灰，rawS < 6%），
+ *   生成纯净高级的「钛空石墨 · 极简黑白墨韵」，绝不强行拐成竹青绿！
+ * - 浅色模式锁定 96% 高明度淡彩宣纸，深色模式锁定 12% 静谧暗墨底。
  */
 export function buildOrientalMonetPalette(
   seedHex: string | null | undefined,
@@ -118,58 +137,103 @@ export function buildOrientalMonetPalette(
   const normalized = normalizeHexColor(seedHex) ?? DEFAULT_SEED_HEX;
   const [r, g, b] = parseHexRgb(normalized);
   const [rawH, rawS] = rgbToHsl(r, g, b);
-  const effectiveH = rawS < 7 ? 144 : rawH;
-  const effectiveS = rawS < 7 ? 32 : rawS;
+  const isAchromatic = rawS < 6;
+
+  if (isAchromatic) {
+    // 极简无彩色（钛空石墨 / 铅灰 / 黑白壁纸）：保留冷暖倾向但不强塞绿色！
+    const neutralH = rawS >= 1.5 ? rawH : 215;
+    if (mode === "dark") {
+      return {
+        mode: "dark",
+        seedHex: normalized,
+        paper: hslHex(neutralH, 4, 11.5),
+        paperWarm: hslHex(neutralH, 4, 15.5),
+        paperDeep: hslHex(neutralH, 5, 22.0),
+        ink: hslHex(neutralH, 4, 92.0),
+        inkSoft: hslHex(neutralH, 4, 74.0),
+        inkFaint: hslHex(neutralH, 4, 56.0),
+        inkGhost: hslHex(neutralH, 4, 42.0),
+        bamboo: hslHex(neutralH, 8, 72.0),
+        bambooLight: hslHex(neutralH, 8, 80.0),
+        bambooMist: hslHex(neutralH, 6, 20.0),
+        cloud: hslHex(neutralH, 4, 9.2),
+        accentRgb: hslRgbStr(neutralH, 10, 68),
+        prismWarmRgb: hslRgbStr(36, 12, 64),
+        prismCoolRgb: hslRgbStr(215, 14, 62),
+      };
+    }
+    return {
+      mode: "light",
+      seedHex: normalized,
+      paper: hslHex(neutralH, 4, 96.6),
+      paperWarm: hslHex(neutralH, 5, 93.2),
+      paperDeep: hslHex(neutralH, 6, 87.4),
+      ink: hslHex(neutralH, 6, 11.5),
+      inkSoft: hslHex(neutralH, 5, 25.0),
+      inkFaint: hslHex(neutralH, 4, 44.0),
+      inkGhost: hslHex(neutralH, 4, 60.0),
+      bamboo: hslHex(neutralH, 9, 31.0),
+      bambooLight: hslHex(neutralH, 8, 40.0),
+      bambooMist: hslHex(neutralH, 6, 90.5),
+      cloud: hslHex(neutralH, 3, 99.4),
+      accentRgb: hslRgbStr(neutralH, 10, 46),
+      prismWarmRgb: hslRgbStr(34, 14, 54),
+      prismCoolRgb: hslRgbStr(215, 16, 52),
+    };
+  }
+
+  const effectiveH = rawH;
+  const effectiveS = rawS;
 
   // 黄/黄绿色相在浅底上天生偏亮，略降明度保足 WCAG 文字可读性
   const isBrightYellowBand = effectiveH >= 42 && effectiveH <= 98;
-  const accentLightL = isBrightYellowBand ? 30 : 34;
+  const accentLightL = isBrightYellowBand ? 31 : 35;
 
   const prismWarmH = (effectiveH + 26) % 360;
   const prismCoolH = (effectiveH + 332) % 360;
 
   if (mode === "dark") {
-    const paperS = clamp(effectiveS * 0.22, 8, 16);
-    const accentS = clamp(effectiveS * 0.68, 34, 52);
+    const paperS = clamp(effectiveS * 0.28, 9, 19);
+    const accentS = clamp(effectiveS * 0.82, 28, 56);
     return {
       mode: "dark",
       seedHex: normalized,
       paper: hslHex(effectiveH, paperS, 12.2),
-      paperWarm: hslHex(effectiveH, clamp(paperS + 2, 9, 18), 16.0),
-      paperDeep: hslHex(effectiveH, clamp(paperS + 3, 10, 20), 22.5),
-      ink: hslHex(effectiveH, clamp(paperS * 0.7, 5, 12), 91.2),
-      inkSoft: hslHex(effectiveH, clamp(paperS * 0.65, 5, 11), 73.5),
-      inkFaint: hslHex(effectiveH, clamp(paperS * 0.55, 4, 10), 55.5),
-      inkGhost: hslHex(effectiveH, clamp(paperS * 0.45, 4, 9), 41.5),
-      bamboo: hslHex(effectiveH, accentS, 64),
-      bambooLight: hslHex(effectiveH, clamp(accentS + 4, 38, 56), 73),
-      bambooMist: hslHex(effectiveH, clamp(effectiveS * 0.34, 14, 26), 19.0),
-      cloud: hslHex(effectiveH, clamp(paperS * 0.9, 7, 14), 9.6),
-      accentRgb: hslRgbStr(effectiveH, clamp(accentS + 8, 40, 62), 64),
-      prismWarmRgb: hslRgbStr(prismWarmH, clamp(accentS + 6, 36, 56), 62),
-      prismCoolRgb: hslRgbStr(prismCoolH, clamp(accentS + 6, 36, 56), 60),
+      paperWarm: hslHex(effectiveH, clamp(paperS + 2, 10, 21), 16.2),
+      paperDeep: hslHex(effectiveH, clamp(paperS + 3, 11, 23), 22.8),
+      ink: hslHex(effectiveH, clamp(paperS * 0.7, 5, 13), 91.5),
+      inkSoft: hslHex(effectiveH, clamp(paperS * 0.65, 5, 12), 74.0),
+      inkFaint: hslHex(effectiveH, clamp(paperS * 0.55, 4, 10), 56.0),
+      inkGhost: hslHex(effectiveH, clamp(paperS * 0.45, 4, 9), 42.0),
+      bamboo: hslHex(effectiveH, accentS, 65),
+      bambooLight: hslHex(effectiveH, clamp(accentS + 4, 32, 60), 74),
+      bambooMist: hslHex(effectiveH, clamp(effectiveS * 0.4, 14, 28), 19.5),
+      cloud: hslHex(effectiveH, clamp(paperS * 0.9, 7, 15), 9.6),
+      accentRgb: hslRgbStr(effectiveH, clamp(accentS + 8, 34, 62), 64),
+      prismWarmRgb: hslRgbStr(prismWarmH, clamp(accentS + 6, 30, 56), 62),
+      prismCoolRgb: hslRgbStr(prismCoolH, clamp(accentS + 6, 30, 56), 60),
     };
   }
 
-  const paperS = clamp(effectiveS * 0.30, 10, 22);
-  const accentS = clamp(effectiveS * 0.70, 28, 48);
+  const paperS = clamp(effectiveS * 0.34, 10, 21);
+  const accentS = clamp(effectiveS * 0.85, 26, 52);
   return {
     mode: "light",
     seedHex: normalized,
-    paper: hslHex(effectiveH, paperS, 96.4),
-    paperWarm: hslHex(effectiveH, clamp(paperS + 3, 12, 25), 93.1),
-    paperDeep: hslHex(effectiveH, clamp(paperS + 2, 12, 24), 87.6),
-    ink: hslHex(effectiveH, clamp(paperS * 0.7, 7, 15), 11.8),
-    inkSoft: hslHex(effectiveH, clamp(paperS * 0.65, 7, 14), 24.5),
-    inkFaint: hslHex(effectiveH, clamp(paperS * 0.55, 5, 12), 43.5),
-    inkGhost: hslHex(effectiveH, clamp(paperS * 0.45, 5, 10), 60.0),
+    paper: hslHex(effectiveH, paperS, 96.2),
+    paperWarm: hslHex(effectiveH, clamp(paperS + 3, 13, 24), 92.8),
+    paperDeep: hslHex(effectiveH, clamp(paperS + 3, 13, 24), 87.2),
+    ink: hslHex(effectiveH, clamp(paperS * 0.7, 7, 16), 11.8),
+    inkSoft: hslHex(effectiveH, clamp(paperS * 0.65, 7, 15), 24.5),
+    inkFaint: hslHex(effectiveH, clamp(paperS * 0.55, 5, 13), 43.5),
+    inkGhost: hslHex(effectiveH, clamp(paperS * 0.45, 5, 11), 60.0),
     bamboo: hslHex(effectiveH, accentS, accentLightL),
-    bambooLight: hslHex(effectiveH, clamp(accentS - 2, 26, 46), accentLightL + 8),
-    bambooMist: hslHex(effectiveH, clamp(effectiveS * 0.42, 18, 34), 90.6),
+    bambooLight: hslHex(effectiveH, clamp(accentS - 2, 24, 50), accentLightL + 8),
+    bambooMist: hslHex(effectiveH, clamp(effectiveS * 0.48, 18, 36), 90.2),
     cloud: hslHex(effectiveH, clamp(paperS * 0.6, 6, 14), 99.2),
-    accentRgb: hslRgbStr(effectiveH, clamp(accentS + 10, 36, 58), 44),
-    prismWarmRgb: hslRgbStr(prismWarmH, clamp(accentS + 8, 34, 54), 50),
-    prismCoolRgb: hslRgbStr(prismCoolH, clamp(accentS + 8, 34, 54), 48),
+    accentRgb: hslRgbStr(effectiveH, clamp(accentS + 10, 32, 58), 45),
+    prismWarmRgb: hslRgbStr(prismWarmH, clamp(accentS + 8, 30, 54), 50),
+    prismCoolRgb: hslRgbStr(prismCoolH, clamp(accentS + 8, 30, 54), 48),
   };
 }
 

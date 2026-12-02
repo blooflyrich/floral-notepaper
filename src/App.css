@@ -153,18 +153,15 @@
   --color-danger-bg: rgba(220, 38, 38, 0.18);
 }
 
-/* Theme transition — applied briefly during theme switch for a uniform crossfade */
+/* Theme transition — applied briefly on desktop during theme switch for a uniform crossfade */
 html.theme-transition,
 html.theme-transition *,
 html.theme-transition *::before,
 html.theme-transition *::after {
   transition:
-    color 0.35s ease,
-    background-color 0.35s ease,
-    border-color 0.35s ease,
-    box-shadow 0.35s ease,
-    fill 0.35s ease,
-    stroke 0.35s ease !important;
+    color 0.28s ease,
+    background-color 0.28s ease,
+    border-color 0.28s ease !important;
   transition-delay: 0s !important;
 }
 html.theme-transition .sliding-highlight {
@@ -1123,15 +1120,13 @@ input::placeholder {
 .floral-mobile .floral-side-panel > div {
   width: 100% !important;
   transition:
-    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 190ms ease-out,
-    visibility 0s linear 230ms !important;
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out !important;
 }
 .floral-mobile .floral-side-panel > div.floral-side-panel-visible {
   transition:
-    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 190ms ease-out,
-    visibility 0s linear 0s !important;
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out !important;
 }
 .floral-mobile .floral-side-panel > div[data-swiping="true"] {
   will-change: transform, opacity;

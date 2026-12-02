@@ -676,9 +676,11 @@ export function MainWindow({
   const [sidePanelContentVisible, setSidePanelContentVisible] = useState(
     Boolean(initialSettingsOpen && initialConfig),
   );
-  // v3.2.0：首屏空闲后在离屏预热 SettingsPanel 与 AboutPanel 并常驻保留（visibility:hidden），
-  // 令首次点击设置/信息页与后续打开保持完全一致的 0ms GPU 瞬开流畅度。
-  const [sidePanelsPrewarmed, setSidePanelsPrewarmed] = useState(false);
+  // v3.2.1：错峰分级离屏预热（先轻量关于页 100ms → 再设置页 300ms），
+  // 且不再使用 visibility:hidden 销毁 GPU 图层，令首次点开关于/设置页 0ms 满帧滑入。
+  const [aboutPrewarmed, setAboutPrewarmed] = useState(false);
+  const [settingsPrewarmed, setSettingsPrewarmed] = useState(false);
+  const [mobileOverlayCovered, setMobileOverlayCovered] = useState(false);
   const freshDraftNoteIdRef = useRef<string | null>(null);
   const mobileEditorBarRef = useRef<HTMLDivElement>(null);
   const mobileHomeBarRef = useRef<HTMLDivElement>(null);
@@ -712,7 +714,19 @@ export function MainWindow({
   const [deleteExiting, setDeleteExiting] = useState(false);
   const [pinnedTileIds, setPinnedTileIds] = useState<Set<string>>(new Set());
   const [categories, setCategories] = useState<string[]>(() => startupSnapshot?.categories ?? []);
-  const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
+  // v3.2.1：用冷启快照同步初始化目录折叠态（移动端默认收起全部各级分类），
+  // 彻底根治列表模式下冷启第 0 帧先展开整棵分类树、200ms 后瞬间收起产生的闪烁残影。
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(() => {
+    if (!startupSnapshot || startupSnapshot.notes.length === 0) return new Set();
+    const initialTree = buildCategoryTree(startupSnapshot.notes, startupSnapshot.categories);
+    const initialCollapsed = new Set<string>();
+    for (const node of flattenCategoryTree(initialTree)) {
+      if (capabilities.mobile || node.children.length === 0) {
+        initialCollapsed.add(node.path);
+      }
+    }
+    return initialCollapsed;
+  });
   const [activeCategory, setActiveCategory] = useState<string>("");
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [tagMultiSelect, setTagMultiSelect] = useState(false);
@@ -1540,16 +1554,20 @@ export function MainWindow({
 
   const mountedSidePanelRef = useRef<SidePanelMode | null>(mountedSidePanel);
   mountedSidePanelRef.current = mountedSidePanel;
-  const sidePanelsPrewarmedRef = useRef(sidePanelsPrewarmed);
-  sidePanelsPrewarmedRef.current = sidePanelsPrewarmed;
+  const aboutPrewarmedRef = useRef(aboutPrewarmed);
+  aboutPrewarmedRef.current = aboutPrewarmed;
+  const settingsPrewarmedRef = useRef(settingsPrewarmed);
+  settingsPrewarmedRef.current = settingsPrewarmed;
 
   useEffect(() => {
     if (visibleSidePanel) {
       const alreadyWarm =
-        sidePanelsPrewarmedRef.current || mountedSidePanelRef.current === visibleSidePanel;
+        (visibleSidePanel === "about" && aboutPrewarmedRef.current) ||
+        (visibleSidePanel === "settings" && settingsPrewarmedRef.current) ||
+        mountedSidePanelRef.current === visibleSidePanel;
       setMountedSidePanel(visibleSidePanel);
       if (alreadyWarm) {
-        // 面板已完成离屏预热并常驻 DOM：直接同帧翻开 GPU 滑入，消灭首开双帧延迟
+        // 面板已完成离屏预热并保活在渲染树中：直接同帧翻开 GPU 滑入，消灭首开延迟
         setSidePanelContentVisible(true);
         return;
       }
@@ -1566,8 +1584,8 @@ export function MainWindow({
     }
 
     setSidePanelContentVisible(false);
-    // 已预热过则常驻保活（visibility:hidden + React.memo 零重渲染），关闭不再销毁重挂
-    if (sidePanelsPrewarmedRef.current) return;
+    // 已预热过则常驻保活（opacity:0 + pointer-events:none + React.memo 零重渲染），关闭不再销毁重挂
+    if (aboutPrewarmedRef.current || settingsPrewarmedRef.current) return;
     const prevMounted = mountedSidePanelRef.current;
     if (!prevMounted) return;
 
@@ -2161,6 +2179,12 @@ export function MainWindow({
       homeBar.style.transform = "";
     }
   }, []);
+
+  // v3.2.1：每次切换页面或选中笔记时强制复位顶栏行内样式，杜绝异常路径下顶栏残留透明（变白）或重影
+  useEffect(() => {
+    if (!isMobile) return;
+    clearSwipeTitlebarStyles();
+  }, [isMobile, mobilePane, selectedId, clearSwipeTitlebarStyles]);
 
   /**
    * v3.2.0：自动清理误点新建的纯空白草稿（标题与正文均为空且无图片/录音），
@@ -4956,33 +4980,41 @@ export function MainWindow({
     };
   }, [coldLaunchArmed, isMobile]);
 
-  // v2.3.0 / v3.2.0：首屏就绪后在浏览器空闲期静默预热关于版本号、MarkdownPreview 预览引擎，
-  // 并在离屏静默预挂载设置/关于面板（visibility:hidden），让首次点开设置或信息页 0ms 瞬滑。
+  // v3.2.1：全屏抽屉完全滑入（260ms）后再隐藏底层列表，打开/关闭滑行期保持底层列表可见，
+  // 彻底消灭点击信息/设置页第一帧列表骤然变白的撕裂闪烁。
+  const anyMobileOverlayOpen =
+    isMobile &&
+    ((Boolean(visibleSidePanel) && sidePanelContentVisible) ||
+      (Boolean(visibleSubpage) && subpageContentVisible));
+  useEffect(() => {
+    if (!anyMobileOverlayOpen) {
+      setMobileOverlayCovered(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setMobileOverlayCovered(true);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [anyMobileOverlayOpen]);
+
+  // v3.2.1：错峰离屏预热（100ms 轻挂关于页 → 300ms 挂设置页 → 1400ms 闲时再预载 628KB Markdown/KaTeX 块），
+  // 避免大块解析与用户点击信息/设置页撞车掉帧。
   useEffect(() => {
     if (isLoading) return;
-    let panelTimer: number | null = null;
-    const warm = () => {
+    const tAbout = window.setTimeout(() => {
       void preloadAboutVersion();
+      setAboutPrewarmed(true);
+    }, 100);
+    const tSettings = window.setTimeout(() => {
+      setSettingsPrewarmed(true);
+    }, 300);
+    const tMd = window.setTimeout(() => {
       void import("../features/markdown/MarkdownPreview");
-      panelTimer = window.setTimeout(() => {
-        setSidePanelsPrewarmed(true);
-      }, 420);
-    };
-    const w = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(warm, { timeout: 900 });
-      return () => {
-        w.cancelIdleCallback?.(id);
-        if (panelTimer !== null) window.clearTimeout(panelTimer);
-      };
-    }
-    const timer = window.setTimeout(warm, 450);
+    }, 1400);
     return () => {
-      window.clearTimeout(timer);
-      if (panelTimer !== null) window.clearTimeout(panelTimer);
+      window.clearTimeout(tAbout);
+      window.clearTimeout(tSettings);
+      window.clearTimeout(tMd);
     };
   }, [isLoading]);
 
@@ -5170,10 +5202,7 @@ export function MainWindow({
     ? aboutButtonLabel
     : t("main.window.about", { defaultValue: "关于" });
 
-  const mobileOverlaySettled =
-    isMobile &&
-    ((Boolean(visibleSidePanel) && sidePanelContentVisible) ||
-      (Boolean(visibleSubpage) && subpageContentVisible));
+  const mobileOverlaySettled = isMobile && mobileOverlayCovered;
 
   return (
     <div
@@ -5194,12 +5223,12 @@ export function MainWindow({
         >
           {isMobile && mobilePane === "editor" ? (
             <>
-              {/* v3.2.0：跟手左滑返回时作为底层渐显的首页顶栏镜像层（零点击拦截），实现 1:1 丝滑交叉淡化 */}
+              {/* v3.2.1：跟手左滑返回时作为底层渐显的首页顶栏镜像层；初始隐藏由 CSS class 承担，
+                  clearSwipeTitlebarStyles 清空行内样式时自然回到 opacity-0，彻底根治左滑取消后顶栏重影 */}
               <div
                 ref={mobileHomeBarRef}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 flex items-center justify-between pl-[14px] pr-[10px]"
-                style={{ opacity: 0, transform: "translate3d(-12px, 0, 0)" }}
+                className="pointer-events-none absolute inset-0 flex items-center justify-between pl-[14px] pr-[10px] opacity-0 -translate-x-3"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <SujiLogo size={24} className="shrink-0" />
@@ -8108,11 +8137,11 @@ export function MainWindow({
               aria-hidden={visibleSidePanel !== "about"}
               className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 sidePanelContentVisible && visibleSidePanel === "about"
-                  ? "floral-side-panel-visible translate-x-0 opacity-100 visible"
-                  : "pointer-events-none translate-x-6 opacity-0 invisible"
+                  ? "floral-side-panel-visible translate-x-0 opacity-100"
+                  : "pointer-events-none translate-x-6 opacity-0"
               }`}
             >
-              {sidePanelsPrewarmed ||
+              {aboutPrewarmed ||
               mountedSidePanel === "about" ||
               visibleSidePanel === "about" ? (
                 <AboutPanel
@@ -8126,11 +8155,11 @@ export function MainWindow({
               aria-hidden={visibleSidePanel !== "settings"}
               className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 sidePanelContentVisible && visibleSidePanel === "settings"
-                  ? "floral-side-panel-visible translate-x-0 opacity-100 visible"
-                  : "pointer-events-none translate-x-6 opacity-0 invisible"
+                  ? "floral-side-panel-visible translate-x-0 opacity-100"
+                  : "pointer-events-none translate-x-6 opacity-0"
               }`}
             >
-              {(sidePanelsPrewarmed ||
+              {(settingsPrewarmed ||
                 mountedSidePanel === "settings" ||
                 visibleSidePanel === "settings") &&
               settingsConfig ? (

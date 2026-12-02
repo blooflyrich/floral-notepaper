@@ -129,8 +129,9 @@ export const AboutPanel = memo(function AboutPanel({
 
   useEffect(() => {
     if (!active) return;
-    const raf = requestAnimationFrame(checkTipOverflow);
-    return () => cancelAnimationFrame(raf);
+    // 等 240ms GPU 滑入动画完全结束后再测量底部跑马灯宽度，避免打开第一帧触发同步回流掉帧
+    const timer = window.setTimeout(checkTipOverflow, 240);
+    return () => window.clearTimeout(timer);
   }, [active, tipText, checkTipOverflow]);
 
   return (
@@ -164,7 +165,14 @@ export const AboutPanel = memo(function AboutPanel({
         <section className="floral-apple-card relative rounded-2xl p-4 space-y-3 overflow-hidden">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <SujiLogo size={44} className="shrink-0 drop-shadow-[0_3px_8px_rgba(32,58,42,0.14)]" />
+              <SujiLogo
+                size={44}
+                className={
+                  capabilities.mobile
+                    ? "shrink-0"
+                    : "shrink-0 drop-shadow-[0_3px_8px_rgba(32,58,42,0.14)]"
+                }
+              />
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-[18px] font-serif font-bold text-ink tracking-wide leading-tight">
