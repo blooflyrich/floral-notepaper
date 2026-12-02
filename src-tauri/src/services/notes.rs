@@ -867,14 +867,21 @@ impl NoteStore {
 
         let raw = fs::read_to_string(&path)?;
         let mut config: AppConfig = serde_json::from_str(strip_utf8_bom(&raw))?;
+        let orig_data_dir = config.data_dir.clone();
+        let orig_tab_indent = config.tab_indent_size;
         // config 中记录的 dataDir 是上次运行时数据所在位置；若本次 resolve 出的
         // self.data_dir 与之不同（如 FLORAL_NOTEPAPER_DATA_DIR 被改），尝试搬运旧数据
         self.migrate_data_dir_if_relocated(&mut config);
-        config.data_dir = Some(self.data_dir.to_string_lossy().to_string());
+        let expected_data_dir = Some(self.data_dir.to_string_lossy().to_string());
+        config.data_dir = expected_data_dir.clone();
         config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
-        write_json_atomic(&path, &config)?;
+        let mut dirty =
+            orig_data_dir != expected_data_dir || orig_tab_indent != config.tab_indent_size;
         fs::create_dir_all(self.data_dir.join("notes"))?;
         if self.migrate_macos_shortcut_default(&mut config)? {
+            dirty = true;
+        }
+        if dirty {
             write_json_atomic(&path, &config)?;
         }
         Ok(config)
@@ -1634,10 +1641,20 @@ impl NoteStore {
         };
         let body_changed = !file_exists || old_content != content;
         if body_changed {
-            // 原子替换：避免同步后台与编辑器同写时出现半截正文。
-            let tmp = path.with_extension("md.tmp");
-            fs::write(&tmp, content)?;
-            fs::rename(&tmp, &path)?;
+            // 原子替换：使用独立唯一临时文件，避免同步后台与编辑器同写时互相踩踏。
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("note.md");
+            let tmp = path.with_file_name(format!(
+                ".{file_name}.{}.{}.tmp",
+                std::process::id(),
+                Uuid::new_v4().simple()
+            ));
+            if let Err(err) = fs::write(&tmp, content).and_then(|_| fs::rename(&tmp, &path)) {
+                let _ = fs::remove_file(&tmp);
+                return Err(err.into());
+            }
         }
         if dirty_metadata || body_changed {
             self.save_metadata(&metadata_file)?;
@@ -2115,9 +2132,19 @@ impl NoteStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension(format!("{ext}.tmp"));
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &path)?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("media");
+        let tmp = path.with_file_name(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        if let Err(err) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, &path)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(true)
     }
 

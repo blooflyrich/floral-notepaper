@@ -247,35 +247,51 @@ pub fn export_backup_zip(
         }
     }
 
-    let tmp_path = target_path.with_extension("zip.tmp");
-    let file = File::create(&tmp_path).map_err(|e| io_err("创建临时备份文件失败", e))?;
-    let mut zip = SimpleZipWriter::new(BufWriter::new(file));
+    let tmp_path = target_path.with_file_name(format!(
+        ".{}.{}.zip.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
 
-    let mut total_bytes: u64 = 0;
-    let mut written_count: usize = 0;
+    let write_res = (|| -> Result<(usize, u64, u64), AppError> {
+        let file = File::create(&tmp_path).map_err(|e| io_err("创建临时备份文件失败", e))?;
+        let mut zip = SimpleZipWriter::new(BufWriter::new(file));
 
-    for (archive_name, disk_path) in &files {
-        let bytes = fs::read(disk_path)
-            .map_err(|e| io_err(&format!("读取文件 {archive_name} 失败"), e))?;
-        total_bytes += bytes.len() as u64;
-        zip.add_file(archive_name, &bytes)
-            .map_err(|e| io_err(&format!("写入备份条目 {archive_name} 失败"), e))?;
-        written_count += 1;
-    }
+        let mut total_bytes: u64 = 0;
+        let mut written_count: usize = 0;
 
-    let manifest = serde_json::json!({
-        "app": "素记 (Suji)",
-        "appVersion": env!("CARGO_PKG_VERSION"),
-        "platform": std::env::consts::OS,
-        "exportedAt": chrono::Local::now().to_rfc3339(),
-        "fileCount": written_count,
-        "totalBytes": total_bytes,
-    });
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
-    zip.add_file("backup-manifest.json", &manifest_bytes)
-        .map_err(|e| io_err("写入备份清单失败", e))?;
+        for (archive_name, disk_path) in &files {
+            let bytes = fs::read(disk_path)
+                .map_err(|e| io_err(&format!("读取文件 {archive_name} 失败"), e))?;
+            total_bytes += bytes.len() as u64;
+            zip.add_file(archive_name, &bytes)
+                .map_err(|e| io_err(&format!("写入备份条目 {archive_name} 失败"), e))?;
+            written_count += 1;
+        }
 
-    let archive_bytes = zip.finish().map_err(|e| io_err("封装 ZIP 备份失败", e))?;
+        let manifest = serde_json::json!({
+            "app": "素记 (Suji)",
+            "appVersion": env!("CARGO_PKG_VERSION"),
+            "platform": std::env::consts::OS,
+            "exportedAt": chrono::Local::now().to_rfc3339(),
+            "fileCount": written_count,
+            "totalBytes": total_bytes,
+        });
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
+        zip.add_file("backup-manifest.json", &manifest_bytes)
+            .map_err(|e| io_err("写入备份清单失败", e))?;
+
+        let archive_bytes = zip.finish().map_err(|e| io_err("封装 ZIP 备份失败", e))?;
+        Ok((written_count, total_bytes, archive_bytes))
+    })();
+
+    let (written_count, total_bytes, archive_bytes) = match write_res {
+        Ok(val) => val,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
 
     if target_path.exists() {
         let _ = fs::remove_file(target_path);

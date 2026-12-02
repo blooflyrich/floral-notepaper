@@ -172,19 +172,17 @@ fn record_local_deletions(store: &crate::services::notes::NoteStore, ids: &[Stri
     }
     use crate::data::state::{mark_deleted, SyncStateStore};
     let state_store = SyncStateStore::new(store.data_dir().join("sync").join("state.json"));
-    let Ok(mut state) = state_store.load_or_init() else {
-        return;
-    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    // +2 留出一轮完整同步窗口，配合 30 天墓碑最小保留期彻底杜绝多端复活。
-    let clock = state.watermarks.values().copied().max().unwrap_or(0) + 2;
-    for id in ids {
-        mark_deleted(&mut state, id, now, clock, "");
-    }
-    let _ = state_store.save(&state);
+    let _ = state_store.update_atomic(|state| {
+        // +2 留出一轮完整同步窗口，配合 30 天墓碑最小保留期彻底杜绝多端复活。
+        let clock = state.watermarks.values().copied().max().unwrap_or(0) + 2;
+        for id in ids {
+            mark_deleted(state, id, now, clock, "");
+        }
+    });
 }
 
 #[tauri::command]
@@ -1235,8 +1233,10 @@ fn mobile_unsupported(feature: &str) -> AppError {
 /// 命令名与桌面端 `config_save` 保持一致，前端无需为此分叉。
 #[cfg(target_os = "android")]
 #[tauri::command]
-fn config_save(config: AppConfig) -> Result<AppConfig, AppError> {
-    default_store()?.save_config(config)
+fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError> {
+    let saved = default_store()?.save_config(config)?;
+    let _ = app.emit("config-changed", &saved);
+    Ok(saved)
 }
 
 /// Android 没有「通过文件启动应用」的入口，返回 null 表示无待打开的外部文件。

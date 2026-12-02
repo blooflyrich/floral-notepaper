@@ -544,12 +544,17 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       }, 110);
     }, [readBack]);
 
+    const flushPendingReadBackRef = useRef(flushPendingReadBack);
+    flushPendingReadBackRef.current = flushPendingReadBack;
+
     useEffect(() => {
       return () => {
         if (pendingReadBackTimerRef.current !== null) {
           window.clearTimeout(pendingReadBackTimerRef.current);
           pendingReadBackTimerRef.current = null;
         }
+        // 卸载前同步冲刷 110ms 防抖内的最新打字内容，防止移动端快速点返回丢失末尾字符
+        flushPendingReadBackRef.current();
       };
     }, []);
 

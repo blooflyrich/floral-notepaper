@@ -14,13 +14,13 @@ import {
 import { getActiveAccentHex } from "../features/settings/theme";
 import { triggerNativeHaptic } from "../features/platform/floatingBubble";
 
-/** v3.1.1：封面图主色抽样缓存（12×12 极速离屏采样，忽略纯白/纯黑/灰像素，提取温润液态玻璃折射光）。 */
-const coverTintCache = new Map<string, string>();
+/** v3.1.1 / v3.2.2：封面图原始主色与宽高比缓存，切回瀑布流第 0 帧即预留精确封面高度且深浅切换实时重算折射光。 */
+const coverRawRgbCache = new Map<string, [number, number, number]>();
+const coverAspectCache = new Map<string, number>();
 let sharedSampleCanvas: HTMLCanvasElement | null = null;
 
-function sampleImageTintRgb(img: HTMLImageElement, cacheKey: string, isDark: boolean): string | null {
-  const fullKey = `${isDark ? "d" : "l"}:${cacheKey}`;
-  const cached = coverTintCache.get(fullKey);
+function sampleImageRawRgb(img: HTMLImageElement, cacheKey: string): [number, number, number] | null {
+  const cached = coverRawRgbCache.get(cacheKey);
   if (cached) return cached;
   try {
     if (!sharedSampleCanvas) {
@@ -55,18 +55,13 @@ function sampleImageTintRgb(img: HTMLImageElement, cacheKey: string, isDark: boo
       weightSum += w;
     }
     if (weightSum <= 0) return null;
-    const rgb = harmonizeGlassTintRgb(
-      rSum / weightSum,
-      gSum / weightSum,
-      bSum / weightSum,
-      isDark,
-    );
-    if (coverTintCache.size > 180) {
-      const firstKey = coverTintCache.keys().next().value;
-      if (firstKey) coverTintCache.delete(firstKey);
+    const raw: [number, number, number] = [rSum / weightSum, gSum / weightSum, bSum / weightSum];
+    if (coverRawRgbCache.size > 180) {
+      const firstKey = coverRawRgbCache.keys().next().value;
+      if (firstKey) coverRawRgbCache.delete(firstKey);
     }
-    coverTintCache.set(fullKey, rgb);
-    return rgb;
+    coverRawRgbCache.set(cacheKey, raw);
+    return raw;
   } catch {
     return null;
   }
@@ -129,19 +124,24 @@ const WallCard = memo(function WallCard({
   onTagClick,
 }: WallCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
-  const [coverTintRgb, setCoverTintRgb] = useState<string | null>(null);
-  const longPressTimerRef = useRef<number | null>(null);
-  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
-  const suppressClickRef = useRef(false);
-
   const coverUrl = useMemo(() => {
     if (!note.coverImage) return "";
     return resolveMarkdownImageSrc(note.coverImage, imageBaseDir, convertFileSrc);
   }, [note.coverImage, imageBaseDir]);
+  const [coverRawRgb, setCoverRawRgb] = useState<[number, number, number] | null>(
+    () => (coverUrl ? coverRawRgbCache.get(coverUrl) ?? null : null),
+  );
+  const [coverAspect, setCoverAspect] = useState<number>(
+    () => (coverUrl ? coverAspectCache.get(coverUrl) ?? 4 / 3 : 4 / 3),
+  );
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
 
   useEffect(() => {
     setImgFailed(false);
-    setCoverTintRgb(null);
+    setCoverRawRgb(coverUrl ? coverRawRgbCache.get(coverUrl) ?? null : null);
+    setCoverAspect(coverUrl ? coverAspectCache.get(coverUrl) ?? 4 / 3 : 4 / 3);
   }, [coverUrl]);
 
   useEffect(() => {
@@ -166,20 +166,22 @@ const WallCard = memo(function WallCard({
   const visibleTags = tags.slice(0, 3);
   const extraTagCount = Math.max(0, tags.length - visibleTags.length);
 
-  // v3.1.1：单卡液态玻璃折射光色——有封面取封面主色，无封面优先取首枚东方古彩印签色，纯文字则按主题莫奈主色微偏移棱镜折射
+  // v3.1.1 / v3.2.2：单卡液态玻璃折射光色随深浅主题与莫奈实时更新，有封面取封面主色，无封面取首枚印签或主题棱镜色
   const cardRefractRgb = useMemo(() => {
     void themeKey;
     const isDark =
       typeof document !== "undefined" &&
       document.documentElement.getAttribute("data-theme") === "dark";
-    if (!isMasked && coverTintRgb) return coverTintRgb;
+    if (!isMasked && coverRawRgb) {
+      return harmonizeGlassTintRgb(coverRawRgb[0], coverRawRgb[1], coverRawRgb[2], isDark);
+    }
     if (tags.length > 0) {
       const pigment = getTagPigment(tags[0]);
       const [pr, pg, pb] = parseHexRgb(isDark ? pigment.dark : pigment.light);
       return harmonizeGlassTintRgb(pr, pg, pb, isDark);
     }
     return deriveCardFallbackPrismRgb(note.id, getActiveAccentHex(), isDark);
-  }, [isMasked, coverTintRgb, tags, note.id, themeKey]);
+  }, [isMasked, coverRawRgb, tags, note.id, themeKey]);
 
   const cancelLongPress = useCallback(() => {
     if (longPressTimerRef.current !== null) {
@@ -269,7 +271,10 @@ const WallCard = memo(function WallCard({
       }`}
     >
       {showCover && (
-        <div className="w-full max-h-36 overflow-hidden bg-paper-deep/25 border-b border-paper-deep/35">
+        <div
+          className="w-full max-h-36 overflow-hidden bg-paper-deep/25 border-b border-paper-deep/35"
+          style={{ aspectRatio: String(Math.max(1.05, Math.min(2.2, coverAspect))) }}
+        >
           <img
             src={coverUrl}
             alt=""
@@ -277,14 +282,17 @@ const WallCard = memo(function WallCard({
             loading="lazy"
             decoding="async"
             onLoad={(e) => {
-              const isDark =
-                typeof document !== "undefined" &&
-                document.documentElement.getAttribute("data-theme") === "dark";
-              const rgb = sampleImageTintRgb(e.currentTarget, coverUrl, isDark);
-              if (rgb) setCoverTintRgb(rgb);
+              const imgEl = e.currentTarget;
+              if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+                const ratio = imgEl.naturalWidth / imgEl.naturalHeight;
+                coverAspectCache.set(coverUrl, ratio);
+                setCoverAspect(ratio);
+              }
+              const raw = sampleImageRawRgb(imgEl, coverUrl);
+              if (raw) setCoverRawRgb(raw);
             }}
             onError={() => setImgFailed(true)}
-            className="w-full h-full max-h-36 object-cover block group-hover:scale-[1.02] transition-transform duration-300"
+            className="w-full h-full object-cover block group-hover:scale-[1.02] transition-transform duration-300"
           />
         </div>
       )}
@@ -298,31 +306,33 @@ const WallCard = memo(function WallCard({
           >
             {highlightText(getDisplayTitle(note, t), searchQuery)}
           </h3>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePin(note.id);
-            }}
-            title={note.pinned ? "取消置顶" : "置顶笔记"}
-            className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-opacity cursor-pointer ${
-              note.pinned
-                ? "text-bamboo opacity-100"
-                : "text-ink-ghost opacity-0 group-hover:opacity-80 hover:text-bamboo"
-            }`}
-          >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 24 24"
-              fill={note.pinned ? "currentColor" : "none"}
-              stroke="currentColor"
-              strokeWidth="2.1"
-              className="-rotate-12"
+          {(!isMobile || note.pinned) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin(note.id);
+              }}
+              title={note.pinned ? "取消置顶" : "置顶笔记"}
+              className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-opacity cursor-pointer ${
+                note.pinned
+                  ? "text-bamboo opacity-100"
+                  : "text-ink-ghost opacity-0 group-hover:opacity-80 hover:text-bamboo"
+              }`}
             >
-              <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
-            </svg>
-          </button>
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 24 24"
+                fill={note.pinned ? "currentColor" : "none"}
+                stroke="currentColor"
+                strokeWidth="2.1"
+                className="-rotate-12"
+              >
+                <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
+              </svg>
+            </button>
+          )}
         </div>
 
         {isMasked ? (
@@ -521,7 +531,9 @@ export const NoteCardWall = memo(function NoteCardWall({
     const ordered = [...notes].sort((a, b) => {
       const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
       if (pinDiff !== 0) return pinDiff;
-      return b.updatedAt.localeCompare(a.updatedAt);
+      const timeDiff = b.updatedAt.localeCompare(a.updatedAt);
+      if (timeDiff !== 0) return timeDiff;
+      return a.id.localeCompare(b.id);
     });
     const left: NoteMetadata[] = [];
     const right: NoteMetadata[] = [];

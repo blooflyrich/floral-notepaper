@@ -44,7 +44,7 @@ export function NotePrivacyPill({
 }: NotePrivacyPillProps) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [anchorRect, setAnchorRect] = useState<{ top: number; right: number } | null>(null);
+  const [anchorRect, setAnchorRect] = useState<{ top: number; left: number } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -52,11 +52,17 @@ export function NotePrivacyPill({
       if (e.key === "Escape") setOpen(false);
     };
     const onDismiss = () => setOpen(false);
+    const onSystemBack = (e: Event) => {
+      e.preventDefault();
+      setOpen(false);
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("suji-dismiss-floating-menus", onDismiss);
+    window.addEventListener("suji-back-intercept", onSystemBack);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("suji-dismiss-floating-menus", onDismiss);
+      window.removeEventListener("suji-back-intercept", onSystemBack);
     };
   }, [open]);
 
@@ -67,9 +73,11 @@ export function NotePrivacyPill({
     }
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
+      const popW = 256;
+      const desiredLeft = rect.right - popW;
       setAnchorRect({
-        top: Math.min(window.innerHeight - 230, rect.bottom + 6),
-        right: Math.max(12, window.innerWidth - rect.right),
+        top: Math.max(12, Math.min(window.innerHeight - 230, rect.bottom + 6)),
+        left: Math.max(12, Math.min(desiredLeft, window.innerWidth - popW - 12)),
       });
     }
     setOpen(true);
@@ -147,7 +155,7 @@ export function NotePrivacyPill({
               }
               style={
                 !isMobile && anchorRect
-                  ? { top: `${anchorRect.top}px`, right: `${anchorRect.right}px` }
+                  ? { top: `${anchorRect.top}px`, left: `${anchorRect.left}px` }
                   : undefined
               }
               onClick={(e) => e.stopPropagation()}

@@ -471,14 +471,14 @@ export function pinTileButtonTitle(isPinned: boolean): string {
 }
 
 function isNoteBodyEmpty(raw: string, kind: NoteKind): boolean {
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(/[\u200B\uFEFF\u00A0]/g, "").trim();
   if (!trimmed) return true;
   if (kind === "plain") {
     if (/<(?:img|audio|video|iframe|hr)\b/i.test(trimmed)) return false;
     const plainText = trimmed
       .replace(/<[^>]+>/g, "")
-      .replace(/&nbsp;/gi, " ")
-      .replace(/\u200B/g, "")
+      .replace(/&nbsp;|&#160;/gi, " ")
+      .replace(/[\u200B\uFEFF\u00A0]/g, "")
       .trim();
     return plainText.length === 0;
   }
@@ -1358,16 +1358,9 @@ export function MainWindow({
         const firstVisibleNote = uniqueLoadedNotes.find((n) => n.privacy !== "vault");
         if (firstVisibleNote) {
           if (caps.mobile) {
-            // v3.0.2：移动端冷启动停留在笔记列表页，不阻塞首屏等待第一篇正文磁盘读取；
-            // 先立刻渲染卡片墙并揭开启动帘，正文后台静默预载。
-            const firstId = firstVisibleNote.id;
-            void getNote(firstId)
-              .then((note) => {
-                if (!cancelled && !selectedIdRef.current) {
-                  applyNote(note);
-                }
-              })
-              .catch(() => undefined);
+            // v3.2.2：移动端冷启动停留在列表/瀑布流页，不自动选中首篇笔记，
+            // 避免首张卡片在启动后突然变成选中深色态，用户主动点击某篇笔记时再加载。
+            clearCurrentNote();
           } else {
             const note = await getNote(firstVisibleNote.id);
             if (!cancelled) applyNote(note);
@@ -1925,6 +1918,28 @@ export function MainWindow({
       // 保存完成后也只在"仍停留在这篇笔记"时才更新保存状态
       const titleSnapshot = titleValueRef.current;
       const contentSnapshot = contentValueRef.current;
+
+      // v3.2.2：新建空白草稿在用户真正输入标题/正文、加标签或置顶前，绝不因误触编辑或自动保存落盘
+      if (
+        freshDraftNoteIdRef.current === id &&
+        !externalFilesRef.current.some((file) => file.id === id)
+      ) {
+        const meta = notesRef.current.find((note) => note.id === id);
+        const hasMetadataSignal =
+          Boolean(meta?.pinned) ||
+          (meta?.tags?.length ?? 0) > 0 ||
+          meta?.privacy === "masked" ||
+          meta?.privacy === "vault";
+        if (
+          !hasMetadataSignal &&
+          titleSnapshot.trim().length === 0 &&
+          isNoteBodyEmpty(contentSnapshot, noteKindRef.current)
+        ) {
+          saveStateRef.current = "idle";
+          setSaveState("idle");
+          return true;
+        }
+      }
       const stillCurrent = () => selectedIdRef.current === id;
       const settleSaveState = (state: SaveState) => {
         if (!stillCurrent()) return;
@@ -2160,8 +2175,8 @@ export function MainWindow({
     }
     if (homeBar) {
       homeBar.style.transition = transition ?? "none";
-      homeBar.style.opacity = String(Math.min(1, Math.max(0, (p - 0.1) / 0.75)));
-      homeBar.style.transform = `translate3d(${(1 - p) * -12}px, 0, 0)`;
+      homeBar.style.opacity = String(Math.min(1, Math.max(0, (p - 0.08) / 0.72)));
+      homeBar.style.transform = `translate3d(${(1 - p) * -10}px, 0, 0)`;
     }
   }, []);
 
@@ -2187,8 +2202,10 @@ export function MainWindow({
   }, [isMobile, mobilePane, selectedId, clearSwipeTitlebarStyles]);
 
   /**
-   * v3.2.0：自动清理误点新建的纯空白草稿（标题与正文均为空且无图片/录音），
-   * 离开时静默彻底清除，不产生空白笔记也不污染回收站。
+   * v3.2.2：自动清理误点新建或误触编辑但无实际内容的纯空白草稿：
+   * - 同步先冲刷富文本未回写缓冲，严防真实打字在返回瞬间丢字；
+   * - 若用户已主动置顶、贴标签或设隐私保护则保留；
+   * - 将 purgeNote 串行排入 saveQueueRef，彻底杜绝与自动保存并发竞态复活空白笔记。
    */
   const discardEmptyFreshDraftIfNeeded = useCallback(
     async (clearSelectionAfter = false): Promise<boolean> => {
@@ -2199,7 +2216,14 @@ export function MainWindow({
       if (noteKindRef.current === "plain") {
         richEditorRef.current?.flush();
       }
+      const meta = notesRef.current.find((item) => item.id === draftId);
+      const hasMetadataSignal =
+        Boolean(meta?.pinned) ||
+        (meta?.tags?.length ?? 0) > 0 ||
+        meta?.privacy === "masked" ||
+        meta?.privacy === "vault";
       const isBlank =
+        !hasMetadataSignal &&
         titleValueRef.current.trim().length === 0 &&
         isNoteBodyEmpty(contentValueRef.current, noteKindRef.current);
       freshDraftNoteIdRef.current = null;
@@ -2212,22 +2236,32 @@ export function MainWindow({
       if (clearSelectionAfter) {
         clearCurrentNote();
       }
-      try {
-        await purgeNote(draftId);
-      } catch {
-        // 静默兜底：即使磁盘已被同步清理也不阻塞返回
-      }
+      const purgeRun = saveQueueRef.current.then(async () => {
+        try {
+          await purgeNote(draftId);
+        } catch {
+          // 静默兜底：即使磁盘已被同步清理也不阻塞返回
+        }
+      });
+      saveQueueRef.current = purgeRun.catch(() => undefined);
+      await purgeRun;
       return true;
     },
     [clearCurrentNote],
   );
 
   const returnToMobileList = useCallback(() => {
+    // v3.2.2：必须在卸载编辑页（setMobilePane("list")）之前同步冲刷富文本 110ms 防抖缓冲，
+    // 既避免真实笔记末尾字符丢失，也确保空白草稿判定基于最新内容。
+    if (noteKindRef.current === "plain") {
+      richEditorRef.current?.flush();
+    }
     setMobileEditorMoreOpen(false);
     setDeleteConfirm(false);
     resetMobileViewModeToDefault();
+    const discardPromise = discardEmptyFreshDraftIfNeeded(true);
     setMobilePane("list");
-    void discardEmptyFreshDraftIfNeeded(true).then((discarded) => {
+    void discardPromise.then((discarded) => {
       if (!discarded) {
         void saveCurrentNote();
       }
@@ -2698,6 +2732,9 @@ export function MainWindow({
         replaceNoteMetadata(note);
         if (item.openEditor) {
           applyNote(note);
+          if (!noteTitle && !initialHtml && imagePaths.length === 0 && audioPaths.length === 0) {
+            freshDraftNoteIdRef.current = note.id;
+          }
           if (isMobile) setMobilePane("editor");
           requestAnimationFrame(() => richEditorRef.current?.focus());
         }
@@ -2741,6 +2778,9 @@ export function MainWindow({
       return true;
     }
     if (vaultModal) { setVaultModal(null); return true; }
+    const backInterceptEvent = new Event("suji-back-intercept", { cancelable: true });
+    window.dispatchEvent(backInterceptEvent);
+    if (backInterceptEvent.defaultPrevented) return true;
     if (mobileActionSheetNoteId) { setMobileActionSheetNoteId(null); return true; }
     if (imageEditSession) { setImageEditSession(null); return true; }
     if (posterNote) { setPosterNote(null); return true; }
@@ -2794,6 +2834,9 @@ export function MainWindow({
 
   const openCategoryBrowser = () => {
     if (isMobile && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (isMobile && mobilePane === "editor") {
+      void discardEmptyFreshDraftIfNeeded(true);
+    }
     setSettingsOpen(false);
     setAboutOpen(false);
     setTrashOpen(false);
@@ -2803,6 +2846,9 @@ export function MainWindow({
 
   const openTrash = () => {
     if (isMobile && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (isMobile && mobilePane === "editor") {
+      void discardEmptyFreshDraftIfNeeded(true);
+    }
     setSettingsOpen(false);
     setAboutOpen(false);
     setCategoryBrowserOpen(false);
@@ -3092,8 +3138,11 @@ export function MainWindow({
 
   const handleImportNote = async () => {
     try {
-      const saved = await saveCurrentNote();
-      if (!saved) return;
+      const discarded = await discardEmptyFreshDraftIfNeeded(false);
+      if (!discarded) {
+        const saved = await saveCurrentNote();
+        if (!saved) return;
+      }
 
       const note = await importMarkdownNote(activeCategory);
       if (!note) return;
@@ -4265,16 +4314,9 @@ export function MainWindow({
     },
   });
 
-  /** v3.1.1：移动端进入私密暗匣后，在暗匣列表页直接左滑跟手滑出并自动落锁。 */
+  /** v3.2.2：暗匣列表与主列表共用 sidebarRef，不在空白底上水平拖走侧栏；改由顶栏「暗匣 · 落锁」与物理返回键干净落锁。 */
   useMobileSwipeBack({
-    enabled:
-      isMobile &&
-      mobilePane === "list" &&
-      vaultOpen &&
-      !visibleSidePanel &&
-      !visibleSubpage &&
-      !vaultModal &&
-      !mobileActionSheetNoteId,
+    enabled: false,
     panelRef: sidebarRef,
     onClose: () => handleLockVault(false),
   });
@@ -4359,6 +4401,9 @@ export function MainWindow({
           category: activeCategory,
           kind,
         });
+        if (vaultOpenRef.current) {
+          await setNotePrivacy(created.id, "vault");
+        }
         const audioPath = await saveAudio(created.id, result.bytes, result.extension);
         const body =
           kind === "plain"
@@ -5223,12 +5268,14 @@ export function MainWindow({
         >
           {isMobile && mobilePane === "editor" ? (
             <>
-              {/* v3.2.1：跟手左滑返回时作为底层渐显的首页顶栏镜像层；初始隐藏由 CSS class 承担，
-                  clearSwipeTitlebarStyles 清空行内样式时自然回到 opacity-0，彻底根治左滑取消后顶栏重影 */}
+              {/* v3.2.2：使用独立 React key 彻底阻断 editor ↔ list 切换时的 DOM 节点复用，
+                  根治 mobileEditorBarRef 的行内 opacity:0 泄漏给主页右上角齿轮/信息/回收站变白消失；
+                  同时移除 Tailwind v4 独立 translate 属性类 (-translate-x-3)，根治左滑结束「素记」12px 突变 */}
               <div
+                key="mobile-titlebar-home-mirror"
                 ref={mobileHomeBarRef}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 flex items-center justify-between pl-[14px] pr-[10px] opacity-0 -translate-x-3"
+                className="pointer-events-none absolute inset-0 flex items-center justify-between pl-[14px] pr-[10px] opacity-0"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <SujiLogo size={24} className="shrink-0" />
@@ -5241,7 +5288,7 @@ export function MainWindow({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center text-ink-ghost">
+                <div className="flex items-center text-ink-faint">
                   {settingsConfig?.showVaultTopbarButton && !vaultOpen && (
                     <span className="w-10 h-11 flex items-center justify-center">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -5284,6 +5331,7 @@ export function MainWindow({
                 </div>
               </div>
               <div
+                key="mobile-titlebar-editor"
                 ref={mobileEditorBarRef}
                 className="relative z-10 w-full flex items-center justify-between"
               >
@@ -5468,7 +5516,7 @@ export function MainWindow({
                   </button>
                   {mobileEditorMoreOpen && (
                     <div
-                      className="animate-menu-enter floral-glass-pill fixed right-3 z-[9990] w-56 rounded-2xl py-1.5 overflow-hidden"
+                      className="animate-menu-enter floral-glass-pill fixed right-3 z-[9990] w-56 max-h-[calc(100dvh-96px)] overflow-y-auto rounded-2xl py-1.5"
                       style={{ top: "calc(var(--floral-safe-top, 28px) + 52px)" }}
                       onMouseDown={(e) => e.stopPropagation()}
                     >
@@ -5645,7 +5693,7 @@ export function MainWindow({
                                     setMobileEditorMoreOpen(false);
                                     void handleDeleteNote();
                                   }}
-                                  className="flex-1 h-8 rounded-xl bg-red-500 text-cloud text-[12px] font-medium cursor-pointer"
+                                  className="flex-1 h-8 rounded-xl bg-red-500 text-white text-[12px] font-medium cursor-pointer"
                                 >
                                   {t("common.delete", { defaultValue: "移入回收站" })}
                                 </button>
@@ -5677,7 +5725,7 @@ export function MainWindow({
             </>
           ) : (
             <>
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div key="home-titlebar-left" className="flex items-center gap-2.5 min-w-0">
                 <div
                   data-no-window-drag="true"
                   className="relative flex items-center gap-2.5 select-none cursor-pointer"
@@ -5772,7 +5820,7 @@ export function MainWindow({
                   </>
                 ) : null}
               </div>
-              <div className="flex items-center">
+              <div key="home-titlebar-right" className="flex items-center">
                 {settingsConfig?.showVaultTopbarButton && !vaultOpen && (
                   <button
                     type="button"
@@ -6263,7 +6311,7 @@ export function MainWindow({
                       onClick={() => void handleStartQuickVoice()}
                       className={`w-7 h-7 shrink-0 flex items-center justify-center rounded-xl transition-all cursor-pointer ${
                         recorder.isRecording
-                          ? "bg-red-500 text-cloud shadow-xs"
+                          ? "bg-red-500 text-white shadow-xs"
                           : "text-bamboo hover:bg-bamboo-mist/60"
                       }`}
                     >
@@ -6617,7 +6665,7 @@ export function MainWindow({
                   {listLayout === "wall" ? (
                     <NoteCardWall
                       notes={filteredNotes}
-                      selectedId={selectedId}
+                      selectedId={isMobile ? null : selectedId}
                       isMobile={isMobile}
                       themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${monetRevision}`}
                       activeTags={activeTags}
@@ -6637,7 +6685,7 @@ export function MainWindow({
                   {pinnedFilteredNotes.length > 0 && (
                     <PinnedNotesSection
                       notes={pinnedFilteredNotes}
-                      selectedId={selectedId}
+                      selectedId={isMobile ? null : selectedId}
                       hoveredId={menuTargetNoteId}
                       searchQuery={searchQuery}
                       searchSnippets={searchSnippets}
@@ -6659,7 +6707,7 @@ export function MainWindow({
                       <CategoryTreeSection
                         tree={sidebarTree}
                         notesByCategory={notesByCategory}
-                        selectedId={selectedId}
+                        selectedId={isMobile ? null : selectedId}
                         hoveredId={menuTargetNoteId}
                         activeCategory={activeCategory}
                         collapsedCategories={collapsedCategories}
@@ -6755,7 +6803,7 @@ export function MainWindow({
                           <NoteListCard
                             key={note.id}
                             note={note}
-                            isSelected={note.id === selectedId}
+                            isSelected={!isMobile && note.id === selectedId}
                             isHovered={note.id === menuTargetNoteId}
                             showCategoryBadge={false}
                             snippetOverride={searchSnippets.get(note.id)}
@@ -7222,7 +7270,7 @@ export function MainWindow({
                           void handleDeleteNote();
                         }, 150);
                       }}
-                      className="px-2 h-6 rounded-md text-[11px] text-cloud bg-red-400 hover:bg-red-500 transition-colors cursor-pointer whitespace-nowrap outline-none"
+                      className="px-2 h-6 rounded-md text-[11px] text-white bg-red-500 hover:bg-red-600 transition-colors cursor-pointer whitespace-nowrap outline-none"
                     >
                       {t("common.delete", { defaultValue: "删除" })}
                     </button>
@@ -7343,7 +7391,7 @@ export function MainWindow({
                       event.preventDefault();
                       if (isPlainNote) {
                         richEditorRef.current?.focus();
-                      } else if (viewMode === "preview") {
+                      } else if (renderMode === "preview") {
                         setViewMode("edit");
                         focusEditorAtEnd();
                       } else {
@@ -7355,7 +7403,7 @@ export function MainWindow({
                   disabled={!selectedId}
                   className="w-full text-[21px] font-serif font-bold text-ink placeholder:text-ink-ghost/50 tracking-wide disabled:opacity-60"
                 />
-                <div className="floral-note-meta flex items-center gap-3 mt-1.5">
+                <div className="floral-note-meta flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-1.5">
                   <span className="text-[10px] text-ink-ghost font-mono tabular-nums truncate max-w-[200px]">
                     {selectedExternalFile
                       ? t("main.externalFile.label", {
@@ -7859,7 +7907,7 @@ export function MainWindow({
                       onClick={() => void handleToggleRecording()}
                       className={`min-w-[34px] h-8 px-2 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
                         recorder.isRecording
-                          ? "bg-red-500 text-cloud"
+                          ? "bg-red-500 text-white"
                           : "text-bamboo bg-bamboo-mist/65 hover:bg-bamboo-mist"
                       }`}
                       aria-label={recorder.isRecording ? "停止录音" : "开始录音"}
@@ -8118,8 +8166,11 @@ export function MainWindow({
               </div>
             </div>
           </div>
-          {settingsConfig && settingsOpen && settingsOverlay && (
-            <div className="absolute inset-0 z-20" onClick={handleCloseSettings} />
+          {visibleSidePanel && settingsOverlay && (
+            <div
+              className="absolute inset-0 z-20"
+              onClick={visibleSidePanel === "about" ? handleCloseAbout : handleCloseSettings}
+            />
           )}
           <div
             className={`floral-side-panel relative shrink-0 overflow-hidden h-full transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -8191,6 +8242,7 @@ export function MainWindow({
                     <LazyTrashPanel
                       onClose={() => setTrashOpen(false)}
                       onChanged={() => void refreshNotes()}
+                      vaultOpen={vaultOpen}
                     />
                   ) : (
                     <LazyCategoryBrowser

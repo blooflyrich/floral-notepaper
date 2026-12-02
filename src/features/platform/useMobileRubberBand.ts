@@ -173,11 +173,11 @@ export function useMobileRubberBand({
       }
     };
 
-    const finishPull = () => {
+    const finishPull = (cancelled = false) => {
       if (!tracking) return;
       tracking = false;
       axis = "none";
-      const shouldTriggerVault = boundaryDir === 1 && deepArmed;
+      const shouldTriggerVault = !cancelled && boundaryDir === 1 && deepArmed;
       boundaryDir = 0;
       boundaryAnchorY = null;
       deepArmed = false;
@@ -203,18 +203,21 @@ export function useMobileRubberBand({
       }
     };
 
+    const onTouchEnd = () => finishPull(false);
+    const onTouchCancel = () => finishPull(true);
+
     scrollEl.addEventListener("touchstart", onTouchStart, { passive: true });
     scrollEl.addEventListener("touchmove", onTouchMove, { passive: false });
-    scrollEl.addEventListener("touchend", finishPull, { passive: true });
-    scrollEl.addEventListener("touchcancel", finishPull, { passive: true });
+    scrollEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    scrollEl.addEventListener("touchcancel", onTouchCancel, { passive: true });
 
     return () => {
       clearCleanupTimer();
       onProgressRef.current?.(0, false, 0);
       scrollEl.removeEventListener("touchstart", onTouchStart);
       scrollEl.removeEventListener("touchmove", onTouchMove);
-      scrollEl.removeEventListener("touchend", finishPull);
-      scrollEl.removeEventListener("touchcancel", finishPull);
+      scrollEl.removeEventListener("touchend", onTouchEnd);
+      scrollEl.removeEventListener("touchcancel", onTouchCancel);
       resetStylesImmediately();
     };
   }, [enabled, scrollRef, contentRef, maxPull, deepPullHintRawPx, deepPullTriggerRawPx]);

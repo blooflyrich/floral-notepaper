@@ -109,9 +109,8 @@ export function VaultLockModal({
             return;
           }
           const hashed = await hashVaultPin(pinValue);
-          onSavePinHash(hashed);
           triggerNativeHaptic("confirm");
-          onUnlockSuccess();
+          onSavePinHash(hashed);
         }
       } finally {
         setBusy(false);

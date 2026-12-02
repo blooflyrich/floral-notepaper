@@ -16,14 +16,6 @@
   font-display: swap;
 }
 
-@font-face {
-  font-family: "Source Han Serif SC";
-  src: url("./assets/fonts/SourceHanSerifSC-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
 @theme {
   --color-paper: #f6f3ec;
   --color-paper-warm: #f0ebe0;
@@ -174,34 +166,36 @@ html.theme-transition .sliding-highlight {
     box-shadow 0.35s ease !important;
 }
 
-/* Global resets */
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
+/* Global resets — placed inside @layer base so Tailwind v4 utility classes always take precedence */
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
 
-html {
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  background: transparent;
-}
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background: transparent;
+  }
 
-html,
-body,
-#root {
-  width: 100%;
-  height: 100%;
-}
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+  }
 
-body {
-  margin: 0;
-  background: transparent;
-  overflow: hidden;
-  font-family: var(--font-body);
-  -webkit-user-select: none;
-  user-select: none;
-  cursor: default;
+  body {
+    margin: 0;
+    background: transparent;
+    overflow: hidden;
+    font-family: var(--font-body);
+    -webkit-user-select: none;
+    user-select: none;
+    cursor: default;
+  }
 }
 
 .app-window-shell {
@@ -340,22 +334,24 @@ body {
   scrollbar-width: none;
 }
 
-textarea,
-input,
-select,
-[contenteditable="true"],
-[contenteditable="plaintext-only"] {
-  resize: none;
-  outline: none;
-  border: none;
-  background: transparent;
-  -webkit-user-select: text;
-  user-select: text;
-  cursor: text;
-}
-textarea::placeholder,
-input::placeholder {
-  color: var(--color-ink-ghost);
+@layer base {
+  textarea,
+  input,
+  select,
+  [contenteditable="true"],
+  [contenteditable="plaintext-only"] {
+    resize: none;
+    outline: none;
+    border: none;
+    background: transparent;
+    -webkit-user-select: text;
+    user-select: text;
+    cursor: text;
+  }
+  textarea::placeholder,
+  input::placeholder {
+    color: var(--color-ink-ghost);
+  }
 }
 
 .markdown-selectable,
@@ -982,10 +978,12 @@ input::placeholder {
   opacity: 0.88;
 }
 
-/* 移动端笔记列表卡片：柔和圆角、轻盈留白与跟手按压缩放 */
-.floral-mobile .floral-sidebar [role="button"],
-.floral-mobile .floral-sidebar button {
-  border-radius: 12px;
+/* 移动端笔记列表卡片：仅作用于常规列表项，避免覆盖瀑布流卡片 18px 圆角或圆形语音按钮 */
+@layer base {
+  .floral-mobile .floral-sidebar [role="button"]:not(.floral-wall-card),
+  .floral-mobile .floral-sidebar button:not(.rounded-full) {
+    border-radius: 12px;
+  }
 }
 .floral-mobile .floral-sidebar .floral-fab-btn button {
   border-radius: 0;
@@ -1004,11 +1002,11 @@ input::placeholder {
   min-height: 32px;
 }
 
-/* 移动端设置面板分组：参考 Apple 设置页卡片质感，留白更柔和 */
+/* 移动端设置面板分组：参考 Apple 设置页卡片质感，留白更柔和（仅放大开关行，不拉伸字段小标题） */
 .floral-mobile .floral-side-panel aside section {
   border-radius: 14px;
 }
-.floral-mobile .floral-side-panel aside label {
+.floral-mobile .floral-side-panel aside label.floral-toggle-row {
   min-height: 42px;
   border-radius: 12px;
 }
@@ -1137,14 +1135,16 @@ input::placeholder {
   visibility: hidden !important;
 }
 
-/* v3.0.2 / v3.1.0：移动端触摸屏彻底消除顶栏按钮粘滞 :hover 灰底与图标变黑（修复三星 S24U 返后变黑不恢复） */
+/* v3.0.2 / v3.2.2：移动端触摸屏彻底消除顶栏按钮粘滞 :hover 灰底，同时保持清晰可读的墨灰色对比度 */
 .floral-mobile .floral-titlebar button:hover {
   background-color: transparent !important;
 }
-.floral-mobile .floral-titlebar-icon-btn:hover,
-.floral-mobile .floral-titlebar-icon-btn:focus {
+.floral-mobile .floral-titlebar-icon-btn {
+  color: var(--color-ink-faint);
+}
+.floral-mobile .floral-titlebar-icon-btn:hover {
   background-color: transparent !important;
-  color: var(--color-ink-ghost) !important;
+  color: var(--color-ink-faint) !important;
 }
 .floral-mobile .floral-titlebar-icon-btn:active {
   color: var(--color-bamboo) !important;
@@ -1158,7 +1158,7 @@ input::placeholder {
     background-color: transparent !important;
   }
   .floral-mobile .floral-titlebar-icon-btn:hover {
-    color: var(--color-ink-ghost) !important;
+    color: var(--color-ink-faint) !important;
   }
 }
 
@@ -1326,7 +1326,7 @@ input::placeholder {
 }
 
 .floral-wall-card {
-  will-change: transform, opacity;
+  contain: layout style;
 }
 
 /* v2.2.0：宣纸竹帘纹彻底下沉至背景纸面层（绝不遮盖图片、按钮或右下角悬浮新建键） */
@@ -1616,14 +1616,14 @@ input::placeholder {
       transparent 74%
     );
 }
-/* 移动端设置/关于抽屉滑入期禁用单卡毛玻璃，避免滑出时多余逐帧重绘 */
-.floral-mobile .floral-side-panel .floral-apple-card {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+/* 移动端设置/关于抽屉滑入与左滑返回期强制禁用单卡毛玻璃（含深色液态玻璃模式），彻底消除左滑返回卡顿 */
+:root .floral-mobile .floral-side-panel .floral-apple-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
-.floral-mobile .floral-side-panel .floral-apple-card::before,
-.floral-mobile .floral-side-panel .floral-apple-card::after {
-  display: none;
+:root .floral-mobile .floral-side-panel .floral-apple-card::before,
+:root .floral-mobile .floral-side-panel .floral-apple-card::after {
+  display: none !important;
 }
 
 /* v3.1.0：私密暗匣氛围与防窥磨砂封缄卡片 */
@@ -1643,6 +1643,10 @@ input::placeholder {
   }
 }
 .suji-logo-ripple {
+  position: absolute;
+  inset: -4px;
+  border-radius: 12px;
+  pointer-events: none;
   animation: suji-logo-ripple 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 .suji-masked-seal {

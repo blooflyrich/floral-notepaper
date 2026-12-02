@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  DESIGNER_MONET_PRESETS,
   buildOrientalMonetPalette,
   deriveCardFallbackPrismRgb,
   harmonizeGlassTintRgb,
+  hslToHex,
   hslToRgb,
   parseHexRgb,
   rgbToHsl,
@@ -58,5 +60,18 @@ describe("monet oriental palette engine", () => {
     expect(coverRgb).toMatch(/^\d+, \d+, \d+$/);
     const fallbackRgb = deriveCardFallbackPrismRgb("note-abc", "#2d5a3d", false);
     expect(fallbackRgb).toMatch(/^\d+, \d+, \d+$/);
+  });
+
+  it("validates all 8 curated gallery presets include bambooGlow/stone and hslToHex", () => {
+    expect(DESIGNER_MONET_PRESETS).toHaveLength(8);
+    expect(hslToHex(210, 32, 48)).toMatch(/^#[0-9a-f]{6}$/);
+    for (const preset of DESIGNER_MONET_PRESETS) {
+      expect(preset.name.length).toBeLessThanOrEqual(2);
+      for (const mode of ["light", "dark"] as const) {
+        const p = buildOrientalMonetPalette(preset.hex, mode);
+        expect(p.bambooGlow).toMatch(/^#[0-9a-f]{6}$/);
+        expect(p.stone).toMatch(/^#[0-9a-f]{6}$/);
+      }
+    }
   });
 });

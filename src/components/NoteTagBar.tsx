@@ -90,7 +90,7 @@ export function NoteTagBar({
       if (!rect) return;
       const menuW = 224;
       const left = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 10));
-      const top = Math.min(rect.bottom + 6, window.innerHeight - 220);
+      const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 220));
       setMenuPos({ left, top });
     };
     updatePos();
@@ -251,8 +251,9 @@ export function NoteTagBar({
         ? createPortal(
             <div
               style={{ left: `${menuPos.left}px`, top: `${menuPos.top}px` }}
+              onPointerDown={(e) => e.preventDefault()}
               onMouseDown={(e) => e.preventDefault()}
-              className="fixed z-[180] w-56 max-h-56 overflow-y-auto rounded-xl bg-paper/98 backdrop-blur-md border border-paper-deep/70 shadow-[0_12px_32px_var(--color-shadow)] p-1.5 animate-dropdown"
+              className="fixed z-[180] w-56 max-h-56 overflow-y-auto rounded-xl bg-paper/98 backdrop-blur-md border border-paper-deep/70 shadow-[0_12px_32px_var(--color-shadow)] p-1.5 animate-menu-enter"
             >
               <div className="px-2 py-1 text-[9.5px] font-mono text-ink-ghost flex items-center justify-between">
                 <span>选择或创建印签</span>
@@ -263,22 +264,19 @@ export function NoteTagBar({
                   key={`${item.tag}-${item.isNew ? "new" : "old"}`}
                   type="button"
                   onMouseEnter={() => setActiveIndex(idx)}
-                  onMouseDown={(e) => {
+                  onPointerDown={(e) => {
                     e.preventDefault();
                     addTag(item.tag);
                   }}
                   style={getTagStyleVars(item.tag)}
-                  className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11.5px] font-body transition-colors cursor-pointer text-left ${
+                  className={`floral-tag-pill border-transparent! bg-transparent! w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11.5px] font-body transition-colors cursor-pointer text-left ${
                     idx === activeIndex
-                      ? "bg-bamboo-mist/75 text-ink"
-                      : "text-ink-soft hover:bg-paper-warm/80"
+                      ? "!bg-bamboo-mist/75 !text-ink"
+                      : "!text-ink-soft hover:!bg-paper-warm/80"
                   }`}
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ background: "var(--tag-color-light)" }}
-                    />
+                    <span className="floral-tag-dot w-2 h-2 rounded-full shrink-0" />
                     <span className="truncate">
                       {item.isNew ? `创建 #${item.tag}` : `#${item.tag}`}
                     </span>

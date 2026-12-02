@@ -40,7 +40,10 @@
         var savedCardGlass = localStorage.getItem("card-glass");
         document.documentElement.setAttribute("data-card-glass", savedCardGlass === "on" ? "on" : "off");
         if (/Android/i.test(navigator.userAgent)) {
-          var monetHex = localStorage.getItem("suji-monet-paper-hex");
+          var monetHex =
+            localStorage.getItem(
+              t === "dark" ? "suji-monet-paper-hex-dark" : "suji-monet-paper-hex-light"
+            ) || localStorage.getItem("suji-monet-paper-hex");
           var paperHexMap = {
             xuan: "#f6f3ec",
             frost: "#f6f8fb",

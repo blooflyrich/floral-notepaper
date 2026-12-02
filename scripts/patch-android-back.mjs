@@ -1154,6 +1154,8 @@ class MainActivity : TauriActivity() {
   private var launchedViaShortcut = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // v3.2.2：同步标记前台并立即隐藏悬浮球（零 ui.post 延迟），彻底消除冷启动悬浮球闪现
+    FloatingBubbleService.setAppInForeground(true)
     NativeDiagLogger.installUncaughtExceptionHandler(applicationContext)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -1164,9 +1166,9 @@ class MainActivity : TauriActivity() {
     applyWindowPaperPalette(savedTheme.paper, savedTheme.isDark)
     val initAction = intent?.action
     launchedViaShortcut = initAction == ACTION_QUICK_VOICE || initAction == ACTION_QUICK_NEW_NOTE
-    // v3.2.1：解除 OnPreDrawListener 阻塞（Android 16 / Chromium 130+ 阻塞首绘会令 WebView 卡死至超时），
-    // 让 WebView 第 0ms 全速启动；frameGuard 以真实用户纸色平滑承接系统开屏，首帧就绪即 200ms 柔散。
-    val useInlineEmblem = !launchedViaShortcut && Build.VERSION.SDK_INT < 31
+    // v3.2.2：全版本在 WebView 冷启初始化期间以柔和原生素纸印徽承接系统开屏，
+    // 告别笔记本图标消失后的生硬白屏空等；首帧就绪即 220ms 柔和绽放消散直入卡片墙。
+    val useInlineEmblem = !launchedViaShortcut
     coldLaunchActive = true
     coldLaunchStartMs = SystemClock.uptimeMillis()
     holdingForContent = true
@@ -1178,7 +1180,7 @@ class MainActivity : TauriActivity() {
     installBackDispatcherGuard()
     handleIncomingShareIntent(intent)
     handleShortcutIntent(intent)
-    // 将非首帧关键的磁盘写入、壁纸莫奈取色记录与悬浮球状态检查延后至首帧绘制后，避免拖慢冷启动。
+    // 将非首帧关键的磁盘写入、壁纸莫奈取色记录与悬浮球后台保活检查延后至首帧绘制后，避免拖慢冷启动。
     ui.post {
       if (isFinishing || isDestroyed) return@post
       writeLocalDeviceModelHint()
@@ -1188,6 +1190,11 @@ class MainActivity : TauriActivity() {
         lastMonetSeedHex = initialSeed
       }
     }
+  }
+
+  override fun onStart() {
+    super.onStart()
+    FloatingBubbleService.setAppInForeground(true)
   }
 
   override fun onContentChanged() {
@@ -1288,18 +1295,18 @@ class MainActivity : TauriActivity() {
    * 写入后由系统服务持久化记住：即便彻底杀进程冷启动、素记代码尚未运行，
    * SystemUI 也能在第 0ms 直接读取与用户纸色明暗一致的浅/深系统开屏，根治深色系统下黑底硬切亮绿爆闪。
    */
-  fun applyApplicationNightMode(mode: String) {
+  fun applyApplicationNightMode(mode: String, sync: Boolean = false) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-    ui.post {
-      if (isFinishing || isDestroyed) return@post
+    val task = Runnable {
+      if (!sync && (isFinishing || isDestroyed)) return@Runnable
       try {
         val normalized = when (mode.trim().lowercase()) {
           "light" -> "light"
           "dark" -> "dark"
           else -> "system"
         }
-        if (FloatingBubbleStore.loadAppliedNightMode(this) == normalized) return@post
-        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager ?: return@post
+        if (FloatingBubbleStore.loadAppliedNightMode(this) == normalized) return@Runnable
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager ?: return@Runnable
         val target = when (normalized) {
           "light" -> UiModeManager.MODE_NIGHT_NO
           "dark" -> UiModeManager.MODE_NIGHT_YES
@@ -1311,6 +1318,11 @@ class MainActivity : TauriActivity() {
       } catch (err: Throwable) {
         NativeDiagLogger.error(this, TAG, "setApplicationNightMode failed", err)
       }
+    }
+    if (sync && Looper.myLooper() == Looper.getMainLooper()) {
+      task.run()
+    } else {
+      ui.post(task)
     }
   }
 
@@ -1999,7 +2011,9 @@ class MainActivity : TauriActivity() {
     }
     FloatingBubbleService.setEnabledPref(this, true)
     FloatingBubbleStore.setTemporarilyDismissed(this, false)
-    FloatingBubbleService.start(this, showBubble = true)
+    // v3.2.2：在设置页打开开关时仅静默启动服务，绝不在素记前台突然弹出悬浮球挡住界面，切出应用后自动浮现
+    FloatingBubbleService.start(this, showBubble = false)
+    FloatingBubbleService.setBubbleVisible(false)
     notifyFloatingStateChanged()
     return true
   }
@@ -2143,20 +2157,34 @@ class MainActivity : TauriActivity() {
     if (emblem != null) {
       emblem.animate().cancel()
       if (showLaunchEmblem) {
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
         emblem.visibility = View.VISIBLE
-        emblem.alpha = 0f
-        emblem.scaleX = 0.88f
-        emblem.scaleY = 0.88f
-        emblem.translationY = 16f * density
-        emblem.animate()
-          .alpha(1f)
-          .scaleX(1f)
-          .scaleY(1f)
-          .translationY(0f)
-          .setDuration(320L)
-          .setInterpolator(DecelerateInterpolator(2.2f))
-          .start()
+        if (Build.VERSION.SDK_INT >= 31) {
+          // v3.2.2：Android 12+ 紧贴系统开屏平滑接力（无生硬下沉跳入），以克制呼吸微缩放柔化 WebView 冷启等待感
+          emblem.alpha = 1f
+          emblem.scaleX = 0.96f
+          emblem.scaleY = 0.96f
+          emblem.translationY = 0f
+          emblem.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(420L)
+            .setInterpolator(DecelerateInterpolator(2.0f))
+            .start()
+        } else {
+          val density = resources.displayMetrics.density.coerceAtLeast(1f)
+          emblem.alpha = 0f
+          emblem.scaleX = 0.92f
+          emblem.scaleY = 0.92f
+          emblem.translationY = 10f * density
+          emblem.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(280L)
+            .setInterpolator(DecelerateInterpolator(2.2f))
+            .start()
+        }
       } else {
         emblem.visibility = View.GONE
       }
@@ -2210,7 +2238,7 @@ class MainActivity : TauriActivity() {
     guard.animate().cancel()
     guard.animate()
       .alpha(0f)
-      .setDuration(if (fastShortcut) 110L else if (Build.VERSION.SDK_INT >= 31) 160L else 220L)
+      .setDuration(if (fastShortcut) 110L else 220L)
       .setInterpolator(DecelerateInterpolator(1.8f))
       .withEndAction {
         guard.visibility = View.GONE
@@ -2254,6 +2282,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onPause() {
+    FloatingBubbleService.setAppInForeground(false)
     // v3.1.0：切后台/息屏立即通知前端对已解锁的私密暗匣自动落锁
     appWebView?.evaluateJavascript(
       "(function(){ try { window.dispatchEvent(new Event('suji-app-background')); } catch(e){} })()",
@@ -2271,16 +2300,18 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onStop() {
+    FloatingBubbleService.setAppInForeground(false)
     super.onStop()
-    // v3.2.1：仅在退入后台时同步应用级明暗模式给 SystemUI，供下次冷启匹配系统开屏；
-    // 绝不在设置页切换纸色期间实时触发系统 UiModeManager 配置重载。
+    // v3.2.2：同步写入应用级明暗模式给 SystemUI（避免 ui.post 在划卡强杀时丢失），
+    // 供下次冷启匹配系统开屏；绝不在设置页切换纸色期间实时触发系统 UiModeManager 配置重载。
     val savedTheme = FloatingBubbleStore.loadThemePalette(this)
     val persistedOption = FloatingBubbleStore.loadThemeOption(this)
     val effectiveOption = persistedOption ?: if (savedTheme.isDark) "dark" else "light"
-    applyApplicationNightMode(effectiveOption)
+    applyApplicationNightMode(effectiveOption, sync = true)
   }
 
   override fun onResume() {
+    FloatingBubbleService.setAppInForeground(true)
     super.onResume()
     activeInstance = WeakReference(this)
     if (pendingEnableOverlay && FloatingBubbleService.canDrawOverlays(this)) {
@@ -2355,6 +2386,15 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    ui.removeCallbacksAndMessages(null)
+    safetyHide = null
+    pendingColdRelease = null
+    frameGuard?.animate()?.cancel()
+    launchEmblemContainer?.animate()?.cancel()
+    try {
+      appWebView?.removeJavascriptInterface("FloralFrameGuard")
+      appWebView?.removeJavascriptInterface("FloralFloating")
+    } catch (_: Throwable) {}
     super.onDestroy()
     if (activeInstance?.get() === this) {
       activeInstance = null
@@ -2458,6 +2498,7 @@ data class FloatingLocalNote(
   val kind: String,
   val fileName: String,
   val pinned: Boolean = false,
+  val masked: Boolean = false,
 )
 
 data class FloatingLoadedNoteBody(
@@ -2511,6 +2552,7 @@ object FloatingLocalNoteReader {
             kind = obj.optString("kind", "markdown").ifBlank { "markdown" },
             fileName = obj.optString("fileName", ""),
             pinned = obj.optBoolean("pinned", false),
+            masked = privacy == "masked",
           )
         )
       }
@@ -2723,15 +2765,45 @@ object FloatingBubbleStore {
 
   fun loadThemePalette(context: Context): FloatingThemePalette {
     val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val opt = sp.getString(KEY_THEME_OPTION, null)
+    val sysDark =
+      (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    val savedDark = sp.getBoolean(KEY_TH_DARK, sysDark)
+    // 若用户选「跟随系统」（或首次未落盘）且系统已切换日夜，使用与当前系统匹配的默认东方纸色避免开屏反色爆闪
+    if ((opt == null || opt == "system") && savedDark != sysDark) {
+      return if (sysDark) {
+        FloatingThemePalette(
+          paper = Color.parseColor("#191B1D"),
+          paperWarm = Color.parseColor("#222528"),
+          paperDeep = Color.parseColor("#32363B"),
+          ink = Color.parseColor("#E5E7EB"),
+          inkSoft = Color.parseColor("#B4B9C0"),
+          accent = Color.parseColor("#4FAA70"),
+          accentMist = Color.parseColor("#192C21"),
+          isDark = true,
+        )
+      } else {
+        FloatingThemePalette(
+          paper = Color.parseColor("#FAF7F0"),
+          paperWarm = Color.parseColor("#F1ECE0"),
+          paperDeep = Color.parseColor("#E2DAC7"),
+          ink = Color.parseColor("#1A1A18"),
+          inkSoft = Color.parseColor("#3D3D38"),
+          accent = Color.parseColor("#2D5A3D"),
+          accentMist = Color.parseColor("#E3EEE7"),
+          isDark = false,
+        )
+      }
+    }
     return FloatingThemePalette(
-      paper = parseHex(sp.getString(KEY_TH_PAPER, null), Color.parseColor("#FAF7F0")),
-      paperWarm = parseHex(sp.getString(KEY_TH_WARM, null), Color.parseColor("#F1ECE0")),
-      paperDeep = parseHex(sp.getString(KEY_TH_DEEP, null), Color.parseColor("#E2DAC7")),
-      ink = parseHex(sp.getString(KEY_TH_INK, null), Color.parseColor("#1A1A18")),
-      inkSoft = parseHex(sp.getString(KEY_TH_INK_SOFT, null), Color.parseColor("#3D3D38")),
-      accent = parseHex(sp.getString(KEY_TH_ACCENT, null), Color.parseColor("#2D5A3D")),
-      accentMist = parseHex(sp.getString(KEY_TH_MIST, null), Color.parseColor("#E3EEE7")),
-      isDark = sp.getBoolean(KEY_TH_DARK, false),
+      paper = parseHex(sp.getString(KEY_TH_PAPER, null), if (savedDark) Color.parseColor("#191B1D") else Color.parseColor("#FAF7F0")),
+      paperWarm = parseHex(sp.getString(KEY_TH_WARM, null), if (savedDark) Color.parseColor("#222528") else Color.parseColor("#F1ECE0")),
+      paperDeep = parseHex(sp.getString(KEY_TH_DEEP, null), if (savedDark) Color.parseColor("#32363B") else Color.parseColor("#E2DAC7")),
+      ink = parseHex(sp.getString(KEY_TH_INK, null), if (savedDark) Color.parseColor("#E5E7EB") else Color.parseColor("#1A1A18")),
+      inkSoft = parseHex(sp.getString(KEY_TH_INK_SOFT, null), if (savedDark) Color.parseColor("#B4B9C0") else Color.parseColor("#3D3D38")),
+      accent = parseHex(sp.getString(KEY_TH_ACCENT, null), if (savedDark) Color.parseColor("#4FAA70") else Color.parseColor("#2D5A3D")),
+      accentMist = parseHex(sp.getString(KEY_TH_MIST, null), if (savedDark) Color.parseColor("#192C21") else Color.parseColor("#E3EEE7")),
+      isDark = savedDark,
     )
   }
 
@@ -3289,10 +3361,18 @@ class FloatingBubbleService : Service() {
       stopSelf()
       return START_NOT_STICKY
     }
-    val showNow = intent?.getBooleanExtra(EXTRA_SHOW_BUBBLE, true) ?: true
-    ensureBubbleCreated(initialVisible = showNow)
+    // v3.2.2：START_STICKY 系统重建时 intent 为 null，若素记正在前台则绝不闪现悬浮球；
+    // 且当 showNow == false 时延迟至切出应用时再 wm.addView，从物理上消灭冷启悬浮球闪现。
+    val showNow = if (intent == null) {
+      !isAppInForeground
+    } else {
+      intent.getBooleanExtra(EXTRA_SHOW_BUBBLE, true) && !isAppInForeground
+    }
     if (showNow) {
+      ensureBubbleCreated(initialVisible = true)
       applyBubbleVisibility(true)
+    } else {
+      applyBubbleVisibility(false)
     }
     return START_STICKY
   }
@@ -3434,25 +3514,40 @@ class FloatingBubbleService : Service() {
       WindowManager.LayoutParams.TYPE_PHONE
     }
 
+  private fun onAccentTextColor(accent: Int): Int {
+    val lum = (0.299f * Color.red(accent) + 0.587f * Color.green(accent) + 0.114f * Color.blue(accent)) / 255f
+    return if (lum > 0.62f) Color.parseColor("#181A18") else Color.WHITE
+  }
+
   private fun applyBubbleVisibility(visible: Boolean) {
-    ui.post {
+    val task = Runnable {
       if (!visible) {
         dismissQuickMenu()
         dismissFloatingCard(restoreBubble = false)
         dismissQuickVoicePill(restoreBubble = false)
-      }
-      val v = bubbleView ?: return@post
-      if (visible) {
-        if (floatingCardView == null && quickVoicePillView == null) {
-          v.visibility = View.VISIBLE
-          v.alpha = 1f
-          scheduleIdleDim()
-        }
-      } else {
         cancelIdleDim()
         hideTrashZone()
-        v.visibility = View.GONE
+        bubbleView?.let { v ->
+          v.visibility = View.GONE
+          v.alpha = 0f
+        }
+        return@Runnable
       }
+      if (isAppInForeground) return@Runnable
+      if (bubbleView == null) {
+        ensureBubbleCreated(initialVisible = true)
+      }
+      val v = bubbleView ?: return@Runnable
+      if (floatingCardView == null && quickVoicePillView == null) {
+        v.visibility = View.VISIBLE
+        v.alpha = 1f
+        scheduleIdleDim()
+      }
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      task.run()
+    } else {
+      ui.post(task)
     }
   }
 
@@ -3610,6 +3705,7 @@ class FloatingBubbleService : Service() {
       scaleY = 0.92f
     }
 
+    val onAccentFg = onAccentTextColor(th.accent)
     fun makeMenuItem(icon: String, label: String, highlight: Boolean, iconSizeSp: Float = 14f, onClick: () -> Unit): View {
       return LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -3624,7 +3720,7 @@ class FloatingBubbleService : Service() {
           text = icon
           setTextSize(TypedValue.COMPLEX_UNIT_SP, iconSizeSp)
           if (iconSizeSp > 14.5f) {
-            setTextColor(if (highlight) Color.WHITE else th.accent)
+            setTextColor(if (highlight) onAccentFg else th.accent)
             typeface = Typeface.DEFAULT_BOLD
           }
           gravity = Gravity.CENTER
@@ -3633,7 +3729,7 @@ class FloatingBubbleService : Service() {
         addView(iconView, LinearLayout.LayoutParams(dp(24f), LinearLayout.LayoutParams.WRAP_CONTENT))
         addView(TextView(context).apply {
           text = label
-          setTextColor(if (highlight) Color.WHITE else th.ink)
+          setTextColor(if (highlight) onAccentFg else th.ink)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
           typeface = Typeface.DEFAULT_BOLD
           setPadding(dp(6f), 0, 0, 0)
@@ -4656,9 +4752,10 @@ class FloatingBubbleService : Service() {
       rightMargin = dp(4f)
     })
 
+    val onAccentFg = onAccentTextColor(th.accent)
     val saveBtn = TextView(this).apply {
       text = "保存笔记"
-      setTextColor(Color.WHITE)
+      setTextColor(onAccentFg)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.DEFAULT_BOLD
       setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
@@ -4753,12 +4850,12 @@ class FloatingBubbleService : Service() {
     }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     listFooterRow.addView(TextView(this).apply {
       text = "+ 新建笔记"
-      setTextColor(Color.WHITE)
+      setTextColor(onAccentFg)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       typeface = Typeface.DEFAULT_BOLD
       setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#2D5A3D"))
+        setColor(th.accent)
         cornerRadius = dp(99f).toFloat()
       }
       setOnClickListener { startFreshNoteInCard() }
@@ -4916,21 +5013,28 @@ class FloatingBubbleService : Service() {
 
   private fun openExistingNoteInCard(note: FloatingLocalNote) {
     if (isRecordingAudio) stopVoiceRecording(save = true)
-    val loaded = FloatingLocalNoteReader.readNoteBody(this, note)
     editingNoteId = note.id
     draftTitle = note.title
     draftImages.clear()
     draftAudios.clear()
-    if (loaded.hasEmbeddedMedia) {
+    if (note.masked) {
       editingUpdateMode = "append"
-      editingExistingPreview = loaded.plainText
-      editingExistingMediaCount = loaded.mediaCount
+      editingExistingPreview = "🔒 防窥笔记已遮蔽原文，可安全追加记录"
+      editingExistingMediaCount = 0
       draftBody = ""
     } else {
-      editingUpdateMode = "replace"
-      editingExistingPreview = ""
-      editingExistingMediaCount = 0
-      draftBody = loaded.plainText
+      val loaded = FloatingLocalNoteReader.readNoteBody(this, note)
+      if (loaded.hasEmbeddedMedia) {
+        editingUpdateMode = "append"
+        editingExistingPreview = loaded.plainText
+        editingExistingMediaCount = loaded.mediaCount
+        draftBody = ""
+      } else {
+        editingUpdateMode = "replace"
+        editingExistingPreview = ""
+        editingExistingMediaCount = 0
+        draftBody = loaded.plainText
+      }
     }
     cardTitleInput?.setText(draftTitle)
     cardBodyInput?.setText(draftBody)
@@ -4950,11 +5054,13 @@ class FloatingBubbleService : Service() {
       cachedLocalNotes
     } else {
       cachedLocalNotes.filter { note ->
-        val metaHaystack = (note.title + " " + note.preview + " " + note.category)
+        val metaHaystack = (note.title + " " + (if (note.masked) "" else note.preview) + " " + note.category)
           .replace("\\u3000", " ")
           .lowercase(Locale.getDefault())
         if (terms.all { metaHaystack.contains(it) }) {
           true
+        } else if (note.masked) {
+          false
         } else {
           val body = cachedNotePlainBodies.getOrPut(note.id) {
             FloatingLocalNoteReader.readNoteBody(this, note).plainText
@@ -5176,28 +5282,29 @@ class FloatingBubbleService : Service() {
       )
     }
 
+    val audioTh = FloatingBubbleStore.loadThemePalette(this)
     for ((idx, path) in draftAudios.toList().withIndex()) {
       val chip = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(10f), dp(6f), dp(8f), dp(6f))
         background = GradientDrawable().apply {
-          setColor(Color.parseColor("#E9EFEA"))
+          setColor(audioTh.accentMist)
           cornerRadius = dp(12f).toFloat()
-          setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#D1DFD5"))
+          setStroke(dp(1f).coerceAtLeast(1), audioTh.paperDeep)
         }
       }
       val name = File(path).name
       val label = if (name.startsWith("float_rec_")) "🎙️ 录音 \${idx + 1}" else "🎵 \${name.take(12)}"
       chip.addView(TextView(this).apply {
         text = label
-        setTextColor(Color.parseColor("#2D5A3D"))
+        setTextColor(audioTh.accent)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         typeface = Typeface.DEFAULT_BOLD
       })
       chip.addView(TextView(this).apply {
         text = " ×"
-        setTextColor(Color.parseColor("#8A8A80"))
+        setTextColor(audioTh.inkSoft)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         setPadding(dp(4f), 0, 0, 0)
         setOnClickListener {
@@ -5408,6 +5515,7 @@ class FloatingBubbleService : Service() {
   }
 
   override fun onDestroy() {
+    ui.removeCallbacksAndMessages(null)
     if (activeService?.get() === this) {
       activeService = null
     }
@@ -5436,6 +5544,17 @@ class FloatingBubbleService : Service() {
 
     @Volatile
     private var activeService: WeakReference<FloatingBubbleService>? = null
+
+    @Volatile
+    var isAppInForeground: Boolean = false
+      private set
+
+    fun setAppInForeground(inFg: Boolean) {
+      isAppInForeground = inFg
+      if (inFg) {
+        activeService?.get()?.applyBubbleVisibility(false)
+      }
+    }
 
     fun canDrawOverlays(context: Context): Boolean =
       Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)

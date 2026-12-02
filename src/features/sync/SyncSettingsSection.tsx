@@ -535,13 +535,15 @@ export function SyncSettingsSection({ active = true }: { active?: boolean }) {
       <div className="rounded-lg border border-paper-deep/35 bg-paper-warm/30 px-2.5 py-2 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-medium text-ink-soft">添加新设备（首次配对）</span>
-          <button
-            type="button"
-            onClick={() => setShowPairBox((v) => !v)}
-            className="text-[10px] text-bamboo hover:underline cursor-pointer"
-          >
-            {showPairBox || peers.length === 0 ? "收起" : "展开配对"}
-          </button>
+          {peers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowPairBox((v) => !v)}
+              className="text-[10px] text-bamboo hover:underline cursor-pointer"
+            >
+              {showPairBox ? "收起" : "展开配对"}
+            </button>
+          )}
         </div>
 
         {(showPairBox || peers.length === 0) && (

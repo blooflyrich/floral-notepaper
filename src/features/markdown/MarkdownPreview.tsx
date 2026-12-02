@@ -58,7 +58,7 @@ function CodeBlock({ children, language }: { children: React.ReactNode; language
       <button
         type="button"
         onClick={handleCopy}
-        className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-mono bg-paper-deep/30 text-ink-ghost opacity-0 group-hover:opacity-100 hover:bg-paper-deep/50 hover:text-ink-soft transition-all cursor-pointer"
+        className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-mono bg-paper-deep/35 text-ink-faint opacity-100 md:opacity-0 md:group-hover:opacity-100 hover:bg-paper-deep/55 hover:text-ink-soft transition-all cursor-pointer"
       >
         {copied
           ? t("markdown.copied", { defaultValue: "已复制" })

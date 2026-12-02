@@ -156,7 +156,7 @@ impl SyncDataStore for FsSyncStore {
     }
 
     async fn save_state(&self, state: &SyncState) -> Result<(), SyncError> {
-        Ok(self.state_store.save(state)?)
+        Ok(self.state_store.save_preserving_newer_tombstones(state)?)
     }
 
     async fn disk_doc_ids(&self) -> Result<BTreeSet<String>, SyncError> {

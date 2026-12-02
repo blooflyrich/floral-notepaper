@@ -6,12 +6,18 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 
 use uuid::Uuid;
 
 use crate::data::error::DataError;
 use crate::data::model::{DocState, StateDiff, SyncState, SYNC_STATE_VERSION};
+
+fn state_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 /// 状态表存储（对应 sync-state.json）。
 pub struct SyncStateStore {
@@ -30,30 +36,93 @@ impl SyncStateStore {
     /// 读取状态表；文件不存在时生成设备 UUID 并初始化落盘。
     /// 若文件里 deviceId 为空，自愈补一个（脏状态不往外传播）。
     pub fn load_or_init(&self) -> Result<SyncState, DataError> {
+        let _guard = state_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        self.load_or_init_unlocked()
+    }
+
+    fn load_or_init_unlocked(&self) -> Result<SyncState, DataError> {
         if !self.path.exists() {
             let state = SyncState::new(Uuid::new_v4().to_string());
-            self.save(&state)?;
+            self.save_unlocked(&state)?;
             return Ok(state);
         }
         let bytes = fs::read(&self.path)?;
         let mut state: SyncState = serde_json::from_slice(&bytes)?;
         if state.device_id.trim().is_empty() {
             state.device_id = Uuid::new_v4().to_string();
-            self.save(&state)?;
+            self.save_unlocked(&state)?;
         }
         state.version = SYNC_STATE_VERSION;
         Ok(state)
     }
 
-    /// 原子写入（临时文件 + rename），避免写一半导致状态表损坏。
+    /// 原子写入（独立唯一临时文件 + rename），避免并发写互相踩踏损坏状态表。
     pub fn save(&self, state: &SyncState) -> Result<(), DataError> {
+        let _guard = state_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        self.save_unlocked(state)
+    }
+
+    /// 在进程互斥锁下执行「读-改-写」，供显式墓碑登记等并发路径安全使用。
+    pub fn update_atomic<F>(&self, mutate: F) -> Result<SyncState, DataError>
+    where
+        F: FnOnce(&mut SyncState),
+    {
+        let _guard = state_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.load_or_init_unlocked()?;
+        mutate(&mut state);
+        self.save_unlocked(&state)?;
+        Ok(state)
+    }
+
+    /// 保存同步状态并保留磁盘上并发写入的更新墓碑（防止同步 commit_merge 覆盖用户刚刚彻底删除的笔记墓碑）。
+    pub fn save_preserving_newer_tombstones(&self, state: &SyncState) -> Result<(), DataError> {
+        let _guard = state_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut merged = state.clone();
+        if self.path.exists() {
+            if let Ok(bytes) = fs::read(&self.path) {
+                if let Ok(on_disk) = serde_json::from_slice::<SyncState>(&bytes) {
+                    for (doc_id, disk_doc) in on_disk.docs {
+                        if !disk_doc.deleted {
+                            continue;
+                        }
+                        let should_preserve = match merged.docs.get(&doc_id) {
+                            None => true,
+                            Some(cur) if !cur.deleted => {
+                                disk_doc.deleted_at.unwrap_or(disk_doc.updated_at) >= cur.updated_at
+                            }
+                            Some(cur) => {
+                                disk_doc.deleted_at.unwrap_or(0) > cur.deleted_at.unwrap_or(0)
+                            }
+                        };
+                        if should_preserve {
+                            merged.docs.insert(doc_id, disk_doc);
+                        }
+                    }
+                }
+            }
+        }
+        self.save_unlocked(&merged)
+    }
+
+    fn save_unlocked(&self, state: &SyncState) -> Result<(), DataError> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let temp_path = self.path.with_extension("json.tmp");
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("state.json");
+        let temp_path = self.path.with_file_name(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
         let bytes = serde_json::to_vec_pretty(state)?;
-        fs::write(&temp_path, bytes)?;
-        fs::rename(&temp_path, &self.path)?;
+        if let Err(err) = fs::write(&temp_path, bytes).and_then(|_| fs::rename(&temp_path, &self.path)) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(err.into());
+        }
         Ok(())
     }
 

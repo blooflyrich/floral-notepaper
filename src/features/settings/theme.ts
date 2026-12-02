@@ -129,6 +129,8 @@ const MONET_CSS_VAR_NAMES = [
   "--color-bamboo",
   "--color-bamboo-light",
   "--color-bamboo-mist",
+  "--color-bamboo-glow",
+  "--color-stone",
   "--color-cloud",
 ] as const;
 
@@ -267,7 +269,10 @@ export function applyTheme(
 
   // 写入或清理「彩笺莫奈」动态 CSS 变量，并为全部 6 套纸色同步液态玻璃棱镜折射三色。
   if (resolvedPaper === "monet") {
-    const p = buildOrientalMonetPalette(getCachedMonetSeedHex(), resolvedMode);
+    const seed = getCachedMonetSeedHex();
+    const p = buildOrientalMonetPalette(seed, resolvedMode);
+    const pLight = resolvedMode === "light" ? p : buildOrientalMonetPalette(seed, "light");
+    const pDark = resolvedMode === "dark" ? p : buildOrientalMonetPalette(seed, "dark");
     root.style.setProperty("--color-paper", p.paper);
     root.style.setProperty("--color-paper-warm", p.paperWarm);
     root.style.setProperty("--color-paper-deep", p.paperDeep);
@@ -278,12 +283,16 @@ export function applyTheme(
     root.style.setProperty("--color-bamboo", p.bamboo);
     root.style.setProperty("--color-bamboo-light", p.bambooLight);
     root.style.setProperty("--color-bamboo-mist", p.bambooMist);
+    root.style.setProperty("--color-bamboo-glow", p.bambooGlow);
+    root.style.setProperty("--color-stone", p.stone);
     root.style.setProperty("--color-cloud", p.cloud);
     root.style.setProperty("--suji-accent-rgb", p.accentRgb);
     root.style.setProperty("--suji-prism-warm-rgb", p.prismWarmRgb);
     root.style.setProperty("--suji-prism-cool-rgb", p.prismCoolRgb);
     try {
       localStorage.setItem("suji-monet-paper-hex", p.paper);
+      localStorage.setItem("suji-monet-paper-hex-light", pLight.paper);
+      localStorage.setItem("suji-monet-paper-hex-dark", pDark.paper);
     } catch {
       // 忽略异常
     }

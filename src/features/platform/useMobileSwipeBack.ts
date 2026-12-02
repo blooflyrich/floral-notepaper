@@ -33,6 +33,7 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
     let lastX = 0;
     let startTime = 0;
     let finishTimer: number | null = null;
+    let closingOut = false;
 
     const clearStyles = () => {
       panel.removeAttribute("data-swiping");
@@ -131,6 +132,7 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
       animating = true;
       if (shouldClose) {
         const sign = dx < 0 ? -1 : 1;
+        closingOut = true;
         panel.style.transition =
           "transform 185ms cubic-bezier(0.22, 1, 0.36, 1), opacity 175ms ease-out";
         panel.style.transform = `translate3d(${sign * 100}%, 0, 0)`;
@@ -143,8 +145,10 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
             document.activeElement.blur();
           }
           onCloseRef.current();
+          // 等待 React 把关闭态类名（opacity-0）提交后再清内联样式，避免面板在退场尾帧突然闪回
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
+              closingOut = false;
               clearStyles();
             });
           });
@@ -173,7 +177,10 @@ export function useMobileSwipeBack({ enabled, panelRef, onClose }: UseMobileSwip
       panel.removeEventListener("touchmove", onTouchMove);
       panel.removeEventListener("touchend", finishSwipe);
       panel.removeEventListener("touchcancel", finishSwipe);
-      clearStyles();
+      // 若正在由滑出退场触发关闭（closingOut === true），把 clearStyles 留给上述 2-rAF 收口，绝不提前打回原点造成闪现
+      if (!closingOut) {
+        clearStyles();
+      }
     };
   }, [enabled, panelRef]);
 }

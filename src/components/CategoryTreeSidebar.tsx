@@ -497,7 +497,7 @@ export const NoteListCard = memo(function NoteListCard({
             onSwipeOpenChange?.(null);
             onRequestMoveCategory?.(note.id);
           }}
-          className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-lg bg-[#b48322] text-cloud text-[10.5px] font-body cursor-pointer"
+          className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-lg bg-[#b48322] text-white text-[10.5px] font-body cursor-pointer"
         >
           <svg
             width="13"
@@ -520,7 +520,7 @@ export const NoteListCard = memo(function NoteListCard({
             onSwipeOpenChange?.(null);
             onRequestDelete?.(note.id);
           }}
-          className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-lg bg-[#c94a3d] text-cloud text-[10.5px] font-body cursor-pointer"
+          className="flex-1 flex flex-col items-center justify-center gap-0.5 rounded-lg bg-[#c94a3d] text-white text-[10.5px] font-body cursor-pointer"
         >
           <svg
             width="13"

@@ -14,6 +14,8 @@ export interface OrientalMonetPalette {
   bamboo: string;
   bambooLight: string;
   bambooMist: string;
+  bambooGlow: string;
+  stone: string;
   cloud: string;
   /** 供液态玻璃焦散、边沿折射与暗匣氛围使用的 "r, g, b" 字符串 */
   accentRgb: string;
@@ -25,22 +27,23 @@ export interface OrientalMonetPalette {
 export interface DesignerMonetPreset {
   id: string;
   name: string;
+  subtitle: string;
   hex: string;
 }
 
-/** v3.2.1：8 款流行高级设计师精选莫奈主色（Pantone / Apple 钛金属 / 莫兰迪东方低饱和色盘）。 */
+/** v3.2.2：8 款画廊级低饱和东方矿物色谱（无截断二字雅名，深浅纸色均温润耐看）。 */
 export const DESIGNER_MONET_PRESETS: readonly DesignerMonetPreset[] = [
-  { id: "mocha", name: "摩卡慕斯", hex: "#8b6f5c" },
-  { id: "slate-blue", name: "远山黛", hex: "#547696" },
-  { id: "sage", name: "鼠尾草", hex: "#668572" },
-  { id: "terracotta", name: "赤陶红", hex: "#b56a54" },
-  { id: "dusty-rose", name: "烟熏玫瑰", hex: "#a46877" },
-  { id: "wisteria", name: "暮色紫藤", hex: "#7a6d9b" },
-  { id: "desert-gold", name: "沙漠鎏金", hex: "#a68856" },
-  { id: "graphite", name: "钛空石墨", hex: "#5e5e5f" },
+  { id: "mist-pine", name: "松雾", subtitle: "清雅苔绿", hex: "#627868" },
+  { id: "slate-blue", name: "远山", subtitle: "雾岚黛蓝", hex: "#56728c" },
+  { id: "mocha", name: "摩卡", subtitle: "温润暖棕", hex: "#8c6d58" },
+  { id: "terracotta", name: "陶土", subtitle: "窑变赤陶", hex: "#a86452" },
+  { id: "smoked-plum", name: "烟梅", subtitle: "柔雾蔷薇", hex: "#9e6978" },
+  { id: "wisteria", name: "暮岚", subtitle: "静谧紫藤", hex: "#776b94" },
+  { id: "amber", name: "琥珀", subtitle: "檀香鎏金", hex: "#a18452" },
+  { id: "graphite", name: "钛墨", subtitle: "极简石墨", hex: "#5e6268" },
 ] as const;
 
-const DEFAULT_SEED_HEX = "#547696";
+const DEFAULT_SEED_HEX = "#56728c";
 const STORAGE_KEY = "suji-monet-seed-hex";
 const MANUAL_STORAGE_KEY = "suji-monet-manual-seed-hex";
 
@@ -113,9 +116,13 @@ export function hslToRgb(h: number, s: number, l: number): [number, number, numb
   ];
 }
 
-function hslHex(h: number, s: number, l: number): string {
+export function hslToHex(h: number, s: number, l: number): string {
   const [r, g, b] = hslToRgb(h, s, l);
   return rgbToHex(r, g, b);
+}
+
+function hslHex(h: number, s: number, l: number): string {
+  return hslToHex(h, s, l);
 }
 
 function hslRgbStr(h: number, s: number, l: number): string {
@@ -156,6 +163,8 @@ export function buildOrientalMonetPalette(
         bamboo: hslHex(neutralH, 8, 72.0),
         bambooLight: hslHex(neutralH, 8, 80.0),
         bambooMist: hslHex(neutralH, 6, 20.0),
+        bambooGlow: hslHex(neutralH, 7, 26.0),
+        stone: hslHex(neutralH, 4, 58.0),
         cloud: hslHex(neutralH, 4, 9.2),
         accentRgb: hslRgbStr(neutralH, 10, 68),
         prismWarmRgb: hslRgbStr(36, 12, 64),
@@ -175,6 +184,8 @@ export function buildOrientalMonetPalette(
       bamboo: hslHex(neutralH, 9, 31.0),
       bambooLight: hslHex(neutralH, 8, 40.0),
       bambooMist: hslHex(neutralH, 6, 90.5),
+      bambooGlow: hslHex(neutralH, 8, 84.0),
+      stone: hslHex(neutralH, 4, 44.0),
       cloud: hslHex(neutralH, 3, 99.4),
       accentRgb: hslRgbStr(neutralH, 10, 46),
       prismWarmRgb: hslRgbStr(34, 14, 54),
@@ -208,6 +219,8 @@ export function buildOrientalMonetPalette(
       bamboo: hslHex(effectiveH, accentS, 65),
       bambooLight: hslHex(effectiveH, clamp(accentS + 4, 32, 60), 74),
       bambooMist: hslHex(effectiveH, clamp(effectiveS * 0.4, 14, 28), 19.5),
+      bambooGlow: hslHex(effectiveH, clamp(effectiveS * 0.45, 16, 32), 25.5),
+      stone: hslHex(effectiveH, clamp(paperS * 0.55, 5, 12), 57.0),
       cloud: hslHex(effectiveH, clamp(paperS * 0.9, 7, 15), 9.6),
       accentRgb: hslRgbStr(effectiveH, clamp(accentS + 8, 34, 62), 64),
       prismWarmRgb: hslRgbStr(prismWarmH, clamp(accentS + 6, 30, 56), 62),
@@ -230,6 +243,8 @@ export function buildOrientalMonetPalette(
     bamboo: hslHex(effectiveH, accentS, accentLightL),
     bambooLight: hslHex(effectiveH, clamp(accentS - 2, 24, 50), accentLightL + 8),
     bambooMist: hslHex(effectiveH, clamp(effectiveS * 0.48, 18, 36), 90.2),
+    bambooGlow: hslHex(effectiveH, clamp(effectiveS * 0.52, 20, 40), 84.5),
+    stone: hslHex(effectiveH, clamp(paperS * 0.5, 6, 13), 42.0),
     cloud: hslHex(effectiveH, clamp(paperS * 0.6, 6, 14), 99.2),
     accentRgb: hslRgbStr(effectiveH, clamp(accentS + 10, 32, 58), 45),
     prismWarmRgb: hslRgbStr(prismWarmH, clamp(accentS + 8, 30, 54), 50),

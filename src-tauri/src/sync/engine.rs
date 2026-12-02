@@ -770,10 +770,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             let hi_meta = hi.map(|p| p.meta.clone()).unwrap_or_default();
             let lo_wins = NoteSyncMeta::a_wins(&lo_meta, lo_id, &hi_meta, hi_id);
             let mut winner_meta = if lo_wins { lo_meta.clone() } else { hi_meta.clone() };
-            // v1.3.0：存量数据里手机端 category 全为空（旧版同步刻意不改分类）。
-            // 空分类不能覆盖非空分类，否则一轮同步就会把 PC 的多级分类清空。
-            // 两端用同一条规则裁决，结果确定性一致。
-            if winner_meta.category.is_empty() {
+            // 仅当胜出方缺少元数据时间戳（极旧存量端未携带 category）时才保留对方分类；
+            // 现代两端按 updated_at LWW 正常裁决，允许把已分类笔记显式移回「未分类」。
+            if winner_meta.category.is_empty() && winner_meta.updated_at == 0 {
                 let other = if lo_wins { &hi_meta } else { &lo_meta };
                 if !other.category.is_empty() {
                     winner_meta.category = other.category.clone();

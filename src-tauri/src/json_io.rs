@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+use uuid::Uuid;
 
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
@@ -13,18 +14,24 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), App
     }
 
     let temp_path = temporary_json_path(path);
-    let mut temp_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&temp_path)?;
-    serde_json::to_writer_pretty(&mut temp_file, value)?;
-    temp_file.write_all(b"\n")?;
-    temp_file.sync_all()?;
-    drop(temp_file);
-    fs::rename(&temp_path, path)?;
-    sync_parent_dir(path)?;
-    Ok(())
+    let write_result = (|| -> Result<(), AppError> {
+        let mut temp_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&temp_path)?;
+        serde_json::to_writer_pretty(&mut temp_file, value)?;
+        temp_file.write_all(b"\n")?;
+        temp_file.sync_all()?;
+        drop(temp_file);
+        fs::rename(&temp_path, path)?;
+        sync_parent_dir(path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    write_result
 }
 
 fn temporary_json_path(path: &Path) -> PathBuf {
@@ -32,7 +39,9 @@ fn temporary_json_path(path: &Path) -> PathBuf {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("state.json");
-    path.with_file_name(format!("{file_name}.tmp"))
+    let pid = std::process::id();
+    let nonce = Uuid::new_v4().simple();
+    path.with_file_name(format!(".{file_name}.{pid}.{nonce}.tmp"))
 }
 
 #[cfg(not(target_os = "windows"))]

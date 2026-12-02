@@ -16,6 +16,8 @@ import { displayPreview, getDisplayTitle } from "../features/notes/noteUtils";
 interface TrashPanelProps {
   onClose: () => void;
   onChanged?: () => void;
+  /** 仅在私密暗匣已解锁时才在回收站展示暗匣删除笔记，防止锁屏/常驻列表泄漏暗匣标题。 */
+  vaultOpen?: boolean;
 }
 
 function formatDeletedAt(value: number | null | undefined): string {
@@ -32,7 +34,7 @@ function formatDeletedAt(value: number | null | undefined): string {
 }
 
 /** v1.3.0 / v1.5.3 回收站：支持单条恢复/彻底删除、多选批量恢复/彻底删除、以及一键清空回收站。 */
-export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
+export function TrashPanel({ onClose, onChanged, vaultOpen = false }: TrashPanelProps) {
   const { t } = useTranslation();
   const [items, setItems] = useState<NoteMetadata[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,7 +48,8 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
 
   const reload = useCallback(async () => {
     try {
-      const next = await listTrashNotes();
+      const raw = await listTrashNotes();
+      const next = vaultOpen ? raw : raw.filter((n) => n.privacy !== "vault");
       setItems(next);
       setSelectedIds((prev) => {
         if (prev.size === 0) return prev;
@@ -64,7 +67,7 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [vaultOpen]);
 
   useEffect(() => {
     void reload();
@@ -193,7 +196,7 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
                     setConfirmPurgeId(null);
                     setConfirmMode((m) => (m === "empty" ? "none" : "empty"));
                   }}
-                  className="px-2.5 h-7 rounded-lg text-[11.5px] text-red-600 hover:bg-red-50 border border-red-200/70 transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-2.5 h-7 rounded-lg text-[11.5px] text-red-500 hover:bg-danger-bg border border-red-500/30 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {t("main.trash.emptyAll", { defaultValue: "清空回收站" })}
                 </button>
@@ -204,8 +207,8 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
       </div>
 
       {confirmMode === "empty" && items.length > 0 && (
-        <div className="mx-3 mt-2.5 px-3 py-2.5 rounded-xl bg-red-50/90 border border-red-200/70 flex flex-wrap items-center gap-2 shrink-0">
-          <span className="text-[12px] text-red-700 mr-auto">
+        <div className="mx-3 mt-2.5 px-3 py-2.5 rounded-xl bg-danger-bg border border-red-500/30 flex flex-wrap items-center gap-2 shrink-0">
+          <span className="text-[12px] text-red-500 mr-auto">
             {t("main.trash.emptyAllConfirm", {
               count: items.length,
               defaultValue: "确定彻底清空全部 {{count}} 篇笔记？删除后无法恢复。",
@@ -269,8 +272,8 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
             </button>
           </div>
           {confirmMode === "batchPurge" && selectedIds.size > 0 && (
-            <div className="w-full mt-1 pt-2 border-t border-red-200/60 flex items-center justify-end gap-2">
-              <span className="mr-auto text-[11.5px] text-red-600">
+            <div className="w-full mt-1 pt-2 border-t border-red-500/25 flex items-center justify-end gap-2">
+              <span className="mr-auto text-[11.5px] text-red-500">
                 {t("main.trash.batchPurgeConfirm", {
                   count: selectedIds.size,
                   defaultValue: "确定彻底删除所选 {{count}} 篇笔记？删除后无法恢复。",
@@ -304,7 +307,7 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
       </div>
 
       {error ? (
-        <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-red-50 text-[12px] text-red-700">{error}</div>
+        <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-danger-bg border border-red-500/25 text-[12px] text-red-500">{error}</div>
       ) : null}
 
       <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
@@ -348,8 +351,10 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
                         {getDisplayTitle(note)}
                       </div>
                       <div className="mt-0.5 text-[11px] text-ink-ghost truncate">
-                        {displayPreview(note.preview) ||
-                          t("common.blankNote", { defaultValue: "空白笔记" })}
+                        {note.privacy === "masked"
+                          ? "🔒 防窥内容已隐藏"
+                          : displayPreview(note.preview) ||
+                            t("common.blankNote", { defaultValue: "空白笔记" })}
                       </div>
                       <div className="mt-1 flex items-center gap-2 text-[10px] font-mono text-ink-ghost/80">
                         <span>{formatDeletedAt(note.deletedAt)}</span>
@@ -361,7 +366,7 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
                   {!selectMode &&
                     (confirmPurgeId === note.id ? (
                       <div className="mt-2 flex items-center justify-end gap-2">
-                        <span className="mr-auto text-[11px] text-red-600">
+                        <span className="mr-auto text-[11px] text-red-500">
                           {t("main.trash.purgeConfirm", { defaultValue: "彻底删除后无法恢复" })}
                         </span>
                         <button
@@ -394,7 +399,7 @@ export function TrashPanel({ onClose, onChanged }: TrashPanelProps) {
                           type="button"
                           disabled={busyId === note.id || batchBusy}
                           onClick={() => setConfirmPurgeId(note.id)}
-                          className="px-2.5 py-1 rounded-lg text-[11px] text-red-600 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg text-[11px] text-red-500 hover:bg-danger-bg disabled:opacity-50 cursor-pointer"
                         >
                           {t("main.trash.purge", { defaultValue: "彻底删除" })}
                         </button>
