@@ -14,11 +14,11 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
 use chrono::Utc;
-use tauri::Emitter;
 
 use crate::data::model::{AttachmentMeta, NoteSyncMeta, SyncState};
 use crate::data::state::{apply_local_change, SyncStateStore};
@@ -31,7 +31,7 @@ pub struct FsSyncStore {
     state_store: SyncStateStore,
     note_store: NoteStore,
     /// 合并结果落盘后通知 UI 刷新笔记列表（单测里为 None）。
-    app: Option<tauri::AppHandle>,
+    on_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl FsSyncStore {
@@ -43,12 +43,12 @@ impl FsSyncStore {
             sync_dir,
             state_store,
             note_store,
-            app: None,
+            on_change: None,
         }
     }
 
-    pub fn with_app(mut self, app: tauri::AppHandle) -> Self {
-        self.app = Some(app);
+    pub fn with_on_change(mut self, callback: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_change = Some(callback);
         self
     }
 
@@ -64,8 +64,8 @@ impl FsSyncStore {
     }
 
     fn notify_ui(&self) {
-        if let Some(app) = &self.app {
-            let _ = app.emit("notes-changed", ());
+        if let Some(cb) = &self.on_change {
+            cb();
         }
     }
 
@@ -425,8 +425,12 @@ mod tests {
         assert_eq!(store.note_store.sync_read("n-2").unwrap().as_deref(), Some("来自对端"));
         assert_eq!(store.note_store.sync_snapshot().unwrap().len(), 2);
 
-        // 删除后磁盘集合为空，交给 self_heal 转墓碑传播删除。
+        // 删除后该文档从磁盘移除；再删掉 n-1 后磁盘集合为空。
         store.delete_note("n-2").await.unwrap();
+        let remaining = store.disk_doc_ids().await.unwrap();
+        assert!(!remaining.contains("n-2"));
+        assert_eq!(remaining.len(), 1);
+        store.delete_note("n-1").await.unwrap();
         assert!(store.disk_doc_ids().await.unwrap().is_empty());
         let _ = fs::remove_dir_all(dir);
     }

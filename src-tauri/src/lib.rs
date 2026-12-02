@@ -1,13 +1,10 @@
-pub mod app_log;
-pub mod data;
-pub mod json_io;
-pub mod locales;
-pub mod services;
-// 同步三层架构：数据层(data) 已在 M2 完成；传输层与编排层在 M3 新增。
-// 三层均不依赖桌面专属 API，Windows 与 Android 通用。
-pub mod sync;
+pub use suji_core::{app_log, data, json_io, locales, services, sync, transport};
 pub mod sync_app;
-pub mod transport;
+
+/// 将 `tauri::Error` 转为共享 `AppError`（避免在跨 crate 处违反 Rust 孤儿规则）。
+pub(crate) fn tauri_err(error: tauri::Error) -> services::notes::AppError {
+    services::notes::AppError::new("tauri", error.to_string())
+}
 
 // 桌面专属模块：托盘/全局快捷键/多窗口/自动更新在 Android 上不编译。
 #[cfg(not(target_os = "android"))]
@@ -159,30 +156,12 @@ fn notify_sync_of_local_change(app: &AppHandle) {
     }
 }
 
-/// 显式记录本地删除墓碑：同步层据此把删除传播到对端。
-/// 不依赖「文件消失」反推删除，避免并发写入或迁移场景下的误删扩散。
 fn record_local_deletion(store: &crate::services::notes::NoteStore, id: &str) {
-    record_local_deletions(store, &[id.to_string()]);
+    suji_core::record_local_deletion(store, id);
 }
 
-/// 批量原子写入删除墓碑：一次读写 `sync/state.json`，避免清空回收站时多次写盘与后台同步竞态。
 fn record_local_deletions(store: &crate::services::notes::NoteStore, ids: &[String]) {
-    if ids.is_empty() {
-        return;
-    }
-    use crate::data::state::{mark_deleted, SyncStateStore};
-    let state_store = SyncStateStore::new(store.data_dir().join("sync").join("state.json"));
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let _ = state_store.update_atomic(|state| {
-        // +2 留出一轮完整同步窗口，配合 30 天墓碑最小保留期彻底杜绝多端复活。
-        let clock = state.watermarks.values().copied().max().unwrap_or(0) + 2;
-        for id in ids {
-            mark_deleted(state, id, now, clock, "");
-        }
-    });
+    suji_core::record_local_deletions(store, ids);
 }
 
 #[tauri::command]
@@ -950,12 +929,14 @@ fn start_window_drag_with_offset(
     dx: f64,
     dy: f64,
 ) -> Result<(), AppError> {
-    let scale = window.scale_factor()?;
-    let pos = window.outer_position()?;
+    let scale = window.scale_factor().map_err(tauri_err)?;
+    let pos = window.outer_position().map_err(tauri_err)?;
     let next_x = pos.x + (dx * scale).round() as i32;
     let next_y = pos.y + (dy * scale).round() as i32;
-    window.set_position(tauri::PhysicalPosition::new(next_x, next_y))?;
-    window.start_dragging()?;
+    window
+        .set_position(tauri::PhysicalPosition::new(next_x, next_y))
+        .map_err(tauri_err)?;
+    window.start_dragging().map_err(tauri_err)?;
     Ok(())
 }
 

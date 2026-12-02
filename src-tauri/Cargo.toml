@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/suji-core", "crates/suji-android"]
+resolver = "2"
+
 [package]
 name = "suji"
 version = "3.2.2"
@@ -25,6 +29,7 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 
 [dependencies]
+suji-core = { path = "crates/suji-core" }
 tauri = { version = "2", features = ["protocol-asset", "tray-icon", "macos-private-api"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
@@ -36,10 +41,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["time", "net", "io-util", "rt", "rt-multi-thread", "sync", "macros"] }
 sha2 = "0.10"
 dirs = "6"
-# 数据层依赖：块级 diff（三方合并）与 base64 解码（旧数据迁移），均为纯计算、跨平台、Android 可用
 similar = "2"
 base64 = "0.22"
-# 同步传输层/编排层依赖：异步 trait、局域网加密配对（AEAD），均为纯 Rust、Android 可用
 async-trait = "0.1"
 chacha20poly1305 = "0.10"
 

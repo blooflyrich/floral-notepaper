@@ -4042,6 +4042,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "suji-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -4056,6 +4057,38 @@ dependencies = [
  "uuid",
  "webview2-com",
  "windows-core 0.61.2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "suji-android"
+version = "4.0.0"
+dependencies = [
+ "chrono",
+ "jni",
+ "serde",
+ "serde_json",
+ "suji-core",
+ "tokio",
+]
+
+[[package]]
+name = "suji-core"
+version = "4.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "chrono",
+ "dirs 6.0.0",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tokio",
+ "trash",
+ "uuid",
  "windows-sys 0.59.0",
 ]
 

@@ -223,7 +223,7 @@ pub struct AppError {
 }
 
 impl AppError {
-    fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
@@ -282,12 +282,6 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
-impl From<tauri::Error> for AppError {
-    fn from(error: tauri::Error) -> Self {
-        Self::new("tauri", error.to_string())
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct MetadataFile {
@@ -306,7 +300,7 @@ pub fn default_store() -> Result<NoteStore, AppError> {
     Ok(NoteStore::new(config_dir, data_dir))
 }
 
-pub(crate) fn default_config_dir() -> Result<PathBuf, AppError> {
+pub fn default_config_dir() -> Result<PathBuf, AppError> {
     if let Ok(path) = env::var("SUJI_CONFIG_DIR").or_else(|_| env::var("FLORAL_NOTEPAPER_CONFIG_DIR")) {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
