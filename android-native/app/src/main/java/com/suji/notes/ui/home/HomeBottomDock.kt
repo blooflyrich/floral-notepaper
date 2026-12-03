@@ -144,7 +144,8 @@ fun HomeBottomDock(
                 SujiGlassSurface(
                     hazeState = dockHaze,
                     shape = CircleShape,
-                    elevation = 8.dp,
+                    enablePrism = false,
+                    elevation = 7.dp,
                     modifier = Modifier
                         .size(SujiTokens.DockHeight)
                         .clickable(role = Role.Button, onClick = onQuickVoice)
@@ -179,7 +180,8 @@ private fun BottomDockSearchCapsule(
     SujiGlassSurface(
         hazeState = dockHaze,
         shape = RoundedCornerShape(24.dp),
-        elevation = 8.dp,
+        enablePrism = false,
+        elevation = 7.dp,
         modifier = modifier.height(SujiTokens.DockHeight)
     ) {
         Row(
@@ -207,15 +209,34 @@ private fun BottomDockSearchCapsule(
                 )
             }
             if (!inVaultView) {
-                Box(Modifier.padding(horizontal = 5.dp).width(0.8.dp).height(18.dp).background(colors.paperDeep))
-                SujiPill(
-                    text = categoryLabel,
-                    icon = Icons.Rounded.FolderOpen,
-                    height = 32.dp,
-                    tinted = hasActiveCategory,
-                    onClick = onOpenCategories,
-                    modifier = Modifier.widthIn(max = 104.dp)
-                )
+                Box(Modifier.padding(horizontal = 5.dp).width(0.75.dp).height(18.dp).background(colors.paperDeep.copy(alpha = 0.65f)))
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .widthIn(max = 96.dp)
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(if (hasActiveCategory) colors.accentMist.copy(alpha = 0.90f) else Color.Transparent)
+                        .clickable(role = Role.Button, onClick = onOpenCategories)
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = if (hasActiveCategory) colors.accent else colors.inkSoft,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = categoryLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (hasActiveCategory) colors.accent else colors.inkSoft,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -270,6 +291,7 @@ private fun CreateNotePopupMenu(
     SujiGlassSurface(
         hazeState = dockHaze,
         shape = RoundedCornerShape(18.dp),
+        enablePrism = false,
         elevation = 10.dp,
         modifier = Modifier.width(228.dp)
     ) {

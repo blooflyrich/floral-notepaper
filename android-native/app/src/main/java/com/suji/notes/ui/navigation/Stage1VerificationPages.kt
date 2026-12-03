@@ -73,20 +73,23 @@ import com.suji.notes.ui.theme.SujiTokens
  */
 @Composable
 fun Stage2NotePreviewStub(
-    noteId: String,
+    route: SujiRoute.Editor,
     repo: SujiRepository,
     onBack: () -> Unit,
     onToast: (String) -> Unit
 ) {
     val colors = LocalSujiColors.current
-    var loadedNote by remember(noteId) { mutableStateOf<Note?>(null) }
+    var loadedNote by remember(route.noteId) { mutableStateOf<Note?>(null) }
 
-    LaunchedEffect(noteId) {
-        if (noteId.isNotBlank()) {
-            loadedNote = repo.getNote(noteId).getOrNull()
+    LaunchedEffect(route.noteId) {
+        if (route.noteId.isNotBlank()) {
+            loadedNote = repo.getNote(route.noteId).getOrNull()
+        } else {
+            loadedNote = null
         }
     }
 
+    val isPlain = loadedNote?.isPlain ?: (route.draftKind == "plain")
     Box(modifier = Modifier.fillMaxSize()) {
         PaperBackgroundLayer()
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -105,7 +108,7 @@ fun Stage2NotePreviewStub(
                         Text("笔记", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.accent, maxLines = 1, softWrap = false)
                     }
                     Text(
-                        text = "• ${if (loadedNote?.isPlain == true) "普通笔记" else "Markdown"}",
+                        text = "• ${if (isPlain) "普通笔记" else "Markdown"}",
                         fontSize = 10.5.sp,
                         color = colors.inkGhost,
                         maxLines = 1,
@@ -129,31 +132,52 @@ fun Stage2NotePreviewStub(
                     .padding(horizontal = SujiTokens.EditorHorizontalPadding, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val note = loadedNote
-                Text(
-                    text = note?.title?.ifBlank { sujiString(R.string.tr_common_untitled_note) } ?: "加载中…",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.ink
-                )
-                if (note != null) {
+                if (route.isUnsavedDraft) {
                     Text(
-                        text = "${note.category.ifBlank { "未分类" }} · ${NoteDisplayUtils.formatShortDate(note.updatedAt)} · ${sujiString(R.string.tr_common_word_count, note.wordCount)}",
+                        text = "新建空白草稿",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.ink
+                    )
+                    Text(
+                        text = "${route.draftCategory.ifBlank { "未分类" }} · ${if (route.draftInVault) "暗匣 · " else ""}未落盘草稿",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = colors.inkGhost
                     )
-                    if (note.tags.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            note.tags.take(5).forEach { OrientalTagPill(tag = it, compact = true) }
-                        }
-                    }
                     Text(
-                        text = note.content.ifBlank { "（空白草稿：未写入直接返回将自动静默清理，不留空白垃圾）" },
+                        text = "纯内存草稿：在输入真实内容前绝不写入磁盘、绝不进入瀑布流、绝不触发局域网同步（彻底告别「未命名笔记」和退出闪现「无标题笔记」）。Stage 3 将接入完整双引擎编辑器。",
                         fontSize = 14.sp,
                         lineHeight = 23.sp,
                         color = colors.inkSoft
                     )
+                } else {
+                    val note = loadedNote
+                    Text(
+                        text = note?.title?.ifBlank { sujiString(R.string.tr_common_untitled_note) } ?: "加载中…",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.ink
+                    )
+                    if (note != null) {
+                        Text(
+                            text = "${note.category.ifBlank { "未分类" }} · ${NoteDisplayUtils.formatShortDate(note.updatedAt)} · ${sujiString(R.string.tr_common_word_count, note.wordCount)}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = colors.inkGhost
+                        )
+                        if (note.tags.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                note.tags.take(5).forEach { OrientalTagPill(tag = it, compact = true) }
+                            }
+                        }
+                        Text(
+                            text = note.content.ifBlank { "（空白内容）" },
+                            fontSize = 14.sp,
+                            lineHeight = 23.sp,
+                            color = colors.inkSoft
+                        )
+                    }
                 }
             }
         }

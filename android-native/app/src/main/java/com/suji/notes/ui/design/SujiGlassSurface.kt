@@ -13,7 +13,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -28,11 +27,11 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import kotlin.math.max
 
 /**
  * 1:1 复刻 `v3.2.2` 手工宣纸底纹层（独立于内容层，作为兄弟 `bgHazeState` 的实时采样源）：
- * - 彻底消灭旧版把卡片 `hazeEffect` 放在自身父级 `hazeSource` 内部的自引用缺陷；
- * - 液态玻璃卡片可直接透出背后的宣纸竹帘细纹与自定义壁纸。
+ * 液态玻璃卡片直接透出背后的宣纸竹帘细纹，杜绝父子自引用模糊失灵。
  */
 @Composable
 fun PaperBackgroundLayer(
@@ -111,9 +110,10 @@ fun PaperTextureOverlay(
 }
 
 /**
- * 4 层光学凸面液态玻璃容器（Apple Liquid Glass，严格贴合任意 `shape`）：
- * - 修复旧版写死 `CornerRadius(22.dp)` 且叠画双层边框导致圆形/胶囊出现错位重影的缺陷；
- * - 通过 `shape.createOutline(...)` 绘制唯一一层精准渐变玻璃棱线，支持圆形、胶囊、16dp/22dp 卡片。
+ * Apple Liquid Glass 连续光学玻璃容器（零色带割裂、严格贴合任意 `shape`）：
+ * - 修复旧版局部 `drawRect` 硬裁大半径径向渐变造成的 36%/62% 横向分界线割裂；所有光晕一律全容器尺寸连续衰减；
+ * - `enablePrism = false`（底栏胶囊、圆形麦克风、同步浮窗、2A 菜单）：1:1 `.floral-glass-pill` 匀净通透磨砂石英玻璃；
+ * - `enablePrism = true`（瀑布流/列表液态玻璃卡片）：全容器柔和顶部天光 + 底部连续棱镜焦散微光 + 单层 `createOutline` 描边。
  */
 @Composable
 fun SujiGlassSurface(
@@ -121,32 +121,62 @@ fun SujiGlassSurface(
     hazeState: HazeState? = null,
     shape: Shape = RoundedCornerShape(SujiTokens.CardRadiusGlass),
     prismTint: Color? = null,
+    enablePrism: Boolean = true,
     elevation: Dp = 6.dp,
-    blurRadius: Dp = 18.dp,
+    blurRadius: Dp = 20.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val colors = LocalSujiColors.current
     val tintAccent = prismTint ?: colors.accent
-    val baseFill = if (colors.isDark) {
-        colors.paperWarm.copy(alpha = if (hazeState != null) 0.54f else 0.84f)
+    val baseFill = if (enablePrism) {
+        if (colors.isDark) {
+            colors.paperWarm.copy(alpha = if (hazeState != null) 0.56f else 0.84f)
+        } else {
+            colors.cloud.copy(alpha = if (hazeState != null) 0.62f else 0.88f)
+        }
     } else {
-        colors.cloud.copy(alpha = if (hazeState != null) 0.62f else 0.88f)
+        if (colors.isDark) {
+            colors.paperWarm.copy(alpha = if (hazeState != null) 0.74f else 0.90f)
+        } else {
+            colors.cloud.copy(alpha = if (hazeState != null) 0.76f else 0.92f)
+        }
     }
-    val topSpec = if (colors.isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.90f)
-    val midSpec = tintAccent.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
-    val botSpec = colors.prismCool.copy(alpha = if (colors.isDark) 0.16f else 0.14f)
 
-    val sheenBrush = remember(colors, tintAccent) {
-        Brush.linearGradient(
-            colors = listOf(
-                if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.42f),
-                tintAccent.copy(alpha = if (colors.isDark) 0.06f else 0.07f),
-                colors.prismCool.copy(alpha = if (colors.isDark) 0.06f else 0.05f)
+    val sheenBrush = remember(colors, tintAccent, enablePrism) {
+        if (enablePrism) {
+            Brush.linearGradient(
+                colors = listOf(
+                    if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.36f),
+                    Color.Transparent,
+                    tintAccent.copy(alpha = if (colors.isDark) 0.09f else 0.07f)
+                )
             )
-        )
+        } else {
+            Brush.verticalGradient(
+                0.0f to Color.White.copy(alpha = if (colors.isDark) 0.09f else 0.34f),
+                0.38f to Color.White.copy(alpha = if (colors.isDark) 0.02f else 0.06f),
+                1.0f to Color.Transparent
+            )
+        }
     }
-    val rimBrush = remember(topSpec, midSpec, botSpec) {
-        Brush.verticalGradient(listOf(topSpec, midSpec, botSpec))
+
+    val rimBrush = remember(colors, tintAccent, enablePrism) {
+        if (enablePrism) {
+            Brush.verticalGradient(
+                listOf(
+                    if (colors.isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.92f),
+                    tintAccent.copy(alpha = if (colors.isDark) 0.18f else 0.14f),
+                    colors.prismCool.copy(alpha = if (colors.isDark) 0.14f else 0.12f)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    if (colors.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.88f),
+                    if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.paperDeep.copy(alpha = 0.42f)
+                )
+            )
+        }
     }
 
     val hazeMod = if (hazeState != null) {
@@ -156,11 +186,17 @@ fun SujiGlassSurface(
                 backgroundColor = colors.paper,
                 tint = HazeTint(baseFill),
                 blurRadius = blurRadius,
-                noiseFactor = 0.025f
+                noiseFactor = 0.015f
             )
         )
     } else {
         Modifier.background(baseFill)
+    }
+
+    val ambientShadow = if (enablePrism) {
+        tintAccent.copy(alpha = if (colors.isDark) 0.24f else 0.11f)
+    } else {
+        colors.ink.copy(alpha = if (colors.isDark) 0.32f else 0.07f)
     }
 
     Box(
@@ -168,8 +204,8 @@ fun SujiGlassSurface(
             .shadow(
                 elevation = elevation,
                 shape = shape,
-                ambientColor = tintAccent.copy(alpha = if (colors.isDark) 0.26f else 0.12f),
-                spotColor = colors.ink.copy(alpha = if (colors.isDark) 0.40f else 0.12f)
+                ambientColor = ambientShadow,
+                spotColor = colors.ink.copy(alpha = if (colors.isDark) 0.40f else 0.10f)
             )
             .clip(shape)
             .then(hazeMod)
@@ -178,38 +214,35 @@ fun SujiGlassSurface(
                 drawContent()
                 val w = size.width
                 val h = size.height
-                // 第一层：顶部柔和拱形镜面高光（clip 已由外层 shape 保证）
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (colors.isDark) 0.13f else 0.50f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.35f, 0f),
-                        radius = (w * 0.65f).coerceAtLeast(1f)
-                    ),
-                    size = Size(w, (h * 0.36f).coerceAtMost(76.dp.toPx()))
-                )
-                // 第二层：底部双色棱镜焦散折射池
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            tintAccent.copy(alpha = if (colors.isDark) 0.15f else 0.12f),
-                            colors.prismCool.copy(alpha = if (colors.isDark) 0.08f else 0.06f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.78f, h),
-                        radius = (w * 0.72f).coerceAtLeast(1f)
-                    ),
-                    topLeft = Offset(0f, (h * 0.62f).coerceAtLeast(0f)),
-                    size = Size(w, h * 0.38f)
-                )
-                // 第三层：唯一一层严格贴合 shape 的光学渐变描边（零双边框、零圆角错位）
+                if (enablePrism && w > 1f && h > 1f) {
+                    val diag = max(w, h)
+                    // 全容器连续顶部柔光（绝不截断矩形边界，零横切线）
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0.0f to Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.42f),
+                            0.45f to Color.White.copy(alpha = if (colors.isDark) 0.03f else 0.12f),
+                            1.0f to Color.Transparent,
+                            center = Offset(w * 0.26f, 0f),
+                            radius = diag * 0.82f
+                        )
+                    )
+                    // 全容器连续底部棱镜焦散微光（平滑淡出至透明，零分界割裂）
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0.0f to tintAccent.copy(alpha = if (colors.isDark) 0.16f else 0.11f),
+                            0.48f to colors.prismCool.copy(alpha = if (colors.isDark) 0.06f else 0.045f),
+                            1.0f to Color.Transparent,
+                            center = Offset(w * 0.78f, h),
+                            radius = diag * 0.72f
+                        )
+                    )
+                }
+                // 唯一一层严格贴合 shape 的光学渐变描边
                 val outline = shape.createOutline(size, layoutDirection, this)
                 drawOutline(
                     outline = outline,
                     brush = rimBrush,
-                    style = Stroke(width = 0.9.dp.toPx())
+                    style = Stroke(width = 0.85.dp.toPx())
                 )
             },
         content = content

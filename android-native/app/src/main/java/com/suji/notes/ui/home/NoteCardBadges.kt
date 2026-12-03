@@ -12,26 +12,61 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
+import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
+
+internal val SujiTightLineHeight = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.Both
+)
+
+internal fun sujiTightTextStyle(
+    fontFamily: FontFamily,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
+    color: Color,
+    fontWeight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = TextUnit.Unspecified
+): TextStyle = TextStyle(
+    fontFamily = fontFamily,
+    fontSize = fontSize,
+    lineHeight = lineHeight,
+    fontWeight = fontWeight,
+    letterSpacing = letterSpacing,
+    color = color,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = SujiTightLineHeight
+)
 
 private val VOICE_WAVE_BARS = floatArrayOf(
     0.38f, 0.72f, 0.50f, 0.95f, 0.62f, 0.85f, 0.42f, 0.76f, 0.52f, 0.68f, 0.35f
@@ -126,16 +161,75 @@ fun NoteMiniBadge(
     val colors = LocalSujiColors.current
     Row(
         modifier = Modifier
+            .height(15.dp)
             .clip(CircleShape)
-            .background(colors.accentMist.copy(alpha = 0.90f))
-            .padding(horizontal = 5.dp, vertical = 1.dp),
+            .background(colors.accentMist.copy(alpha = 0.88f))
+            .padding(horizontal = 4.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         if (icon != null) {
-            Icon(icon, null, tint = colors.accent, modifier = Modifier.size(8.5.dp))
+            Icon(icon, null, tint = colors.accent, modifier = Modifier.size(8.dp))
         }
-        Text(text, fontSize = 9.sp, color = colors.accent, maxLines = 1, softWrap = false)
+        Text(
+            text = text,
+            style = sujiTightTextStyle(LocalSujiFontFamily.current, 8.5.sp, 10.sp, colors.accent, FontWeight.Medium),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+fun WaterfallCardFooter(note: NoteMetadata) {
+    val colors = LocalSujiColors.current
+    val metaStyle = sujiTightTextStyle(FontFamily.Monospace, 9.sp, 11.sp, colors.inkGhost)
+
+    HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.32f), thickness = 0.5.dp)
+    Spacer(Modifier.height(5.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth().height(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(text = NoteDisplayUtils.formatShortDate(note.updatedAt), style = metaStyle, maxLines = 1, softWrap = false)
+            if (note.isMasked || note.isVault) {
+                NoteMiniBadge(text = if (note.isVault) "暗匣" else "防窥", icon = Icons.Rounded.Lock)
+            }
+            if (note.hasAudio && !note.isMasked) {
+                NoteMiniBadge(text = "语音", icon = Icons.Rounded.Mic)
+            }
+        }
+        if (note.category.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .height(15.dp)
+                    .widthIn(max = 72.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(colors.paperDeep.copy(alpha = 0.42f))
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = note.category.substringAfterLast('/'),
+                    style = sujiTightTextStyle(LocalSujiFontFamily.current, 8.5.sp, 10.sp, colors.accent.copy(alpha = 0.88f)),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Text(
+                text = sujiString(R.string.tr_common_word_count, note.wordCount),
+                style = metaStyle,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 

@@ -11,12 +11,13 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,8 +28,6 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,6 +63,7 @@ import com.suji.notes.core.NoteSearchHit
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
@@ -73,7 +73,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 1:1 复刻 v3.2.2 双列图文瀑布流卡片墙（Coil3 内存缓存 + CoverMetaCache 首帧锁高 + 12×12 棱镜折射）。
+ * 1:1 精修双列图文瀑布流卡片墙：
+ * - Coil3 内存缓存 + `CoverMetaCache` 首帧锁高 + 仅首部含图笔记呈现顶部封面；
+ * - 创意视觉级垂直韵律：`includeFontPadding = false`、Bold 700 墨韵标题、单行扁平 16.5dp 微标签、16dp 激光对齐底栏。
  */
 @Composable
 fun WaterfallNoteWall(
@@ -112,13 +114,19 @@ fun WaterfallNoteWall(
         state = gridState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 92.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalItemSpacing = 10.dp
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalItemSpacing = 9.dp
     ) {
         items(
             items = notes,
             key = { it.id },
-            contentType = { if (it.isMasked) "masked" else if (!it.coverImage.isNullOrBlank()) "cover" else "text" }
+            contentType = { note ->
+                when {
+                    note.isMasked -> "masked"
+                    CoverMetaCache.isCoverAtLeadingPosition(note) -> "cover"
+                    else -> "text"
+                }
+            }
         ) { note ->
             WaterfallNoteCard(
                 note = note,
@@ -154,10 +162,16 @@ private fun WaterfallNoteCard(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    val coverRef = note.coverImage?.takeIf { !note.isMasked && it.isNotBlank() }
+    // 按正文真实顺序判定：仅当首图出现在正文前部时才展示顶部封面预览
+    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.privacy) {
+        if (CoverMetaCache.isCoverAtLeadingPosition(note)) note.coverImage else null
+    }
     var imgFailed by remember(coverRef) { mutableStateOf(false) }
     var coverAspect by remember(coverRef) {
-        mutableFloatStateOf(if (coverRef != null) CoverMetaCache.getAspect(coverRef) ?: CoverMetaCache.DEFAULT_ASPECT else CoverMetaCache.DEFAULT_ASPECT)
+        mutableFloatStateOf(
+            if (coverRef != null) CoverMetaCache.getAspect(coverRef) ?: CoverMetaCache.DEFAULT_ASPECT
+            else CoverMetaCache.DEFAULT_ASPECT
+        )
     }
     var coverRawRgb by remember(coverRef) {
         mutableStateOf(if (coverRef != null) CoverMetaCache.getRawRgb(coverRef) else null)
@@ -176,18 +190,8 @@ private fun WaterfallNoteCard(
 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.975f else 1f,
-        animationSpec = tween(110),
-        label = "cardPress"
-    )
-
-    val cardModifier = Modifier
-        .fillMaxWidth()
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
+    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "cardPress")
+    val cardModifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
 
     val cardInner: @Composable () -> Unit = {
         Column(
@@ -207,15 +211,12 @@ private fun WaterfallNoteCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 148.dp)
-                        .aspectRatio(coverAspect.coerceIn(1.05f, 2.2f))
-                        .background(colors.paperDeep.copy(alpha = 0.25f))
+                        .heightIn(min = 76.dp, max = 132.dp)
+                        .aspectRatio(coverAspect.coerceIn(1.25f, 1.90f))
+                        .background(colors.paperDeep.copy(alpha = 0.22f))
                 ) {
                     val req = remember(coverRef, coverModel) {
-                        ImageRequest.Builder(context)
-                            .data(coverModel)
-                            .memoryCacheKey(coverRef)
-                            .build()
+                        ImageRequest.Builder(context).data(coverModel).memoryCacheKey(coverRef).build()
                     }
                     AsyncImage(
                         model = req,
@@ -230,9 +231,7 @@ private fun WaterfallNoteCard(
                             if (coverRawRgb == null) {
                                 scope.launch {
                                     val sampled = withContext(Dispatchers.Default) {
-                                        runCatching {
-                                            CoverMetaCache.sampleBitmapDominantRgb(image.toBitmap(), coverRef)
-                                        }.getOrNull()
+                                        runCatching { CoverMetaCache.sampleBitmapDominantRgb(image.toBitmap(), coverRef) }.getOrNull()
                                     }
                                     if (sampled != null) coverRawRgb = sampled
                                 }
@@ -240,7 +239,7 @@ private fun WaterfallNoteCard(
                         }
                     )
                 }
-                HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.5.dp)
+                HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.30f), thickness = 0.5.dp)
             }
 
             WaterfallCardBody(
@@ -260,26 +259,23 @@ private fun WaterfallNoteCard(
             hazeState = bgHaze,
             shape = RoundedCornerShape(SujiTokens.CardRadiusGlass),
             prismTint = prismColor,
+            enablePrism = true,
             elevation = 5.dp,
             modifier = cardModifier
-        ) {
-            cardInner()
-        }
+        ) { cardInner() }
     } else {
         val shape = RoundedCornerShape(SujiTokens.CardRadiusNormal)
         Box(
             modifier = cardModifier
                 .shadow(
-                    elevation = if (colors.isDark) 3.dp else 2.5.dp,
+                    elevation = if (colors.isDark) 3.dp else 2.dp,
                     shape = shape,
-                    spotColor = colors.ink.copy(alpha = if (colors.isDark) 0.34f else 0.08f)
+                    spotColor = colors.ink.copy(alpha = if (colors.isDark) 0.34f else 0.07f)
                 )
                 .clip(shape)
                 .background(colors.cardSurface)
-                .border(0.7.dp, colors.paperDeep.copy(alpha = 0.65f), shape)
-        ) {
-            cardInner()
-        }
+                .border(0.65.dp, colors.paperDeep.copy(alpha = 0.62f), shape)
+        ) { cardInner() }
     }
 }
 
@@ -294,6 +290,7 @@ private fun WaterfallCardBody(
     onTagClick: (String) -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     val untitled = sujiString(R.string.tr_common_untitled_note)
     val blankLabel = sujiString(R.string.tr_common_blank_note)
     val titleText = remember(note.title, note.preview, note.privacy, untitled) {
@@ -304,13 +301,17 @@ private fun WaterfallCardBody(
     }
     val isVoiceOnly = !note.isMasked && note.hasAudio && !showCover && rawCleanPreview.isEmpty()
     val previewText = rawCleanPreview.ifEmpty { if (note.hasAudio) "语音记录" else blankLabel }
-    val visibleTags = remember(note.tags) { note.tags.take(3) }
+    val visibleTags = remember(note.tags) { note.tags.take(2) }
     val extraTagCount = (note.tags.size - visibleTags.size).coerceAtLeast(0)
     val highlightBg = colors.accent.copy(alpha = 0.18f)
 
+    val titleStyle = sujiTightTextStyle(fontFamily, 13.5.sp, 18.sp, colors.ink, FontWeight.Bold, (-0.15).sp)
+    val bodyStyle = sujiTightTextStyle(fontFamily, 11.sp, 16.5.sp, colors.inkFaint)
+
     Column(
-        modifier = Modifier.fillMaxWidth().padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 11.dp, end = 11.dp, top = if (showCover) 9.dp else 10.dp, bottom = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -319,49 +320,40 @@ private fun WaterfallCardBody(
         ) {
             Text(
                 text = NoteDisplayUtils.buildHighlightedText(titleText, searchQuery, highlightBg, colors.accent),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                lineHeight = 18.sp,
-                color = colors.ink,
+                style = titleStyle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             if (note.pinned) {
                 Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onTogglePin),
+                    modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)).clickable(onClick = onTogglePin),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = "取消置顶",
-                        tint = colors.accent,
-                        modifier = Modifier.size(12.dp).rotate(25f)
-                    )
+                    Icon(Icons.Rounded.PushPin, "取消置顶", tint = colors.accent, modifier = Modifier.size(11.dp).rotate(25f))
                 }
             }
         }
+
+        Spacer(Modifier.height(5.dp))
 
         when {
             note.isMasked -> MaskedCardSeal()
             isVoiceOnly -> VoiceOnlyWavePreview()
             else -> Text(
                 text = NoteDisplayUtils.buildHighlightedText(previewText, searchQuery, highlightBg, colors.accent),
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                color = colors.inkFaint,
+                style = bodyStyle,
                 maxLines = if (showCover) 2 else 4,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
         if (visibleTags.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Spacer(Modifier.height(7.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().height(17.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 visibleTags.forEach { tag ->
                     val lower = tag.lowercase()
@@ -371,76 +363,21 @@ private fun WaterfallCardBody(
                         active = matched,
                         compact = true,
                         onClick = { onTagClick(tag) },
-                        modifier = Modifier.widthIn(max = 104.dp)
+                        modifier = Modifier.widthIn(max = 72.dp)
                     )
                 }
                 if (extraTagCount > 0) {
                     Text(
                         text = "+$extraTagCount",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.5.sp,
-                        color = colors.inkGhost,
-                        modifier = Modifier.align(Alignment.CenterVertically)
+                        style = sujiTightTextStyle(FontFamily.Monospace, 8.5.sp, 10.sp, colors.inkGhost),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
         }
 
+        Spacer(Modifier.height(7.dp))
         WaterfallCardFooter(note = note)
-    }
-}
-
-@Composable
-private fun WaterfallCardFooter(note: NoteMetadata) {
-    val colors = LocalSujiColors.current
-    HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.5.dp)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Text(
-                text = NoteDisplayUtils.formatShortDate(note.updatedAt),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
-                color = colors.inkGhost,
-                maxLines = 1,
-                softWrap = false
-            )
-            if (note.isMasked || note.isVault) {
-                NoteMiniBadge(text = if (note.isVault) "暗匣" else "防窥", icon = Icons.Rounded.Lock)
-            }
-            if (note.hasAudio && !note.isMasked) {
-                NoteMiniBadge(text = "语音", icon = Icons.Rounded.Mic)
-            }
-        }
-        if (note.category.isNotBlank()) {
-            Text(
-                text = note.category.substringAfterLast('/'),
-                fontSize = 9.5.sp,
-                color = colors.accent.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .widthIn(max = 78.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(colors.paperDeep.copy(alpha = 0.45f))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-            )
-        } else {
-            Text(
-                text = sujiString(R.string.tr_common_word_count, note.wordCount),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
-                color = colors.inkGhost,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
     }
 }

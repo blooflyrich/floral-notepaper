@@ -5,7 +5,14 @@ package com.suji.notes.ui.state
  */
 sealed interface SujiRoute {
     data object Home : SujiRoute
-    data class Editor(val noteId: String) : SujiRoute
+    data class Editor(
+        val noteId: String,
+        val draftKind: String = "markdown",
+        val draftCategory: String = "",
+        val draftInVault: Boolean = false
+    ) : SujiRoute {
+        val isUnsavedDraft: Boolean get() = noteId.isBlank()
+    }
     data object Trash : SujiRoute
     data object Settings : SujiRoute
     data object About : SujiRoute

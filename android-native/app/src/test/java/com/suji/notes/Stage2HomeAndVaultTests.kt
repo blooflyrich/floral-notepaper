@@ -96,9 +96,9 @@ class Stage2HomeAndVaultTests {
     fun coverMetaCacheClampsAspectAndProtectsMaskedCardsFromCoverPrism() {
         val wide = CoverMetaCache.putAspect("img/wide.jpg", 4000, 1000)
         val tall = CoverMetaCache.putAspect("img/tall.jpg", 400, 1200)
-        assertEquals(2.2f, wide, 0.001f)
-        assertEquals(1.05f, tall, 0.001f)
-        assertEquals(2.2f, CoverMetaCache.getAspect("img/wide.jpg")!!, 0.001f)
+        assertEquals(1.90f, wide, 0.001f)
+        assertEquals(1.25f, tall, 0.001f)
+        assertEquals(1.90f, CoverMetaCache.getAspect("img/wide.jpg")!!, 0.001f)
 
         val redRgb = intArrayOf(220, 40, 40)
         val masked = note(id = "mask-1", privacy = "masked")
@@ -110,6 +110,30 @@ class Stage2HomeAndVaultTests {
 
         assertEquals(fallbackColor, maskedColor)
         assertNotEquals(maskedColor, normalColor)
+    }
+
+    @Test
+    fun leadingCoverRespectsActualDocumentOrderForMarkdownAndPlainNotes() {
+        assertTrue(CoverMetaCache.isLeadingCoverInContent("![](images/top.png)\n这是一段后续说明文字"))
+        assertTrue(
+            CoverMetaCache.isLeadingCoverInContent(
+                "# 周末游记\n![](images/park.png)\n后面还有很多文字……",
+                noteTitle = "周末游记"
+            )
+        )
+        assertTrue(CoverMetaCache.isLeadingCoverInContent("今天拍到的晚霞\n![](images/sunset.png)"))
+        assertTrue(CoverMetaCache.isLeadingCoverInContent("<div><img src=\"images/a.png\" /></div><div>配文说明</div>"))
+
+        val buriedMd = """
+            [ ] pc端的设置选项需要逐项排查对齐
+            [ ] 瀑布流卡片的标题字体需要更粗更有骨力
+            [ ] 长按卡片左右留白多一点方便点击关闭
+            ![](images/late_screenshot.png)
+        """.trimIndent()
+        assertFalse(CoverMetaCache.isLeadingCoverInContent(buriedMd))
+
+        val buriedHtml = "<div>第一段很长的文字记录了很多思考与待办事项超过三十个字以后才贴图</div><div><img src=\"images/end.png\" /></div>"
+        assertFalse(CoverMetaCache.isLeadingCoverInContent(buriedHtml))
     }
 
     @Test

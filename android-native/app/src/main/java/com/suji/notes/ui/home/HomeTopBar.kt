@@ -231,6 +231,7 @@ fun SyncStatusPopover(
             SujiGlassSurface(
                 hazeState = dockHaze,
                 shape = RoundedCornerShape(18.dp),
+                enablePrism = false,
                 elevation = 10.dp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)

@@ -202,10 +202,10 @@ private fun SujiSubpageOverlays(
     }
 
     AnimatedVisibility(visible = session.route is SujiRoute.Editor, enter = slideEnter, exit = slideExit) {
-        val noteId = (session.route as? SujiRoute.Editor)?.noteId.orEmpty()
+        val editorRoute = (session.route as? SujiRoute.Editor) ?: SujiRoute.Editor("")
         BackHandler { vm.navigateHome() }
         SujiSwipeBackContainer(enabled = true, onProgressChange = { swipeProgress.floatValue = it }, onClose = vm::navigateHome) {
-            Stage2NotePreviewStub(noteId = noteId, repo = vm.repo, onBack = vm::navigateHome, onToast = vm::showToast)
+            Stage2NotePreviewStub(route = editorRoute, repo = vm.repo, onBack = vm::navigateHome, onToast = vm::showToast)
         }
     }
 

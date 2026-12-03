@@ -15,6 +15,7 @@ import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.core.SujiBridge
 import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.core.SujiRepository
+import com.suji.notes.ui.home.CoverMetaCache
 import com.suji.notes.ui.theme.MonetEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 顶层会话状态（轻量化、零巨石计算属性）：
@@ -131,6 +133,9 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             val notes = repo.listNotes().getOrDefault(emptyList())
             val categories = repo.listCategories().getOrDefault(emptyList())
             val config = repo.loadConfig().getOrNull()
+            withContext(Dispatchers.IO) {
+                CoverMetaCache.warmLeadingCoverFlags(notes, repo.dataDirPath)
+            }
 
             _allNotes.value = notes
             _session.update { s ->
@@ -173,11 +178,12 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             appearance.refreshMonetWallpaperIfAuto()
 
             val stashedOpen = QuickNoteIngestor.consumePendingOpen()
-            val toOpen = coldDrain.takeIf { !it.openNoteId.isNullOrBlank() } ?: stashedOpen
-            if (toOpen != null && !toOpen.openNoteId.isNullOrBlank()) {
-                openNote(toOpen.openNoteId, isFreshDraft = toOpen.isFreshDraft)
-            } else {
-                pendingShortcutAction?.let { act ->
+            val toOpen = coldDrain.takeIf { it.openNewDraft || !it.openNoteId.isNullOrBlank() } ?: stashedOpen
+            when {
+                toOpen != null && toOpen.openNewDraft -> createNewNote()
+                toOpen != null && !toOpen.openNoteId.isNullOrBlank() ->
+                    openNote(toOpen.openNoteId, isFreshDraft = toOpen.isFreshDraft)
+                else -> pendingShortcutAction?.let { act ->
                     pendingShortcutAction = null
                     executeShortcutAction(act)
                 }
@@ -210,6 +216,9 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             delay(80L)
             val notes = repo.listNotes().getOrDefault(_allNotes.value)
             val categories = repo.listCategories().getOrDefault(_session.value.categories)
+            withContext(Dispatchers.IO) {
+                CoverMetaCache.warmLeadingCoverFlags(notes, repo.dataDirPath)
+            }
             _allNotes.value = notes
             _session.update { it.copy(categories = categories, noteCountTotal = notes.size) }
         }
@@ -217,6 +226,11 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun onQuickNoteDrained(result: QuickNoteDrainResult) {
         if (result.didIngest) scheduleReloadNotes()
+        if (result.openNewDraft) {
+            if (_session.value.isReady) createNewNote()
+            else QuickNoteIngestor.stashPendingOpen(result)
+            return
+        }
         val targetId = result.openNoteId
         if (!targetId.isNullOrBlank()) {
             if (_session.value.isReady) {
@@ -274,13 +288,26 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * 纯内存延迟落盘新建草稿：点击 `+` 绝不提前写入空文件到 Rust，
+     * 彻底根治未写字就被局域网同步回填「未命名笔记」以及退出时瀑布流闪现「无标题笔记」的问题。
+     */
     fun createNewNote(kindOverride: String? = null, categoryOverride: String? = null) {
         val s = _session.value
         val inVault = vault.state.value.inVaultView && vault.state.value.vaultUnlocked
-        val kind = kindOverride ?: s.defaultNoteKind
-        val cat = if (inVault) "" else (categoryOverride ?: homeFilter.query.value.selectedCategory)
-        noteActions.createNote(kind = kind, category = cat, inVault = inVault) { created ->
-            openNote(created.id, isFreshDraft = true)
+        val kind = if ((kindOverride ?: s.defaultNoteKind) == "plain") "plain" else "markdown"
+        val rawCat = if (inVault) "" else (categoryOverride ?: homeFilter.query.value.selectedCategory)
+        val cleanCat = if (rawCat == HomeFilterEngine.UNCATEGORIZED_KEY) "" else rawCat.trim()
+        _session.update {
+            it.copy(
+                route = SujiRoute.Editor(
+                    noteId = "",
+                    draftKind = kind,
+                    draftCategory = cleanCat,
+                    draftInVault = inVault
+                ),
+                freshDraftNoteId = null
+            )
         }
     }
 
@@ -290,10 +317,12 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun navigateHome() {
         val current = _session.value
-        val leavingEditorId = (current.route as? SujiRoute.Editor)?.noteId
+        val leavingEditorId = (current.route as? SujiRoute.Editor)?.noteId.orEmpty()
         val freshId = current.freshDraftNoteId
         _session.update { it.copy(route = SujiRoute.Home, freshDraftNoteId = null) }
-        if (leavingEditorId != null && leavingEditorId == freshId) {
+        if (leavingEditorId.isNotEmpty() && leavingEditorId == freshId) {
+            // 若是外部入口产生的未改动空白草稿，先同步从内存列表移除，1ms 都不在首页闪现
+            _allNotes.update { list -> list.filterNot { it.id == leavingEditorId && it.title.isBlank() && it.preview.isBlank() } }
             noteActions.discardFreshDraftIfEmpty(leavingEditorId)
         }
     }

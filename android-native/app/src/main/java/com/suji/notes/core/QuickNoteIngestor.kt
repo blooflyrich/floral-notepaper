@@ -19,6 +19,7 @@ import java.util.Locale
 data class QuickNoteDrainResult(
     val openNoteId: String? = null,
     val isFreshDraft: Boolean = false,
+    val openNewDraft: Boolean = false,
     val didIngest: Boolean = false
 )
 
@@ -55,10 +56,10 @@ object QuickNoteIngestor {
         val appCtx = context.applicationContext
         scope.launch {
             val result = drainBlocking(appCtx)
-            if (result.didIngest || !result.openNoteId.isNullOrBlank()) {
+            if (result.didIngest || result.openNewDraft || !result.openNoteId.isNullOrBlank()) {
                 if (onDrained != null) {
                     onDrained(result)
-                } else if (!result.openNoteId.isNullOrBlank()) {
+                } else if (result.openNewDraft || !result.openNoteId.isNullOrBlank()) {
                     pendingOpenResult = result
                 }
             }
@@ -155,11 +156,21 @@ object QuickNoteIngestor {
                 continue
             }
 
-            // 创建新速记笔记（空白全屏编辑时按空白草稿创建，退出未写自动清理不留垃圾笔记）
+            // 空白全屏编辑时绝不提前写盘（彻底杜绝触发局域网同步自动补「未命名笔记」或退出闪现「无标题笔记」）
             val isCompletelyEmpty = titleRaw.isBlank() && textRaw.isBlank() && imagePaths.isEmpty() && audioPaths.isEmpty()
-            val kind = if (isCompletelyEmpty) repo.getDefaultNoteKind() else "plain"
+            if (isCompletelyEmpty) {
+                if (openEditor) {
+                    openResult = QuickNoteDrainResult(
+                        openNoteId = null,
+                        isFreshDraft = true,
+                        openNewDraft = true,
+                        didIngest = ingestedAny
+                    )
+                }
+                continue
+            }
+            val kind = "plain"
             val title = when {
-                isCompletelyEmpty -> ""
                 titleRaw.isNotBlank() -> titleRaw
                 audioPaths.isNotEmpty() && textRaw.isBlank() -> "语音速记 ${stampFmt.format(Date())}"
                 imagePaths.isNotEmpty() && textRaw.isBlank() -> "灵感截屏 ${stampFmt.format(Date())}"

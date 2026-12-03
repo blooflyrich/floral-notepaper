@@ -265,7 +265,9 @@ private fun NoteListRowCard(
             if (note.hasAudio) "语音记录" else blankLabel
         }
     }
-    val coverRef = note.coverImage?.takeIf { !note.isMasked && it.isNotBlank() }
+    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.privacy) {
+        if (CoverMetaCache.isCoverAtLeadingPosition(note)) note.coverImage else null
+    }
     var thumbFailed by remember(coverRef) { mutableStateOf(false) }
     val highlightBg = colors.accent.copy(alpha = 0.18f)
     val indent = (depth * 14).dp
@@ -289,8 +291,8 @@ private fun NoteListRowCard(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = NoteDisplayUtils.buildHighlightedText(titleText, searchQuery, highlightBg, colors.accent),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
                     color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

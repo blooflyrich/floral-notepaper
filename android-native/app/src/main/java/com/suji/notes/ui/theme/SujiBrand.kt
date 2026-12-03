@@ -27,8 +27,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -222,48 +228,57 @@ fun OrientalTagPill(
     val parentPart = if (slashIdx > 0) tag.substring(0, slashIdx + 1) else ""
     val leafPart = if (slashIdx > 0) tag.substring(slashIdx + 1) else tag
     val pillShape = RoundedCornerShape(SujiTokens.PillRadius)
+    val labelStyle = TextStyle(
+        fontSize = if (compact) 8.5.sp else 11.sp,
+        lineHeight = if (compact) 10.sp else 13.sp,
+        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both
+        )
+    )
+    val labelText = buildAnnotatedString {
+        if (parentPart.isNotEmpty()) {
+            withStyle(SpanStyle(color = textColor.copy(alpha = 0.65f))) {
+                append(parentPart)
+            }
+        }
+        withStyle(SpanStyle(color = textColor)) {
+            append(leafPart)
+        }
+    }
 
     Row(
         modifier = modifier
-            .height(if (compact) 19.dp else 26.dp)
+            .height(if (compact) 16.5.dp else 25.dp)
             .then(
                 if (active) {
                     Modifier.shadow(
-                        elevation = 4.dp,
+                        elevation = 3.dp,
                         shape = pillShape,
-                        ambientColor = pigment.copy(alpha = 0.40f),
-                        spotColor = pigment.copy(alpha = 0.45f)
+                        ambientColor = pigment.copy(alpha = 0.36f),
+                        spotColor = pigment.copy(alpha = 0.42f)
                     )
                 } else Modifier
             )
             .clip(pillShape)
             .background(bg)
-            .border(0.75.dp, borderColor, pillShape)
+            .border(if (compact) 0.6.dp else 0.75.dp, borderColor, pillShape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = if (compact) 6.dp else 9.dp),
+            .padding(horizontal = if (compact) 5.5.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(if (compact) 4.dp else 5.5.dp)
+                .size(if (compact) 3.5.dp else 5.dp)
                 .clip(CircleShape)
                 .background(dotColor)
         )
-        if (parentPart.isNotEmpty()) {
-            Text(
-                text = parentPart,
-                color = textColor.copy(alpha = 0.65f),
-                fontSize = if (compact) 9.5.sp else 11.sp,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
         Text(
-            text = leafPart,
-            color = textColor,
-            fontSize = if (compact) 9.5.sp else 11.sp,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            text = labelText,
+            style = labelStyle,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -271,8 +286,10 @@ fun OrientalTagPill(
         if (count != null) {
             Text(
                 text = "$count",
-                color = textColor.copy(alpha = 0.72f),
-                fontSize = 9.5.sp,
+                style = labelStyle.copy(
+                    fontSize = 9.sp,
+                    color = textColor.copy(alpha = 0.72f)
+                ),
                 maxLines = 1,
                 softWrap = false
             )

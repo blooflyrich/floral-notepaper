@@ -2,6 +2,7 @@ package com.suji.notes.ui.theme
 
 import android.content.Context
 import android.graphics.Typeface
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -16,8 +17,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.suji.notes.core.FontChoice
@@ -241,6 +245,7 @@ fun resolveSujiColors(
 }
 
 object SujiFontManager {
+    private const val HARMONY_ASSET_PATH = "fonts/HarmonyOS_Sans_SC.ttf"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _harmonyFont = MutableStateFlow<FontFamily?>(null)
     val harmonyFont: StateFlow<FontFamily?> = _harmonyFont.asStateFlow()
@@ -248,14 +253,54 @@ object SujiFontManager {
     @Volatile
     private var cachedHarmonyTypeface: Typeface? = null
 
+    /**
+     * 解锁 HarmonyOS_Sans_SC.ttf 可变字体（fvar `wght` 轴）完整 4 档字重（400/500/600/700），
+     * 彻底修复单 Typeface 包装导致标题 SemiBold/Bold 塌成 400 细体的问题。
+     */
+    @OptIn(ExperimentalTextApi::class)
+    private fun buildHarmonyFontFamily(context: Context, fallbackTf: Typeface): FontFamily {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val assets = context.applicationContext.assets
+            return runCatching {
+                FontFamily(
+                    Font(
+                        path = HARMONY_ASSET_PATH,
+                        assetManager = assets,
+                        weight = FontWeight.Normal,
+                        variationSettings = FontVariation.Settings(FontVariation.weight(400))
+                    ),
+                    Font(
+                        path = HARMONY_ASSET_PATH,
+                        assetManager = assets,
+                        weight = FontWeight.Medium,
+                        variationSettings = FontVariation.Settings(FontVariation.weight(500))
+                    ),
+                    Font(
+                        path = HARMONY_ASSET_PATH,
+                        assetManager = assets,
+                        weight = FontWeight.SemiBold,
+                        variationSettings = FontVariation.Settings(FontVariation.weight(600))
+                    ),
+                    Font(
+                        path = HARMONY_ASSET_PATH,
+                        assetManager = assets,
+                        weight = FontWeight.Bold,
+                        variationSettings = FontVariation.Settings(FontVariation.weight(700))
+                    )
+                )
+            }.getOrElse { FontFamily(fallbackTf) }
+        }
+        return FontFamily(fallbackTf)
+    }
+
     fun prewarmAsync(context: Context) {
         if (cachedHarmonyTypeface != null) return
         val appCtx = context.applicationContext
         scope.launch {
             runCatching {
-                val tf = Typeface.createFromAsset(appCtx.assets, "fonts/HarmonyOS_Sans_SC.ttf")
+                val tf = Typeface.createFromAsset(appCtx.assets, HARMONY_ASSET_PATH)
                 cachedHarmonyTypeface = tf
-                _harmonyFont.value = FontFamily(tf)
+                _harmonyFont.value = buildHarmonyFontFamily(appCtx, tf)
             }
         }
     }
@@ -263,9 +308,10 @@ object SujiFontManager {
     fun getOrLoadHarmonyTypeface(context: Context): Typeface {
         cachedHarmonyTypeface?.let { return it }
         return runCatching {
-            val tf = Typeface.createFromAsset(context.applicationContext.assets, "fonts/HarmonyOS_Sans_SC.ttf")
+            val appCtx = context.applicationContext
+            val tf = Typeface.createFromAsset(appCtx.assets, HARMONY_ASSET_PATH)
             cachedHarmonyTypeface = tf
-            _harmonyFont.value = FontFamily(tf)
+            _harmonyFont.value = buildHarmonyFontFamily(appCtx, tf)
             tf
         }.getOrElse { Typeface.SANS_SERIF }
     }

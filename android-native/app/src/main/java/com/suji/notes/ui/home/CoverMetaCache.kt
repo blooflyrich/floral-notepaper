@@ -5,20 +5,31 @@ import androidx.compose.ui.graphics.Color
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.theme.MonetEngine
 import com.suji.notes.ui.theme.TagPigments
+import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 1:1 复刻 v3.2.2 `NoteCardWall.tsx` 封面元信息缓存与 12×12 棱镜主色采样引擎：
- * - 首帧锁定已缓存封面宽高比（1.05..2.2），彻底消灭切回瀑布流顶端跳动换位；
- * - 离屏缩放至 12×12 按色度加权提取封面真实主色，跳过纯黑/纯白底像素；
- * - 实时随浅色/暗夜及莫奈色盘经 `MonetEngine.harmonizeGlassTint` 温润规整折射光。
+ * 1:1 复刻 v3.2.2 封面元信息缓存 + 12×12 棱镜主色采样 + 按正文顺序判定是否预览封面：
+ * - 首帧锁定已缓存封面宽高比（1.25..1.90），彻底消灭切回瀑布流顶端跳动换位；
+ * - 离屏缩放至 12×12 按色度加权提取封面真实主色；
+ * - 仅当第一张图片确实位于正文前部（首图前实际文字 ≤ 30 字，自动跳过与标题重复的首行 `# 标题`）
+ *   才显示为瀑布流顶部封面，避免把文末/中后段配图强行提到顶部破坏阅读顺序。
  */
 object CoverMetaCache {
 
-    private const val MAX_ENTRIES = 200
+    private const val MAX_ENTRIES = 240
     const val DEFAULT_ASPECT = 4f / 3f
+    private const val LEADING_TEXT_CHAR_LIMIT = 30
+    private const val HEAD_SCAN_BYTES = 3072
+
+    private val firstImageRe = Regex(
+        """!\[[^\]]*]\([^)]+\)|<img\b[^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val htmlTagRe = Regex("""<[^>]+>""")
+    private val mdDecorRe = Regex("""^[#>*\-+\s`]+""")
 
     private val lock = Any()
 
@@ -32,11 +43,16 @@ object CoverMetaCache {
             size > MAX_ENTRIES
     }
 
+    private val leadingCoverMap = object : LinkedHashMap<String, Boolean>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > MAX_ENTRIES * 2
+    }
+
     fun getAspect(key: String): Float? = synchronized(lock) { aspectMap[key] }
 
     fun putAspect(key: String, width: Int, height: Int): Float {
         if (width <= 0 || height <= 0) return DEFAULT_ASPECT
-        val clamped = (width.toFloat() / height.toFloat()).coerceIn(1.05f, 2.2f)
+        val clamped = (width.toFloat() / height.toFloat()).coerceIn(1.25f, 1.90f)
         synchronized(lock) { aspectMap[key] = clamped }
         return clamped
     }
@@ -49,8 +65,87 @@ object CoverMetaCache {
     }
 
     /**
-     * 12×12 色度加权采样（必须在后台线程调用），1:1 对齐 `sampleImageRawRgb`。
+     * 判断笔记首图是否位于正文前部（纯函数，可直接跑 JVM 单元测试）：
+     * - 仅扫描正文前部，找到首张 Markdown/HTML 图片位置；
+     * - 忽略前导空行、HTML 布局标签与和笔记标题重复的首行 `# 标题`；
+     * - 仅当图片前实际非空白文字 ≤ 30 字时返回 true。
      */
+    fun isLeadingCoverInContent(rawContent: String, noteTitle: String = ""): Boolean {
+        if (rawContent.isBlank()) return false
+        val match = firstImageRe.find(rawContent) ?: return false
+        val prefix = rawContent.substring(0, match.range.first)
+        val cleanTitle = noteTitle.trim()
+        val lines = prefix
+            .replace(Regex("""</?(?:div|p|br|li|h[1-6])\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(htmlTagRe, " ")
+            .replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .lines()
+            .map { it.trim().replace(mdDecorRe, "").trim() }
+            .filter { it.isNotEmpty() }
+
+        val effectiveLines = if (cleanTitle.isNotEmpty() && lines.firstOrNull()?.equals(cleanTitle, ignoreCase = true) == true) {
+            lines.drop(1)
+        } else {
+            lines
+        }
+        val leadingNonWsChars = effectiveLines.sumOf { line -> line.count { !it.isWhitespace() } }
+        return leadingNonWsChars <= LEADING_TEXT_CHAR_LIMIT
+    }
+
+    /**
+     * 在 IO 线程加载笔记列表后立即预热全部含图笔记的「首部封面」判定，保证瀑布流第 0 帧零跳变。
+     */
+    fun warmLeadingCoverFlags(notes: List<NoteMetadata>, dataDirPath: String) {
+        val notesRoot = File(dataDirPath, "notes")
+        for (note in notes) {
+            if (note.isMasked || note.coverImage.isNullOrBlank()) continue
+            val cacheKey = "${note.id}:${note.updatedAt}"
+            if (synchronized(lock) { leadingCoverMap.containsKey(cacheKey) }) continue
+            val file = resolveNoteBodyFile(notesRoot, note)
+            val isLeading = if (file != null && file.exists()) {
+                val head = runCatching {
+                    file.inputStream().use { ins ->
+                        val buf = ByteArray(HEAD_SCAN_BYTES)
+                        val n = ins.read(buf)
+                        if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+                    }
+                }.getOrDefault("")
+                isLeadingCoverInContent(head, note.title)
+            } else {
+                fallbackLeadingHeuristic(note)
+            }
+            synchronized(lock) { leadingCoverMap[cacheKey] = isLeading }
+        }
+    }
+
+    fun isCoverAtLeadingPosition(note: NoteMetadata): Boolean {
+        if (note.isMasked || note.coverImage.isNullOrBlank()) return false
+        val cacheKey = "${note.id}:${note.updatedAt}"
+        synchronized(lock) { leadingCoverMap[cacheKey] }?.let { return it }
+        return fallbackLeadingHeuristic(note)
+    }
+
+    private fun fallbackLeadingHeuristic(note: NoteMetadata): Boolean {
+        val cleanPreview = NoteDisplayUtils.displayPreview(note.preview)
+        if (cleanPreview.isEmpty()) return true
+        val idx = cleanPreview.indexOf("[图片]")
+        return idx in 0..LEADING_TEXT_CHAR_LIMIT
+    }
+
+    private fun resolveNoteBodyFile(notesRoot: File, note: NoteMetadata): File? {
+        if (note.fileName.isBlank()) return null
+        if (note.category.isNotBlank()) {
+            val nested = File(File(notesRoot, note.category), note.fileName)
+            if (nested.exists()) return nested
+        }
+        val direct = File(notesRoot, note.fileName)
+        return if (direct.exists()) direct else null
+    }
+
+    /** 12×12 色度加权采样（后台线程调用），1:1 对齐 `sampleImageRawRgb`。 */
     fun sampleBitmapDominantRgb(bitmap: Bitmap, cacheKey: String): IntArray? {
         getRawRgb(cacheKey)?.let { return it }
         return runCatching {
@@ -99,10 +194,7 @@ object CoverMetaCache {
     }
 
     /**
-     * 1:1 对齐 v3.1.1/v3.2.2 全覆盖棱镜折射优先级：
-     * 1. 未防窥且有封面主色 → 封面主色规整折射；
-     * 2. 否则若有印签 → 首枚东方矿物印签色规整折射；
-     * 3. 否则纯文字卡 → 按 noteId 稳定哈希对当前主题主色做 ±18° 微偏移棱镜折射。
+     * 棱镜折射色优先级：未防窥且有首部封面主色 → 首枚东方矿物印签色 → 按 noteId 偏移当前主题主色。
      */
     fun resolveCardPrismTint(
         note: NoteMetadata,
@@ -128,6 +220,7 @@ object CoverMetaCache {
         synchronized(lock) {
             aspectMap.clear()
             rawRgbMap.clear()
+            leadingCoverMap.clear()
         }
     }
 }
