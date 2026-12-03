@@ -28,6 +28,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.core.ListLayoutMode
@@ -59,12 +61,18 @@ fun SujiAppShell(
     val syncState by vm.sync.state.collectAsState()
     val vaultState by vm.vault.state.collectAsState()
     val colors = LocalSujiColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val swipeProgress = remember { mutableFloatStateOf(0f) }
     val hasSubpage = session.route != SujiRoute.Home
 
-    LaunchedEffect(hasSubpage) {
-        if (!hasSubpage) swipeProgress.floatValue = 0f
+    LaunchedEffect(session.route) {
+        focusManager.clearFocus(force = true)
+        if (session.route == SujiRoute.Home) {
+            swipeProgress.floatValue = 0f
+            keyboardController?.hide()
+        }
     }
 
     Box(modifier = modifier.fillMaxSize().background(colors.paper)) {

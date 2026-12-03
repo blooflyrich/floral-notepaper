@@ -1,7 +1,13 @@
 package com.suji.notes.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -96,49 +102,59 @@ fun WaterfallNoteWall(
     onCreateNote: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (notes.isEmpty()) {
-        HomeEmptyState(
-            inVaultView = inVaultView,
-            hasActiveFilter = hasActiveFilter,
-            onClearFilters = onClearFilters,
-            onCreateNote = onCreateNote,
-            modifier = modifier
-        )
-        return
-    }
-
     val activeTagsLower = remember(selectedTags) { selectedTags.map { it.lowercase() }.toSet() }
 
-    LazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Fixed(2),
-        state = gridState,
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 92.dp),
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-        verticalItemSpacing = 9.dp
-    ) {
-        items(
-            items = notes,
-            key = { it.id },
-            contentType = { note ->
-                when {
-                    note.isMasked -> "masked"
-                    CoverMetaCache.isCoverAtLeadingPosition(note) -> "cover"
-                    else -> "text"
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(2),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 92.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalItemSpacing = 9.dp
+        ) {
+            items(
+                items = notes,
+                key = { it.id },
+                contentType = { note ->
+                    when {
+                        note.isMasked -> "masked"
+                        CoverMetaCache.isCoverAtLeadingPosition(note) -> "cover"
+                        else -> "text"
+                    }
                 }
+            ) { note ->
+                WaterfallNoteCard(
+                    note = note,
+                    bgHaze = bgHaze,
+                    searchQuery = searchQuery,
+                    snippetOverride = searchHits[note.id]?.snippet,
+                    activeTagsLower = activeTagsLower,
+                    resolveCoverFile = resolveCoverFile,
+                    onClick = { onSelectNote(note.id) },
+                    onLongPress = { onLongPressNote(note) },
+                    onTogglePin = { onTogglePin(note.id) },
+                    onTagClick = onTagClick,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(240, easing = SujiTokens.EaseOut),
+                        placementSpec = spring(dampingRatio = 0.80f, stiffness = 400f),
+                        fadeOutSpec = tween(170, easing = SujiTokens.EaseOut)
+                    )
+                )
             }
-        ) { note ->
-            WaterfallNoteCard(
-                note = note,
-                bgHaze = bgHaze,
-                searchQuery = searchQuery,
-                snippetOverride = searchHits[note.id]?.snippet,
-                activeTagsLower = activeTagsLower,
-                resolveCoverFile = resolveCoverFile,
-                onClick = { onSelectNote(note.id) },
-                onLongPress = { onLongPressNote(note) },
-                onTogglePin = { onTogglePin(note.id) },
-                onTagClick = onTagClick
+        }
+
+        AnimatedVisibility(
+            visible = notes.isEmpty(),
+            enter = fadeIn(tween(240, easing = SujiTokens.EaseOut)) +
+                scaleIn(spring(dampingRatio = 0.84f, stiffness = 380f), initialScale = 0.94f),
+            exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f)
+        ) {
+            HomeEmptyState(
+                inVaultView = inVaultView,
+                hasActiveFilter = hasActiveFilter,
+                onClearFilters = onClearFilters,
+                onCreateNote = onCreateNote
             )
         }
     }
@@ -155,7 +171,8 @@ private fun WaterfallNoteCard(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onTogglePin: () -> Unit,
-    onTagClick: (String) -> Unit
+    onTagClick: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
     val context = LocalContext.current
@@ -191,7 +208,7 @@ private fun WaterfallNoteCard(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "cardPress")
-    val cardModifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
+    val cardModifier = modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
 
     val cardInner: @Composable () -> Unit = {
         Column(

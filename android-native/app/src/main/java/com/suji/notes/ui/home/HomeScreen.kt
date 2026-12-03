@@ -3,16 +3,18 @@ package com.suji.notes.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,7 +22,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.suji.notes.core.ListLayoutMode
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.design.PaperBackgroundLayer
@@ -33,39 +39,6 @@ import com.suji.notes.ui.state.VaultUiState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
-import java.io.File
-
-@Immutable
-data class HomeActions(
-    val resolveCoverFile: (String) -> File,
-    val onSelectNote: (String) -> Unit,
-    val onCreateNote: (kindOverride: String?, categoryOverride: String?) -> Unit,
-    val onTogglePin: (String) -> Unit,
-    val onSaveTags: (String, List<String>) -> Unit,
-    val onMoveCategory: (String, String) -> Unit,
-    val onSetPrivacy: (String, String) -> Unit,
-    val onDeleteNote: (String) -> Unit,
-    val onCreateCategory: (String) -> Unit,
-    val onRenameCategory: (String, String) -> Unit,
-    val onDeleteCategory: (String) -> Unit,
-    val onImportMarkdownFile: (String, String) -> Unit,
-    val onExportMarkdownFile: (NoteMetadata, String, (String) -> Unit) -> Unit,
-    val onSearchQueryChange: (String) -> Unit,
-    val onSelectCategory: (String) -> Unit,
-    val onToggleTag: (String) -> Unit,
-    val onClearTags: () -> Unit,
-    val onToggleTagMultiSelect: () -> Unit,
-    val onToggleLayout: () -> Unit,
-    val onTriggerSync: () -> Unit,
-    val onRequestOpenVault: () -> Unit,
-    val onLockVault: () -> Unit,
-    val onQuickVoice: () -> Unit,
-    val onOpenCategories: () -> Unit,
-    val onOpenTrash: () -> Unit,
-    val onOpenSettings: () -> Unit,
-    val onOpenAbout: () -> Unit,
-    val onToast: (String) -> Unit
-)
 
 /**
  * 素记 v4 正式首页（双层 Haze + Coil3 瀑布流/1B 目录树 + 320dp 深拉/左滑落锁暗匣 + 2A 浮卡 + 底栏三件套）。
@@ -80,6 +53,8 @@ fun HomeScreen(
     actions: HomeActions
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val bgHaze = remember { HazeState() }
     val dockHaze = remember { HazeState() }
@@ -88,6 +63,7 @@ fun HomeScreen(
 
     var syncPopoverOpen by remember { mutableStateOf(false) }
     var createMenuOpen by remember { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
     var longPressNote by remember { mutableStateOf<NoteMetadata?>(null) }
     var tagDialogNote by remember { mutableStateOf<NoteMetadata?>(null) }
     var moveDialogNote by remember { mutableStateOf<NoteMetadata?>(null) }
@@ -103,11 +79,20 @@ fun HomeScreen(
         }
     }
 
+    fun clearInputFocus() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
     fun dismissPopups() {
+        clearInputFocus()
         syncPopoverOpen = false; createMenuOpen = false; longPressNote = null
     }
 
-    LaunchedEffect(vaultState.inVaultView) { dismissPopups() }
+    LaunchedEffect(session.route, vaultState.inVaultView) { dismissPopups() }
+    LaunchedEffect(gridState.isScrollInProgress, listState.isScrollInProgress) {
+        if (gridState.isScrollInProgress || listState.isScrollInProgress) clearInputFocus()
+    }
     if (vaultState.inVaultView && vaultState.vaultUnlocked) {
         BackHandler { actions.onLockVault() }
     } else if (syncPopoverOpen || createMenuOpen) {
@@ -126,8 +111,10 @@ fun HomeScreen(
                 dockHaze = dockHaze,
                 gridState = gridState,
                 listState = listState,
+                searchFocused = searchFocused,
                 expandedTreePaths = expandedTreePaths,
                 onExpandedTreePathsChange = { expandedTreePaths = it },
+                onClearSearchFocus = ::clearInputFocus,
                 onToggleSyncPopover = { createMenuOpen = false; syncPopoverOpen = !syncPopoverOpen },
                 onLongPressNote = { dismissPopups(); longPressNote = it },
                 onLongPressCategory = { manageCategoryPath = it },
@@ -143,8 +130,9 @@ fun HomeScreen(
                 syncPopoverOpen = syncPopoverOpen,
                 createMenuOpen = createMenuOpen,
                 longPressNote = longPressNote,
+                onSearchFocusChange = { searchFocused = it },
                 onDismissSync = { syncPopoverOpen = false },
-                onToggleCreateMenu = { open -> if (open) syncPopoverOpen = false; createMenuOpen = open },
+                onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false }; createMenuOpen = open },
                 onDismissLongPress = { longPressNote = null },
                 onDismissAll = ::dismissPopups,
                 onImportClick = { importLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
@@ -190,8 +178,10 @@ private fun HomeMainCanvas(
     dockHaze: HazeState,
     gridState: LazyStaggeredGridState,
     listState: LazyListState,
+    searchFocused: Boolean,
     expandedTreePaths: Set<String>,
     onExpandedTreePathsChange: (Set<String>) -> Unit,
+    onClearSearchFocus: () -> Unit,
     onToggleSyncPopover: () -> Unit,
     onLongPressNote: (NoteMetadata) -> Unit,
     onLongPressCategory: (String) -> Unit,
@@ -200,8 +190,6 @@ private fun HomeMainCanvas(
 ) {
     var showNewCatInput by remember { mutableStateOf(false) }
     var newCatDraft by remember { mutableStateOf("") }
-    var creatingSubParent by remember { mutableStateOf<String?>(null) }
-    var subCatDraft by remember { mutableStateOf("") }
 
     val categoryTree = remember(derivedHome.scopedNotes, session.categories) {
         NoteDisplayUtils.buildCategoryTree(derivedHome.scopedNotes, session.categories)
@@ -210,11 +198,19 @@ private fun HomeMainCanvas(
         NoteDisplayUtils.flattenCategoryTree(categoryTree).map { it.path }
     }
     val allExpanded = allTreePaths.isNotEmpty() && allTreePaths.all { expandedTreePaths.contains(it) }
-    val hasActiveFilter = filterQuery.searchQuery.isNotBlank() ||
-        filterQuery.selectedCategory.isNotBlank() ||
-        filterQuery.selectedTags.isNotEmpty()
 
-    Box(modifier = Modifier.fillMaxSize().hazeSource(dockHaze)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeSource(dockHaze)
+            .pointerInput(searchFocused) {
+                if (!searchFocused) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    onClearSearchFocus()
+                }
+            }
+    ) {
         PaperBackgroundLayer(bgHazeState = bgHaze)
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -266,66 +262,105 @@ private fun HomeMainCanvas(
             VaultDeepPullContainer(
                 deepPullEnabled = !vaultState.inVaultView,
                 onDeepPullTrigger = actions.onRequestOpenVault,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).imePadding()
             ) {
-                if (filterQuery.listLayout == ListLayoutMode.WATERFALL) {
-                    WaterfallNoteWall(
-                        notes = derivedHome.visibleNotes,
-                        gridState = gridState,
-                        bgHaze = bgHaze,
-                        searchQuery = filterQuery.searchQuery,
-                        searchHits = filterQuery.searchHits,
-                        selectedTags = filterQuery.selectedTags,
-                        inVaultView = vaultState.inVaultView,
-                        hasActiveFilter = hasActiveFilter,
-                        resolveCoverFile = actions.resolveCoverFile,
-                        onSelectNote = { onDismissPopups(); actions.onSelectNote(it) },
-                        onLongPressNote = onLongPressNote,
-                        onTogglePin = actions.onTogglePin,
-                        onTagClick = actions.onToggleTag,
-                        onClearFilters = { actions.onSearchQueryChange(""); actions.onSelectCategory(""); actions.onClearTags() },
-                        onCreateNote = { actions.onCreateNote(null, null) }
-                    )
-                } else {
-                    CategoryTreeListView(
-                        notes = derivedHome.visibleNotes,
-                        tree = categoryTree,
-                        expandedPaths = expandedTreePaths,
-                        listState = listState,
-                        bgHaze = bgHaze,
-                        selectedCategory = filterQuery.selectedCategory,
-                        searchQuery = filterQuery.searchQuery,
-                        searchHits = filterQuery.searchHits,
-                        selectedTags = filterQuery.selectedTags,
-                        inVaultView = vaultState.inVaultView,
-                        hasActiveFilter = hasActiveFilter,
-                        creatingSubcategoryParent = creatingSubParent,
-                        subcategoryDraft = subCatDraft,
-                        resolveCoverFile = actions.resolveCoverFile,
-                        onToggleFolder = { p ->
-                            onExpandedTreePathsChange(if (expandedTreePaths.contains(p)) expandedTreePaths - p else expandedTreePaths + p)
-                        },
-                        onFilterCategory = actions.onSelectCategory,
-                        onCreateNoteInCategory = { cat -> actions.onCreateNote(null, cat) },
-                        onStartCreateSubcategory = { parent ->
-                            onExpandedTreePathsChange(expandedTreePaths + parent)
-                            creatingSubParent = parent; subCatDraft = ""
-                        },
-                        onSubcategoryDraftChange = { subCatDraft = it },
-                        onCommitSubcategory = { parent ->
-                            if (subCatDraft.isNotBlank()) actions.onCreateCategory("$parent/${subCatDraft.trim()}")
-                            creatingSubParent = null; subCatDraft = ""
-                        },
-                        onCancelSubcategory = { creatingSubParent = null; subCatDraft = "" },
-                        onLongPressCategory = onLongPressCategory,
-                        onSelectNote = { onDismissPopups(); actions.onSelectNote(it) },
-                        onLongPressNote = onLongPressNote,
-                        onClearFilters = { actions.onSearchQueryChange(""); actions.onSelectCategory(""); actions.onClearTags() },
-                        onCreateNote = { actions.onCreateNote(null, null) }
-                    )
-                }
+                HomeNotesViewport(
+                    filterQuery = filterQuery,
+                    derivedHome = derivedHome,
+                    categoryTree = categoryTree,
+                    expandedTreePaths = expandedTreePaths,
+                    gridState = gridState,
+                    listState = listState,
+                    bgHaze = bgHaze,
+                    inVaultView = vaultState.inVaultView,
+                    onExpandedTreePathsChange = onExpandedTreePathsChange,
+                    onLongPressNote = onLongPressNote,
+                    onLongPressCategory = onLongPressCategory,
+                    onDismissPopups = onDismissPopups,
+                    actions = actions
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun HomeNotesViewport(
+    filterQuery: HomeFilterQuery,
+    derivedHome: HomeDerivedData,
+    categoryTree: List<CategoryNode>,
+    expandedTreePaths: Set<String>,
+    gridState: LazyStaggeredGridState,
+    listState: LazyListState,
+    bgHaze: HazeState,
+    inVaultView: Boolean,
+    onExpandedTreePathsChange: (Set<String>) -> Unit,
+    onLongPressNote: (NoteMetadata) -> Unit,
+    onLongPressCategory: (String) -> Unit,
+    onDismissPopups: () -> Unit,
+    actions: HomeActions
+) {
+    var creatingSubParent by remember { mutableStateOf<String?>(null) }
+    var subCatDraft by remember { mutableStateOf("") }
+    val hasActiveFilter = filterQuery.searchQuery.isNotBlank() ||
+        filterQuery.selectedCategory.isNotBlank() ||
+        filterQuery.selectedTags.isNotEmpty()
+
+    if (filterQuery.listLayout == ListLayoutMode.WATERFALL) {
+        WaterfallNoteWall(
+            notes = derivedHome.visibleNotes,
+            gridState = gridState,
+            bgHaze = bgHaze,
+            searchQuery = filterQuery.searchQuery,
+            searchHits = filterQuery.searchHits,
+            selectedTags = filterQuery.selectedTags,
+            inVaultView = inVaultView,
+            hasActiveFilter = hasActiveFilter,
+            resolveCoverFile = actions.resolveCoverFile,
+            onSelectNote = { onDismissPopups(); actions.onSelectNote(it) },
+            onLongPressNote = onLongPressNote,
+            onTogglePin = actions.onTogglePin,
+            onTagClick = actions.onToggleTag,
+            onClearFilters = { actions.onSearchQueryChange(""); actions.onSelectCategory(""); actions.onClearTags() },
+            onCreateNote = { actions.onCreateNote(null, null) }
+        )
+    } else {
+        CategoryTreeListView(
+            notes = derivedHome.visibleNotes,
+            tree = categoryTree,
+            expandedPaths = expandedTreePaths,
+            listState = listState,
+            bgHaze = bgHaze,
+            selectedCategory = filterQuery.selectedCategory,
+            searchQuery = filterQuery.searchQuery,
+            searchHits = filterQuery.searchHits,
+            selectedTags = filterQuery.selectedTags,
+            inVaultView = inVaultView,
+            hasActiveFilter = hasActiveFilter,
+            creatingSubcategoryParent = creatingSubParent,
+            subcategoryDraft = subCatDraft,
+            resolveCoverFile = actions.resolveCoverFile,
+            onToggleFolder = { p ->
+                onExpandedTreePathsChange(if (expandedTreePaths.contains(p)) expandedTreePaths - p else expandedTreePaths + p)
+            },
+            onFilterCategory = actions.onSelectCategory,
+            onCreateNoteInCategory = { cat -> actions.onCreateNote(null, cat) },
+            onStartCreateSubcategory = { parent ->
+                onExpandedTreePathsChange(expandedTreePaths + parent)
+                creatingSubParent = parent; subCatDraft = ""
+            },
+            onSubcategoryDraftChange = { subCatDraft = it },
+            onCommitSubcategory = { parent ->
+                if (subCatDraft.isNotBlank()) actions.onCreateCategory("$parent/${subCatDraft.trim()}")
+                creatingSubParent = null; subCatDraft = ""
+            },
+            onCancelSubcategory = { creatingSubParent = null; subCatDraft = "" },
+            onLongPressCategory = onLongPressCategory,
+            onSelectNote = { onDismissPopups(); actions.onSelectNote(it) },
+            onLongPressNote = onLongPressNote,
+            onClearFilters = { actions.onSearchQueryChange(""); actions.onSelectCategory(""); actions.onClearTags() },
+            onCreateNote = { actions.onCreateNote(null, null) }
+        )
     }
 }
 
@@ -339,6 +374,7 @@ private fun HomeOverlayLayer(
     syncPopoverOpen: Boolean,
     createMenuOpen: Boolean,
     longPressNote: NoteMetadata?,
+    onSearchFocusChange: (Boolean) -> Unit,
     onDismissSync: () -> Unit,
     onToggleCreateMenu: (Boolean) -> Unit,
     onDismissLongPress: () -> Unit,
@@ -357,13 +393,14 @@ private fun HomeOverlayLayer(
         createMenuOpen = createMenuOpen,
         dockHaze = dockHaze,
         onSearchQueryChange = actions.onSearchQueryChange,
+        onSearchFocusChange = onSearchFocusChange,
         onOpenCategories = { onDismissAll(); actions.onOpenCategories() },
         onQuickVoice = { onDismissAll(); actions.onQuickVoice() },
         onCreateDefault = { onDismissAll(); actions.onCreateNote(null, null) },
         onToggleCreateMenu = onToggleCreateMenu,
-        onCreateMarkdown = { actions.onCreateNote("markdown", null) },
-        onCreatePlain = { actions.onCreateNote("plain", null) },
-        onImportMarkdown = onImportClick
+        onCreateMarkdown = { onDismissAll(); actions.onCreateNote("markdown", null) },
+        onCreatePlain = { onDismissAll(); actions.onCreateNote("plain", null) },
+        onImportMarkdown = { onDismissAll(); onImportClick() }
     )
 
     SyncStatusPopover(
@@ -388,28 +425,4 @@ private fun HomeOverlayLayer(
         onExportMarkdown = { target -> shareExportedMarkdown(context, target, actions.onExportMarkdownFile, actions.onToast) },
         onDeleteNote = actions.onDeleteNote
     )
-}
-
-@Composable
-private fun HomeDialogsHost(
-    tagDialogNote: NoteMetadata?,
-    moveDialogNote: NoteMetadata?,
-    manageCategoryPath: String?,
-    derivedHome: HomeDerivedData,
-    categories: List<String>,
-    onDismissTag: () -> Unit,
-    onDismissMove: () -> Unit,
-    onDismissManageCategory: () -> Unit,
-    actions: HomeActions
-) {
-    tagDialogNote?.let { QuickTagDialog(it, derivedHome.allNotebookTags, onDismissTag, actions.onSaveTags) }
-    moveDialogNote?.let { MoveCategoryDialog(it, categories, derivedHome.scopedNotes, onDismissMove, actions.onMoveCategory) }
-    manageCategoryPath?.let { path ->
-        CategoryManageDialog(
-            categoryPath = path,
-            onDismiss = onDismissManageCategory,
-            onRename = { next -> onDismissManageCategory(); actions.onRenameCategory(path, next) },
-            onDelete = { onDismissManageCategory(); actions.onDeleteCategory(path) }
-        )
-    }
 }

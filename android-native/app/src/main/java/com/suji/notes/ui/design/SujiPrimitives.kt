@@ -42,8 +42,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -172,6 +174,17 @@ fun SujiPill(
         else -> colors.paperDeep.copy(alpha = 0.65f)
     }
 
+    val compact = height <= 22.dp
+    val labelStyle = TextStyle(
+        fontFamily = LocalSujiFontFamily.current,
+        fontSize = if (compact) 10.sp else 11.5.sp,
+        lineHeight = if (compact) 12.sp else 14.sp,
+        fontWeight = FontWeight.Medium,
+        color = fg,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)
+    )
+
     Row(
         modifier = modifier
             .height(height)
@@ -179,27 +192,14 @@ fun SujiPill(
             .background(bg)
             .then(if (stroke != Color.Transparent) Modifier.border(0.7.dp, stroke, pillShape) else Modifier)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = if (compact) 7.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp, Alignment.CenterHorizontally)
     ) {
         if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = fg,
-                modifier = Modifier.size(13.dp)
-            )
+            Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 11.dp else 13.dp))
         }
-        Text(
-            text = text,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = fg,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text(text = text, style = labelStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -340,6 +340,14 @@ fun SujiSingleLineInput(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val tightStyle = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = fontSize,
+        color = colors.ink,
+        lineHeight = (fontSize.value * 1.32f).sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)
+    )
 
     BasicTextField(
         value = value,
@@ -347,25 +355,15 @@ fun SujiSingleLineInput(
         singleLine = true,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
-        textStyle = TextStyle(
-            fontFamily = fontFamily,
-            fontSize = fontSize,
-            color = colors.ink,
-            lineHeight = (fontSize.value * 1.35f).sp
-        ),
+        textStyle = tightStyle,
         cursorBrush = SolidColor(colors.accent),
         modifier = modifier,
         decorationBox = { inner ->
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.CenterStart
-            ) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) {
                     Text(
                         text = placeholder,
-                        fontFamily = fontFamily,
-                        fontSize = fontSize,
-                        color = colors.inkGhost,
+                        style = tightStyle.copy(color = colors.inkGhost),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis

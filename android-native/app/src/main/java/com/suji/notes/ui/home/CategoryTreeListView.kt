@@ -1,5 +1,12 @@
 package com.suji.notes.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -48,6 +55,7 @@ import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import java.io.File
 
@@ -96,21 +104,11 @@ fun CategoryTreeListView(
 ) {
     val flatMode = inVaultView || searchQuery.isNotBlank() || selectedTags.isNotEmpty() || selectedCategory == HomeFilterEngine.UNCATEGORIZED_KEY
     val hasNothing = notes.isEmpty() && (flatMode || tree.isEmpty())
-    if (hasNothing) {
-        HomeEmptyState(
-            inVaultView = inVaultView,
-            hasActiveFilter = hasActiveFilter,
-            onClearFilters = onClearFilters,
-            onCreateNote = onCreateNote,
-            modifier = modifier
-        )
-        return
-    }
-
     val uncategorizedLabel = sujiString(R.string.tr_main_category_uncategorized)
 
     val rows = remember(notes, tree, expandedPaths, selectedCategory, flatMode, creatingSubcategoryParent, uncategorizedLabel) {
-        buildTreeRows(
+        if (hasNothing) emptyList()
+        else buildTreeRows(
             notes = notes,
             tree = tree,
             expandedPaths = expandedPaths,
@@ -121,62 +119,86 @@ fun CategoryTreeListView(
         )
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 92.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        items(
-            items = rows,
-            key = { row ->
-                when (row) {
-                    is TreeListRow.SectionTitle -> "sec_${row.key}"
-                    is TreeListRow.FolderRow -> "dir_${row.node.path}"
-                    is TreeListRow.SubcategoryInput -> "subin_${row.parentPath}"
-                    is TreeListRow.EmptyFolderHint -> "empty_${row.path}"
-                    is TreeListRow.NoteRow -> "note_${row.depth}_${row.note.id}"
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(
+                items = rows,
+                key = { row ->
+                    when (row) {
+                        is TreeListRow.SectionTitle -> "sec_${row.key}"
+                        is TreeListRow.FolderRow -> "dir_${row.node.path}"
+                        is TreeListRow.SubcategoryInput -> "subin_${row.parentPath}"
+                        is TreeListRow.EmptyFolderHint -> "empty_${row.path}"
+                        is TreeListRow.NoteRow -> "note_${row.depth}_${row.note.id}"
+                    }
+                }
+            ) { row ->
+                Box(
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(220, easing = SujiTokens.EaseOut),
+                        placementSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                        fadeOutSpec = tween(160, easing = SujiTokens.EaseOut)
+                    )
+                ) {
+                    when (row) {
+                        is TreeListRow.SectionTitle -> TreeSectionHeaderRow(row.label, row.count, row.pinned)
+                        is TreeListRow.FolderRow -> CategoryFolderRow1B(
+                            node = row.node,
+                            expanded = row.expanded,
+                            activeFilter = row.activeFilter,
+                            onClickRow = { onToggleFolder(row.node.path) },
+                            onLongPress = { onLongPressCategory(row.node.path) },
+                            onCreateNoteHere = { onCreateNoteInCategory(row.node.path) },
+                            onCreateSubcategory = { onStartCreateSubcategory(row.node.path) },
+                            onToggleFilter = { onFilterCategory(if (row.activeFilter) "" else row.node.path) }
+                        )
+                        is TreeListRow.SubcategoryInput -> InlineSubcategoryInputRow(
+                            parentName = row.parentName,
+                            depth = row.depth,
+                            value = subcategoryDraft,
+                            onValueChange = onSubcategoryDraftChange,
+                            onCommit = { onCommitSubcategory(row.parentPath) },
+                            onCancel = onCancelSubcategory
+                        )
+                        is TreeListRow.EmptyFolderHint -> Text(
+                            text = sujiString(R.string.tr_main_category_empty_folder),
+                            fontSize = 11.sp,
+                            color = LocalSujiColors.current.inkGhost,
+                            modifier = Modifier.padding(start = (row.depth * 14 + 28).dp, top = 4.dp, bottom = 6.dp)
+                        )
+                        is TreeListRow.NoteRow -> NoteListRowCard(
+                            note = row.note,
+                            depth = row.depth,
+                            showCategoryChip = row.showCategoryChip,
+                            bgHaze = bgHaze,
+                            searchQuery = searchQuery,
+                            snippetOverride = searchHits[row.note.id]?.snippet,
+                            resolveCoverFile = resolveCoverFile,
+                            onClick = { onSelectNote(row.note.id) },
+                            onLongPress = { onLongPressNote(row.note) }
+                        )
+                    }
                 }
             }
-        ) { row ->
-            when (row) {
-                is TreeListRow.SectionTitle -> TreeSectionHeaderRow(row.label, row.count, row.pinned)
-                is TreeListRow.FolderRow -> CategoryFolderRow1B(
-                    node = row.node,
-                    expanded = row.expanded,
-                    activeFilter = row.activeFilter,
-                    onClickRow = { onToggleFolder(row.node.path) },
-                    onLongPress = { onLongPressCategory(row.node.path) },
-                    onCreateNoteHere = { onCreateNoteInCategory(row.node.path) },
-                    onCreateSubcategory = { onStartCreateSubcategory(row.node.path) },
-                    onToggleFilter = { onFilterCategory(if (row.activeFilter) "" else row.node.path) }
-                )
-                is TreeListRow.SubcategoryInput -> InlineSubcategoryInputRow(
-                    parentName = row.parentName,
-                    depth = row.depth,
-                    value = subcategoryDraft,
-                    onValueChange = onSubcategoryDraftChange,
-                    onCommit = { onCommitSubcategory(row.parentPath) },
-                    onCancel = onCancelSubcategory
-                )
-                is TreeListRow.EmptyFolderHint -> Text(
-                    text = sujiString(R.string.tr_main_category_empty_folder),
-                    fontSize = 11.sp,
-                    color = LocalSujiColors.current.inkGhost,
-                    modifier = Modifier.padding(start = (row.depth * 14 + 28).dp, top = 4.dp, bottom = 6.dp)
-                )
-                is TreeListRow.NoteRow -> NoteListRowCard(
-                    note = row.note,
-                    depth = row.depth,
-                    showCategoryChip = row.showCategoryChip,
-                    bgHaze = bgHaze,
-                    searchQuery = searchQuery,
-                    snippetOverride = searchHits[row.note.id]?.snippet,
-                    resolveCoverFile = resolveCoverFile,
-                    onClick = { onSelectNote(row.note.id) },
-                    onLongPress = { onLongPressNote(row.note) }
-                )
-            }
+        }
+
+        AnimatedVisibility(
+            visible = hasNothing,
+            enter = fadeIn(tween(240, easing = SujiTokens.EaseOut)) +
+                scaleIn(spring(dampingRatio = 0.84f, stiffness = 380f), initialScale = 0.94f),
+            exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f)
+        ) {
+            HomeEmptyState(
+                inVaultView = inVaultView,
+                hasActiveFilter = hasActiveFilter,
+                onClearFilters = onClearFilters,
+                onCreateNote = onCreateNote
+            )
         }
     }
 }

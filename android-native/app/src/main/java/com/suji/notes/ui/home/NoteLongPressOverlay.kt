@@ -1,12 +1,15 @@
 package com.suji.notes.ui.home
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,11 +17,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,23 +51,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.suji.notes.R
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
-import com.suji.notes.ui.theme.OrientalTagPill
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -72,11 +72,104 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import java.io.File
 
+@Immutable
+private data class LongPressMotion(
+    val backdropProgress: Float,
+    val cardScale: Float,
+    val cardAlpha: Float,
+    val cardOffsetYPx: Float,
+    val menuScale: Float,
+    val menuAlpha: Float,
+    val menuOffsetYPx: Float
+)
+
+@Composable
+private fun rememberLongPressMotion(
+    transition: Transition<Boolean>,
+    isVisible: Boolean
+): LongPressMotion {
+    val density = LocalDensity.current
+
+    val backdropProgress by transition.animateFloat(
+        transitionSpec = {
+            if (targetState) tween(260, easing = SujiTokens.EaseOut) else tween(210, easing = SujiTokens.EaseOut)
+        },
+        label = "bgFade"
+    ) { if (it) 1f else 0f }
+
+    val cardScale by transition.animateFloat(
+        transitionSpec = {
+            if (targetState) spring(dampingRatio = 0.74f, stiffness = 420f) else tween(185, easing = SujiTokens.EaseOut)
+        },
+        label = "cardScale"
+    ) { if (it) 1f else 0.88f }
+
+    val cardAlpha by transition.animateFloat(
+        transitionSpec = {
+            if (targetState) tween(200, easing = SujiTokens.EaseOut) else tween(165, easing = SujiTokens.EaseOut)
+        },
+        label = "cardAlpha"
+    ) { if (it) 1f else 0f }
+
+    val cardLiftDp by transition.animateFloat(
+        transitionSpec = {
+            if (targetState) spring(dampingRatio = 0.78f, stiffness = 400f) else tween(180, easing = SujiTokens.EaseOut)
+        },
+        label = "cardLift"
+    ) { if (it) 0f else 14f }
+
+    val menuScale by transition.animateFloat(
+        transitionSpec = {
+            if (targetState) spring(dampingRatio = 0.78f, stiffness = 340f) else tween(160, easing = SujiTokens.EaseOut)
+        },
+        label = "menuScale"
+    ) { if (it) 1f else 0.88f }
+
+    val menuAlpha by transition.animateFloat(
+        transitionSpec = {
+            if (targetState) tween(230, delayMillis = 45, easing = SujiTokens.EaseOut)
+            else tween(145, easing = SujiTokens.EaseOut)
+        },
+        label = "menuAlpha"
+    ) { if (it) 1f else 0f }
+
+    val menuDropDp by transition.animateFloat(
+        transitionSpec = {
+            if (targetState) spring(dampingRatio = 0.80f, stiffness = 350f) else tween(160, easing = SujiTokens.EaseOut)
+        },
+        label = "menuDrop"
+    ) { if (it) 0f else -10f }
+
+    // 悬停期极克制的轻盈悬浮呼吸感（0.7% 缩放 + 2dp 微浮）
+    val breathTransition = rememberInfiniteTransition(label = "cardBreath")
+    val breathPhase by breathTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breathPhase"
+    )
+    val liveBreathScale = if (isVisible) 1f + 0.007f * breathPhase else 1f
+    val liveBreathFloatPx = with(density) { (if (isVisible) -2f * breathPhase else 0f).dp.toPx() }
+
+    return LongPressMotion(
+        backdropProgress = backdropProgress,
+        cardScale = cardScale * liveBreathScale,
+        cardAlpha = cardAlpha,
+        cardOffsetYPx = with(density) { cardLiftDp.dp.toPx() } + liveBreathFloatPx,
+        menuScale = menuScale,
+        menuAlpha = menuAlpha,
+        menuOffsetYPx = with(density) { menuDropDp.dp.toPx() }
+    )
+}
+
 /**
- * 1:1 精修 Apple iOS 原生悬浮聚焦液态玻璃长按浮卡（方案 2A）：
- * - 全屏实时高斯虚化背景，左右预留充裕 44dp+ 虚化呼吸区，随手轻点两侧空白即可关闭；
- * - 上方 252dp 精巧聚焦预览卡 + 下方 224dp 阶梯式光学玻璃菜单（零横向色带割裂）；
- * - 隐私未开启态一律中性无绿底误导，仅真正激活态亮竹青 ✓。
+ * 1:1 Apple iOS 悬浮聚焦液态玻璃长按浮卡（方案 2A · 分层弹簧与呼吸感编舞）：
+ * 1. 全屏背景独立渐融高斯虚化（0dp ↔ 22dp，绝不整体缩放），退场保留缓存节点完整播完回弹淡出；
+ * 2. 上方 252dp 预览卡采用轻弹性弹簧浮起，悬停时带微不可察的 2.6s 轻盈悬浮呼吸感；
+ * 3. 下方 224dp 阶梯菜单错峰 45ms 自卡片下缘柔和绽开，左右 44dp+ 充裕虚化留白一触即退。
  */
 @Composable
 fun NoteLongPressOverlay(
@@ -92,54 +185,77 @@ fun NoteLongPressOverlay(
     onExportMarkdown: (NoteMetadata) -> Unit,
     onDeleteNote: (String) -> Unit
 ) {
-    val colors = LocalSujiColors.current
+    var cachedNote by remember { mutableStateOf<NoteMetadata?>(null) }
     if (note != null) {
+        cachedNote = note
         BackHandler(onBack = onDismiss)
     }
 
-    AnimatedVisibility(
-        visible = note != null,
-        enter = fadeIn(tween(150)) + scaleIn(tween(185, easing = SujiTokens.EaseOut), initialScale = 0.92f),
-        exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.95f)
-    ) {
-        val current = note ?: return@AnimatedVisibility
-        val scrimColor = colors.ink.copy(alpha = if (colors.isDark) 0.46f else 0.24f)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .hazeEffect(
-                    state = dockHaze,
-                    style = HazeStyle(
-                        backgroundColor = colors.paper,
-                        tint = HazeTint(scrimColor),
-                        blurRadius = 22.dp,
-                        noiseFactor = 0.02f
-                    )
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-                .padding(horizontal = 44.dp, vertical = 36.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 252.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(11.dp)
-            ) {
-                FocusedMiniNotePreviewCard(
-                    note = current,
-                    dockHaze = dockHaze,
-                    resolveCoverFile = resolveCoverFile
-                )
+    val isVisible = note != null
+    val transition = updateTransition(targetState = isVisible, label = "longPress2A")
 
+    LaunchedEffect(transition.currentState, transition.targetState) {
+        if (!transition.currentState && !transition.targetState) {
+            cachedNote = null
+        }
+    }
+
+    val activeNote = cachedNote ?: return
+    val colors = LocalSujiColors.current
+    val motion = rememberLongPressMotion(transition, isVisible)
+    val scrimMaxAlpha = if (colors.isDark) 0.46f else 0.24f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeEffect(
+                state = dockHaze,
+                style = HazeStyle(
+                    backgroundColor = colors.paper,
+                    tint = HazeTint(colors.ink.copy(alpha = scrimMaxAlpha * motion.backdropProgress)),
+                    blurRadius = (22f * motion.backdropProgress).coerceAtLeast(0.5f).dp,
+                    noiseFactor = 0.02f * motion.backdropProgress
+                )
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = isVisible,
+                onClick = onDismiss
+            )
+            .padding(horizontal = 44.dp, vertical = 36.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 252.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = motion.cardScale
+                    scaleY = motion.cardScale
+                    alpha = motion.cardAlpha
+                    translationY = motion.cardOffsetYPx
+                }
+            ) {
+                FocusedMiniNotePreviewCard(activeNote, dockHaze, resolveCoverFile)
+            }
+
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    transformOrigin = TransformOrigin(0.5f, 0.08f)
+                    scaleX = motion.menuScale
+                    scaleY = motion.menuScale
+                    alpha = motion.menuAlpha
+                    translationY = motion.menuOffsetYPx
+                }
+            ) {
                 FocusedGlassActionMenu(
-                    note = current,
+                    note = activeNote,
                     dockHaze = dockHaze,
                     onDismiss = onDismiss,
                     onSetPrivacy = onSetPrivacy,
@@ -150,123 +266,6 @@ fun NoteLongPressOverlay(
                     onExportMarkdown = onExportMarkdown,
                     onDeleteNote = onDeleteNote
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FocusedMiniNotePreviewCard(
-    note: NoteMetadata,
-    dockHaze: HazeState,
-    resolveCoverFile: (String) -> File
-) {
-    val colors = LocalSujiColors.current
-    val fontFamily = LocalSujiFontFamily.current
-    val context = LocalContext.current
-    val untitled = sujiString(R.string.tr_common_untitled_note)
-    val blankLabel = sujiString(R.string.tr_common_blank_note)
-    val uncatLabel = sujiString(R.string.tr_main_category_uncategorized)
-
-    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.privacy) {
-        if (CoverMetaCache.isCoverAtLeadingPosition(note)) note.coverImage else null
-    }
-    var imgFailed by remember(coverRef) { mutableStateOf(false) }
-
-    val titleText = remember(note.title, note.preview, note.privacy, untitled) {
-        NoteDisplayUtils.getDisplayTitle(note, untitledLabel = untitled)
-    }
-    val previewText = remember(note.preview, note.hasAudio, blankLabel) {
-        NoteDisplayUtils.displayPreview(note.preview).ifEmpty { if (note.hasAudio) "语音记录" else blankLabel }
-    }
-    val visibleTags = remember(note.tags) { note.tags.take(2) }
-
-    SujiGlassSurface(
-        hazeState = dockHaze,
-        shape = RoundedCornerShape(SujiTokens.CardRadiusGlass),
-        enablePrism = false,
-        elevation = 12.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (coverRef != null && !imgFailed) {
-                val model = remember(coverRef) {
-                    if (coverRef.startsWith("http", true)) coverRef else resolveCoverFile(coverRef)
-                }
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(model).memoryCacheKey(coverRef).build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    onError = { imgFailed = true },
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 104.dp).background(colors.paperDeep.copy(alpha = 0.25f))
-                )
-                HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.28f), thickness = 0.5.dp)
-            }
-
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = titleText,
-                        style = sujiTightTextStyle(fontFamily, 13.5.sp, 18.sp, colors.ink, FontWeight.Bold),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (note.isMasked || note.isVault) {
-                        NoteMiniBadge(if (note.isVault) "暗匣" else "防窥", Icons.Rounded.Lock)
-                    }
-                }
-                Spacer(Modifier.height(5.dp))
-                if (note.isMasked) {
-                    MaskedCardSeal(compact = true)
-                } else {
-                    Text(
-                        text = previewText,
-                        style = sujiTightTextStyle(fontFamily, 11.sp, 16.sp, colors.inkFaint),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (visibleTags.isNotEmpty()) {
-                    Spacer(Modifier.height(7.dp))
-                    Row(
-                        modifier = Modifier.height(17.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        visibleTags.forEach { tag ->
-                            OrientalTagPill(tag = tag, compact = true, modifier = Modifier.widthIn(max = 88.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(7.dp))
-                HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.28f), thickness = 0.5.dp)
-                Spacer(Modifier.height(5.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(15.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = note.category.ifBlank { uncatLabel },
-                        style = sujiTightTextStyle(fontFamily, 9.5.sp, 11.sp, colors.inkGhost),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "${NoteDisplayUtils.formatShortDate(note.updatedAt)} · ${sujiString(R.string.tr_common_word_count, note.wordCount)}",
-                        style = sujiTightTextStyle(FontFamily.Monospace, 9.sp, 11.sp, colors.inkGhost),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
             }
         }
     }
@@ -296,14 +295,9 @@ private fun FocusedGlassActionMenu(
         elevation = 12.dp,
         modifier = Modifier
             .width(224.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // 第 1 组：私密防窥与暗匣（未激活态严格中性无绿底，仅激活态亮竹青 ✓）
             Column(modifier = Modifier.padding(vertical = 3.dp)) {
                 ContextMenuRow(
                     icon = Icons.Rounded.VisibilityOff,
@@ -321,10 +315,7 @@ private fun FocusedGlassActionMenu(
                     onClick = { onDismiss(); onSetPrivacy(note.id, if (note.isVault) "" else "vault") }
                 )
             }
-
             Box(Modifier.fillMaxWidth().height(4.5.dp).background(bandColor))
-
-            // 第 2 组：整理与分享
             Column(modifier = Modifier.padding(vertical = 3.dp)) {
                 ContextMenuRow(
                     icon = Icons.Rounded.PushPin,
@@ -334,41 +325,17 @@ private fun FocusedGlassActionMenu(
                     onClick = { onDismiss(); onTogglePin(note.id) }
                 )
                 HorizontalDivider(color = dividerColor, thickness = 0.55.dp, modifier = Modifier.padding(horizontal = 15.dp))
-                ContextMenuRow(
-                    icon = Icons.AutoMirrored.Rounded.Label,
-                    label = "管理印签",
-                    onClick = { onDismiss(); onOpenTags(note) }
-                )
+                ContextMenuRow(Icons.AutoMirrored.Rounded.Label, "管理印签", onClick = { onDismiss(); onOpenTags(note) })
                 HorizontalDivider(color = dividerColor, thickness = 0.55.dp, modifier = Modifier.padding(horizontal = 15.dp))
-                ContextMenuRow(
-                    icon = Icons.AutoMirrored.Rounded.DriveFileMove,
-                    label = "移动分类",
-                    onClick = { onDismiss(); onOpenMoveCategory(note) }
-                )
+                ContextMenuRow(Icons.AutoMirrored.Rounded.DriveFileMove, "移动分类", onClick = { onDismiss(); onOpenMoveCategory(note) })
                 HorizontalDivider(color = dividerColor, thickness = 0.55.dp, modifier = Modifier.padding(horizontal = 15.dp))
-                ContextMenuRow(
-                    icon = Icons.Rounded.Image,
-                    label = "生成素记长图",
-                    onClick = { onDismiss(); onOpenPoster(note) }
-                )
+                ContextMenuRow(Icons.Rounded.Image, "生成素记长图", onClick = { onDismiss(); onOpenPoster(note) })
                 HorizontalDivider(color = dividerColor, thickness = 0.55.dp, modifier = Modifier.padding(horizontal = 15.dp))
-                ContextMenuRow(
-                    icon = Icons.Rounded.FileUpload,
-                    label = sujiString(R.string.tr_note_menu_export),
-                    onClick = { onDismiss(); onExportMarkdown(note) }
-                )
+                ContextMenuRow(Icons.Rounded.FileUpload, sujiString(R.string.tr_note_menu_export), onClick = { onDismiss(); onExportMarkdown(note) })
             }
-
             Box(Modifier.fillMaxWidth().height(4.5.dp).background(bandColor))
-
-            // 第 3 组：危险操作
             Column(modifier = Modifier.padding(vertical = 3.dp)) {
-                ContextMenuRow(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = "移入回收站",
-                    tintOverride = colors.danger,
-                    onClick = { onDismiss(); onDeleteNote(note.id) }
-                )
+                ContextMenuRow(Icons.Rounded.DeleteOutline, "移入回收站", tintOverride = colors.danger, onClick = { onDismiss(); onDeleteNote(note.id) })
             }
         }
     }
@@ -385,14 +352,12 @@ private fun ContextMenuRow(
     onClick: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     val textColor = tintOverride ?: if (active) colors.accent else colors.ink
     val iconColor = tintOverride ?: if (active) colors.accent else colors.inkFaint
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 9.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 9.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -401,27 +366,28 @@ private fun ContextMenuRow(
             horizontalArrangement = Arrangement.spacedBy(9.dp),
             modifier = Modifier.weight(1f)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconColor,
-                modifier = Modifier.size(15.dp).rotate(iconRotation)
-            )
+            Icon(icon, null, tint = iconColor, modifier = Modifier.size(15.dp).rotate(iconRotation))
             Text(
                 text = label,
-                fontSize = 13.sp,
-                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                color = textColor,
+                style = sujiTightTextStyle(
+                    fontFamily = fontFamily,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    color = textColor,
+                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
         if (activeBadge != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(activeBadge, fontSize = 10.5.sp, color = colors.accent, maxLines = 1, softWrap = false)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = activeBadge,
+                    style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.accent, FontWeight.Medium),
+                    maxLines = 1,
+                    softWrap = false
+                )
                 Icon(Icons.Rounded.Check, null, tint = colors.accent, modifier = Modifier.size(12.dp))
             }
         }

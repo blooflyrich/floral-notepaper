@@ -15,17 +15,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -38,14 +44,23 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,6 +72,7 @@ import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 
@@ -73,6 +89,7 @@ fun HomeBottomDock(
     createMenuOpen: Boolean,
     dockHaze: HazeState,
     onSearchQueryChange: (String) -> Unit,
+    onSearchFocusChange: (Boolean) -> Unit = {},
     onOpenCategories: () -> Unit,
     onQuickVoice: () -> Unit,
     onCreateDefault: () -> Unit,
@@ -83,6 +100,12 @@ fun HomeBottomDock(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    fun clearSearchFocus() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
     val categoryLabel = when {
         activeCategory.isBlank() -> "分类"
         activeCategory == HomeFilterEngine.UNCATEGORIZED_KEY -> sujiString(R.string.tr_main_category_uncategorized)
@@ -106,7 +129,8 @@ fun HomeBottomDock(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                // 随 Android 11+ IME 键盘帧同步平滑上浮，彻底避免软键盘遮挡底部搜索与交互舱
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = SujiTokens.DockHorizontalMargin, vertical = SujiTokens.DockBottomMargin),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -137,7 +161,8 @@ fun HomeBottomDock(
                     inVaultView = inVaultView,
                     dockHaze = dockHaze,
                     onSearchQueryChange = onSearchQueryChange,
-                    onOpenCategories = onOpenCategories,
+                    onSearchFocusChange = onSearchFocusChange,
+                    onOpenCategories = { clearSearchFocus(); onOpenCategories() },
                     modifier = Modifier.weight(1f)
                 )
 
@@ -148,7 +173,7 @@ fun HomeBottomDock(
                     elevation = 7.dp,
                     modifier = Modifier
                         .size(SujiTokens.DockHeight)
-                        .clickable(role = Role.Button, onClick = onQuickVoice)
+                        .clickable(role = Role.Button) { clearSearchFocus(); onQuickVoice() }
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.Mic, "快速语音速记", tint = colors.accent, modifier = Modifier.size(20.dp))
@@ -157,8 +182,8 @@ fun HomeBottomDock(
 
                 BottomDockCreateSplitButton(
                     createMenuOpen = createMenuOpen,
-                    onCreateDefault = onCreateDefault,
-                    onToggleMenu = { onToggleCreateMenu(!createMenuOpen) }
+                    onCreateDefault = { clearSearchFocus(); onCreateDefault() },
+                    onToggleMenu = { clearSearchFocus(); onToggleCreateMenu(!createMenuOpen) }
                 )
             }
         }
@@ -173,10 +198,31 @@ private fun BottomDockSearchCapsule(
     inVaultView: Boolean,
     dockHaze: HazeState,
     onSearchQueryChange: (String) -> Unit,
+    onSearchFocusChange: (Boolean) -> Unit,
     onOpenCategories: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var searchFocused by remember { mutableStateOf(false) }
+    var imeShownDuringFocus by remember { mutableStateOf(false) }
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+
+    // 软键盘被返回键或收起键关闭后立刻清除焦点，杜绝搜索光标常驻及回到主页自动弹出输入法
+    LaunchedEffect(searchFocused, imeVisible) {
+        if (!searchFocused) {
+            imeShownDuringFocus = false
+        } else if (imeVisible) {
+            imeShownDuringFocus = true
+        } else if (imeShownDuringFocus) {
+            imeShownDuringFocus = false
+            focusManager.clearFocus(force = true)
+        }
+    }
+
     SujiGlassSurface(
         hazeState = dockHaze,
         shape = RoundedCornerShape(24.dp),
@@ -195,7 +241,19 @@ private fun BottomDockSearchCapsule(
                 onValueChange = onSearchQueryChange,
                 placeholder = "搜索笔记或 #标签…",
                 fontSize = 13.5.sp,
-                modifier = Modifier.weight(1f)
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                }),
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { state ->
+                        if (searchFocused != state.isFocused) {
+                            searchFocused = state.isFocused
+                            onSearchFocusChange(state.isFocused)
+                        }
+                    }
             )
             if (searchQuery.isNotEmpty()) {
                 SujiIconSlot(
@@ -229,9 +287,13 @@ private fun BottomDockSearchCapsule(
                     )
                     Text(
                         text = categoryLabel,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (hasActiveCategory) colors.accent else colors.inkSoft,
+                        style = sujiTightTextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                            color = if (hasActiveCategory) colors.accent else colors.inkSoft,
+                            fontWeight = FontWeight.Medium
+                        ),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -288,12 +350,13 @@ private fun CreateNotePopupMenu(
     onImportMarkdown: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     SujiGlassSurface(
         hazeState = dockHaze,
         shape = RoundedCornerShape(18.dp),
         enablePrism = false,
         elevation = 10.dp,
-        modifier = Modifier.width(228.dp)
+        modifier = Modifier.width(232.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             CreateNoteMenuItem("Markdown 笔记", "源码与实时预览，支持公式/代码", defaultNoteKind != "plain", onCreateMarkdown)
@@ -306,7 +369,12 @@ private fun CreateNotePopupMenu(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Rounded.FileDownload, null, tint = colors.inkFaint, modifier = Modifier.size(15.dp))
-                Text(sujiString(R.string.tr_main_sidebar_import_markdown), fontSize = 12.5.sp, color = colors.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = sujiString(R.string.tr_main_sidebar_import_markdown),
+                    style = sujiTightTextStyle(fontFamily, 12.5.sp, 16.sp, colors.inkSoft),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -320,14 +388,31 @@ private fun CreateNoteMenuItem(
     onClick: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     Column(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.ink, maxLines = 1, softWrap = false)
-            if (isDefault) SujiPill(text = sujiString(R.string.tr_common_default), height = 19.dp, tinted = true)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                style = sujiTightTextStyle(fontFamily, 13.sp, 17.sp, colors.ink, FontWeight.SemiBold),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (isDefault) SujiPill(text = sujiString(R.string.tr_common_default), height = 18.dp, tinted = true)
         }
-        Text(subtitle, fontSize = 10.5.sp, color = colors.inkGhost, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = subtitle,
+            style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.inkGhost),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
