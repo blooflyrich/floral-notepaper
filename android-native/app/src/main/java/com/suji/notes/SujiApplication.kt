@@ -1,6 +1,13 @@
 package com.suji.notes
 
 import android.app.Application
+import android.content.Context
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
+import coil3.request.crossfade
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.ui.theme.SujiFontManager
 import kotlinx.coroutines.CoroutineScope
@@ -9,7 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import ru.noties.jlatexmath.JLatexMathAndroid
 
-class SujiApplication : Application() {
+class SujiApplication : Application(), SingletonImageLoader.Factory {
 
     lateinit var repository: SujiRepository
         private set
@@ -27,6 +34,23 @@ class SujiApplication : Application() {
         appScope.launch {
             runCatching { JLatexMathAndroid.init(applicationContext) }
         }
+    }
+
+    override fun newImageLoader(context: Context): ImageLoader {
+        return ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.22)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(context.cacheDir.resolve("coil3_image_cache"))
+                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(false) // 首帧直出配合 CoverMetaCache 锁高，彻底消灭瀑布流切回闪烁
+            .build()
     }
 
     companion object {

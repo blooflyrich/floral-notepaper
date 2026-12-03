@@ -18,7 +18,8 @@ import java.util.Locale
 
 data class QuickNoteDrainResult(
     val openNoteId: String? = null,
-    val isFreshDraft: Boolean = false
+    val isFreshDraft: Boolean = false,
+    val didIngest: Boolean = false
 )
 
 /**
@@ -47,14 +48,17 @@ object QuickNoteIngestor {
         }
     }
 
-    fun drainAsync(context: Context, onOpenEditor: ((QuickNoteDrainResult) -> Unit)? = null) {
+    fun drainAsync(
+        context: Context,
+        onDrained: ((QuickNoteDrainResult) -> Unit)? = null
+    ) {
         val appCtx = context.applicationContext
         scope.launch {
             val result = drainBlocking(appCtx)
-            if (!result.openNoteId.isNullOrBlank()) {
-                if (onOpenEditor != null) {
-                    onOpenEditor(result)
-                } else {
+            if (result.didIngest || !result.openNoteId.isNullOrBlank()) {
+                if (onDrained != null) {
+                    onDrained(result)
+                } else if (!result.openNoteId.isNullOrBlank()) {
                     pendingOpenResult = result
                 }
             }
@@ -72,6 +76,7 @@ object QuickNoteIngestor {
         repo.ensureInitialized()
 
         var openResult = QuickNoteDrainResult()
+        var ingestedAny = false
         val stampFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 
         for (i in 0 until arr.length()) {
@@ -139,8 +144,13 @@ object QuickNoteIngestor {
                         kind = existing.kind
                     )
                 )
+                ingestedAny = true
                 if (openEditor) {
-                    openResult = QuickNoteDrainResult(openNoteId = existing.id, isFreshDraft = false)
+                    openResult = QuickNoteDrainResult(
+                        openNoteId = existing.id,
+                        isFreshDraft = false,
+                        didIngest = true
+                    )
                 }
                 continue
             }
@@ -161,6 +171,7 @@ object QuickNoteIngestor {
             val created = repo.createNote(
                 SaveNoteRequest(title = title, content = initialTextContent, category = "", kind = kind)
             ).getOrNull() ?: continue
+            ingestedAny = true
 
             if (imagePaths.isNotEmpty() || audioPaths.isNotEmpty()) {
                 val savedImgs = imagePaths.mapNotNull { path ->
@@ -185,11 +196,19 @@ object QuickNoteIngestor {
                 )
             }
             if (openEditor) {
-                openResult = QuickNoteDrainResult(openNoteId = created.id, isFreshDraft = isCompletelyEmpty)
+                openResult = QuickNoteDrainResult(
+                    openNoteId = created.id,
+                    isFreshDraft = isCompletelyEmpty,
+                    didIngest = true
+                )
             }
         }
 
-        openResult
+        if (ingestedAny && !openResult.didIngest) {
+            openResult.copy(didIngest = true)
+        } else {
+            openResult
+        }
     }
 
     /** 1:1 复刻 `floatingBubble.ts:406-417` `quickTextToPlainHtml`：严格 HTML 转义 + `<div>` 块级包裹。 */

@@ -1,0 +1,381 @@
+package com.suji.notes.ui.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import com.suji.notes.R
+import com.suji.notes.core.NoteMetadata
+import com.suji.notes.core.NoteSearchHit
+import com.suji.notes.core.sujiString
+import com.suji.notes.ui.design.SujiGlassSurface
+import com.suji.notes.ui.state.HomeFilterEngine
+import com.suji.notes.ui.theme.LocalSujiColors
+import dev.chrisbanes.haze.HazeState
+import java.io.File
+
+private sealed interface TreeListRow {
+    data class SectionTitle(val key: String, val label: String, val count: Int, val pinned: Boolean = false) : TreeListRow
+    data class FolderRow(val node: CategoryNode, val expanded: Boolean, val activeFilter: Boolean) : TreeListRow
+    data class SubcategoryInput(val parentPath: String, val parentName: String, val depth: Int) : TreeListRow
+    data class EmptyFolderHint(val path: String, val depth: Int) : TreeListRow
+    data class NoteRow(val note: NoteMetadata, val depth: Int, val showCategoryChip: Boolean) : TreeListRow
+}
+
+/**
+ * 1:1 复刻 v3.1.2 / v3.2.1 方案 1B 首页多级目录树清单：
+ * - 第 0 帧即同步按折叠态初始化，彻底消除冷启全展开再合拢的闪烁残影；
+ * - 共用 `CategoryFolderRow1B`（数量角标跟随 + 右侧 3 枚 26×26dp 槽位）。
+ */
+@Composable
+fun CategoryTreeListView(
+    notes: List<NoteMetadata>,
+    tree: List<CategoryNode>,
+    expandedPaths: Set<String>,
+    listState: LazyListState,
+    bgHaze: HazeState,
+    selectedCategory: String,
+    searchQuery: String,
+    searchHits: Map<String, NoteSearchHit>,
+    selectedTags: Set<String>,
+    inVaultView: Boolean,
+    hasActiveFilter: Boolean,
+    creatingSubcategoryParent: String?,
+    subcategoryDraft: String,
+    resolveCoverFile: (String) -> File,
+    onToggleFolder: (String) -> Unit,
+    onFilterCategory: (String) -> Unit,
+    onCreateNoteInCategory: (String) -> Unit,
+    onStartCreateSubcategory: (String) -> Unit,
+    onSubcategoryDraftChange: (String) -> Unit,
+    onCommitSubcategory: (String) -> Unit,
+    onCancelSubcategory: () -> Unit,
+    onLongPressCategory: (String) -> Unit,
+    onSelectNote: (String) -> Unit,
+    onLongPressNote: (NoteMetadata) -> Unit,
+    onClearFilters: () -> Unit,
+    onCreateNote: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val flatMode = inVaultView || searchQuery.isNotBlank() || selectedTags.isNotEmpty() || selectedCategory == HomeFilterEngine.UNCATEGORIZED_KEY
+    val hasNothing = notes.isEmpty() && (flatMode || tree.isEmpty())
+    if (hasNothing) {
+        HomeEmptyState(
+            inVaultView = inVaultView,
+            hasActiveFilter = hasActiveFilter,
+            onClearFilters = onClearFilters,
+            onCreateNote = onCreateNote,
+            modifier = modifier
+        )
+        return
+    }
+
+    val uncategorizedLabel = sujiString(R.string.tr_main_category_uncategorized)
+
+    val rows = remember(notes, tree, expandedPaths, selectedCategory, flatMode, creatingSubcategoryParent, uncategorizedLabel) {
+        buildTreeRows(
+            notes = notes,
+            tree = tree,
+            expandedPaths = expandedPaths,
+            selectedCategory = selectedCategory,
+            flatMode = flatMode,
+            creatingSubcategoryParent = creatingSubcategoryParent,
+            uncategorizedLabel = uncategorizedLabel
+        )
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        items(
+            items = rows,
+            key = { row ->
+                when (row) {
+                    is TreeListRow.SectionTitle -> "sec_${row.key}"
+                    is TreeListRow.FolderRow -> "dir_${row.node.path}"
+                    is TreeListRow.SubcategoryInput -> "subin_${row.parentPath}"
+                    is TreeListRow.EmptyFolderHint -> "empty_${row.path}"
+                    is TreeListRow.NoteRow -> "note_${row.depth}_${row.note.id}"
+                }
+            }
+        ) { row ->
+            when (row) {
+                is TreeListRow.SectionTitle -> TreeSectionHeaderRow(row.label, row.count, row.pinned)
+                is TreeListRow.FolderRow -> CategoryFolderRow1B(
+                    node = row.node,
+                    expanded = row.expanded,
+                    activeFilter = row.activeFilter,
+                    onClickRow = { onToggleFolder(row.node.path) },
+                    onLongPress = { onLongPressCategory(row.node.path) },
+                    onCreateNoteHere = { onCreateNoteInCategory(row.node.path) },
+                    onCreateSubcategory = { onStartCreateSubcategory(row.node.path) },
+                    onToggleFilter = { onFilterCategory(if (row.activeFilter) "" else row.node.path) }
+                )
+                is TreeListRow.SubcategoryInput -> InlineSubcategoryInputRow(
+                    parentName = row.parentName,
+                    depth = row.depth,
+                    value = subcategoryDraft,
+                    onValueChange = onSubcategoryDraftChange,
+                    onCommit = { onCommitSubcategory(row.parentPath) },
+                    onCancel = onCancelSubcategory
+                )
+                is TreeListRow.EmptyFolderHint -> Text(
+                    text = sujiString(R.string.tr_main_category_empty_folder),
+                    fontSize = 11.sp,
+                    color = LocalSujiColors.current.inkGhost,
+                    modifier = Modifier.padding(start = (row.depth * 14 + 28).dp, top = 4.dp, bottom = 6.dp)
+                )
+                is TreeListRow.NoteRow -> NoteListRowCard(
+                    note = row.note,
+                    depth = row.depth,
+                    showCategoryChip = row.showCategoryChip,
+                    bgHaze = bgHaze,
+                    searchQuery = searchQuery,
+                    snippetOverride = searchHits[row.note.id]?.snippet,
+                    resolveCoverFile = resolveCoverFile,
+                    onClick = { onSelectNote(row.note.id) },
+                    onLongPress = { onLongPressNote(row.note) }
+                )
+            }
+        }
+    }
+}
+
+private fun buildTreeRows(
+    notes: List<NoteMetadata>,
+    tree: List<CategoryNode>,
+    expandedPaths: Set<String>,
+    selectedCategory: String,
+    flatMode: Boolean,
+    creatingSubcategoryParent: String?,
+    uncategorizedLabel: String
+): List<TreeListRow> {
+    val out = mutableListOf<TreeListRow>()
+    val pinned = notes.filter { it.pinned }
+    val unpinned = notes.filter { !it.pinned }
+
+    if (pinned.isNotEmpty()) {
+        out.add(TreeListRow.SectionTitle("pinned", "置顶", pinned.size, pinned = true))
+        pinned.forEach { out.add(TreeListRow.NoteRow(it, depth = 0, showCategoryChip = true)) }
+    }
+
+    if (flatMode) {
+        unpinned.forEach { out.add(TreeListRow.NoteRow(it, depth = 0, showCategoryChip = true)) }
+        return out
+    }
+
+    val byCat = unpinned.groupBy { it.category.trim().trim('/') }
+    val forceExpand = if (selectedCategory.isNotBlank()) {
+        NoteDisplayUtils.categoryAncestors(selectedCategory).toSet()
+    } else emptySet()
+
+    fun appendNode(node: CategoryNode) {
+        val isCreatingHere = creatingSubcategoryParent == node.path
+        val isExpanded = isCreatingHere || forceExpand.contains(node.path) || expandedPaths.contains(node.path)
+        val isFiltering = selectedCategory == node.path
+        out.add(TreeListRow.FolderRow(node, expanded = isExpanded, activeFilter = isFiltering))
+        if (isExpanded) {
+            if (isCreatingHere) {
+                out.add(TreeListRow.SubcategoryInput(node.path, node.name, node.depth + 1))
+            }
+            node.children.forEach(::appendNode)
+            val direct = byCat[node.path].orEmpty()
+            direct.forEach { out.add(TreeListRow.NoteRow(it, depth = node.depth + 1, showCategoryChip = false)) }
+            if (node.children.isEmpty() && direct.isEmpty() && !isCreatingHere) {
+                out.add(TreeListRow.EmptyFolderHint(node.path, node.depth + 1))
+            }
+        }
+    }
+
+    val filteredRoots = if (selectedCategory.isNotBlank()) {
+        NoteDisplayUtils.flattenCategoryTree(tree).filter { it.path == selectedCategory }
+    } else tree
+    filteredRoots.forEach(::appendNode)
+
+    val uncatNotes = byCat[""].orEmpty()
+    if (uncatNotes.isNotEmpty() && selectedCategory.isBlank()) {
+        out.add(TreeListRow.SectionTitle("uncat", uncategorizedLabel, uncatNotes.size))
+        uncatNotes.forEach { out.add(TreeListRow.NoteRow(it, depth = 0, showCategoryChip = false)) }
+    }
+    return out
+}
+
+@Composable
+private fun NoteListRowCard(
+    note: NoteMetadata,
+    depth: Int,
+    showCategoryChip: Boolean,
+    bgHaze: HazeState,
+    searchQuery: String,
+    snippetOverride: String?,
+    resolveCoverFile: (String) -> File,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit
+) {
+    val colors = LocalSujiColors.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val untitled = sujiString(R.string.tr_common_untitled_note)
+    val blankLabel = sujiString(R.string.tr_common_blank_note)
+    val titleText = remember(note.title, note.preview, note.privacy, untitled) {
+        NoteDisplayUtils.getDisplayTitle(note, untitledLabel = untitled)
+    }
+    val previewText = remember(note.preview, snippetOverride, note.hasAudio, blankLabel) {
+        NoteDisplayUtils.displayPreview(snippetOverride ?: note.preview).ifEmpty {
+            if (note.hasAudio) "语音记录" else blankLabel
+        }
+    }
+    val coverRef = note.coverImage?.takeIf { !note.isMasked && it.isNotBlank() }
+    var thumbFailed by remember(coverRef) { mutableStateOf(false) }
+    val highlightBg = colors.accent.copy(alpha = 0.18f)
+    val indent = (depth * 14).dp
+    val guideColor = colors.accent.copy(alpha = 0.16f)
+
+    val inner: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    }
+                )
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = NoteDisplayUtils.buildHighlightedText(titleText, searchQuery, highlightBg, colors.accent),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (note.isMasked) {
+                    MaskedCardSeal(compact = true)
+                } else {
+                    Text(
+                        text = NoteDisplayUtils.buildHighlightedText(previewText, searchQuery, highlightBg, colors.accent),
+                        fontSize = 11.5.sp,
+                        color = colors.inkFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = NoteDisplayUtils.formatShortDate(note.updatedAt),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        color = colors.inkGhost
+                    )
+                    if (note.isMasked || note.isVault) {
+                        NoteMiniBadge(if (note.isVault) "暗匣" else "防窥", Icons.Rounded.Lock)
+                    }
+                    if (note.hasAudio && !note.isMasked) {
+                        NoteMiniBadge("语音", Icons.Rounded.Mic)
+                    }
+                    if (showCategoryChip && note.category.isNotBlank()) {
+                        Text(
+                            text = note.category.substringAfterLast('/'),
+                            fontSize = 9.5.sp,
+                            color = colors.accent.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (coverRef != null && !thumbFailed) {
+                val model = remember(coverRef) {
+                    if (coverRef.startsWith("http", true)) coverRef else resolveCoverFile(coverRef)
+                }
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(model).memoryCacheKey(coverRef).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onError = { thumbFailed = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.paperDeep.copy(alpha = 0.25f))
+                )
+            }
+        }
+    }
+
+    val wrapModifier = Modifier
+        .fillMaxWidth()
+        .drawBehind {
+            if (depth > 0) {
+                val x = ((depth - 1) * 14 + 13).dp.toPx()
+                drawLine(guideColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+            }
+        }
+        .padding(start = indent)
+
+    if (colors.liquidGlass) {
+        SujiGlassSurface(
+            hazeState = bgHaze,
+            shape = RoundedCornerShape(16.dp),
+            prismTint = CoverMetaCache.resolveCardPrismTint(note, null, colors.accentHex, colors.isDark),
+            elevation = 3.dp,
+            modifier = wrapModifier
+        ) { inner() }
+    } else {
+        val shape = RoundedCornerShape(14.dp)
+        Box(
+            modifier = wrapModifier
+                .clip(shape)
+                .background(colors.cardSurface)
+                .border(0.65.dp, colors.paperDeep.copy(alpha = 0.58f), shape)
+        ) { inner() }
+    }
+}

@@ -1,20 +1,21 @@
 package com.suji.notes.ui.state
 
 import android.app.Application
-import android.content.res.Configuration
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.suji.notes.FloatingBubbleService
+import com.suji.notes.FloatingBubbleStore
 import com.suji.notes.SujiApplication
 import com.suji.notes.core.AppConfig
 import com.suji.notes.core.CoreEvent
 import com.suji.notes.core.FontChoice
 import com.suji.notes.core.NoteMetadata
+import com.suji.notes.core.QuickNoteDrainResult
+import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.core.SujiBridge
 import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.ui.theme.MonetEngine
-import com.suji.notes.ui.theme.resolvePaperThemeForMode
-import com.suji.notes.ui.theme.resolveSujiColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -23,12 +24,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 顶层会话状态（轻量化、零巨石计算属性）：
- * 仅承载冷启动就绪态、外观/三语配置、导航路由、暗匣锁态与轻量 Toast。
- * 列表筛选交给 `HomeFilterStateHolder`，局域网同步交给 `SyncStateHolder`。
+ * 列表筛选交给 `HomeFilterStateHolder`，同步交给 `SyncStateHolder`，
+ * 暗匣交给 `VaultStateHolder`，外观/莫奈/三语交给 `AppearanceController`。
  */
 data class AppSessionState(
     val isReady: Boolean = false,
@@ -43,11 +43,10 @@ data class AppSessionState(
     val isManualMonetSeed: Boolean = false,
     val fontChoice: FontChoice = FontChoice.HARMONY,
     val fontSizeSp: Int = 14,
+    val defaultNoteKind: String = "markdown",
     val floatingBubbleEnabled: Boolean = false,
     val showVaultTopbarButton: Boolean = false,
-    val inVaultView: Boolean = false,
-    val vaultUnlocked: Boolean = false,
-    val vaultDialogMode: VaultDialogMode? = null,
+    val freshDraftNoteId: String? = null,
     val toastMessage: String? = null,
     val categories: List<String> = emptyList(),
     val noteCountTotal: Int = 0,
@@ -64,12 +63,12 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     private val _allNotes = MutableStateFlow<List<NoteMetadata>>(emptyList())
     val allNotes: StateFlow<List<NoteMetadata>> = _allNotes.asStateFlow()
 
-    private val _vaultPair = MutableStateFlow(false to false)
+    val vault = VaultStateHolder()
 
     val homeFilter = HomeFilterStateHolder(
         scope = viewModelScope,
         allNotesFlow = _allNotes,
-        vaultStateFlow = _vaultPair,
+        vaultStateFlow = vault.vaultPair,
         initialLayout = repo.getListLayoutMode(),
         onPersistLayout = repo::setListLayoutMode
     )
@@ -80,18 +79,29 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         onToast = ::showToast
     )
 
+    val noteActions = NoteActionsHandler(
+        scope = viewModelScope,
+        repo = repo,
+        onReloadNotes = ::scheduleReloadNotes,
+        onToast = ::showToast
+    )
+
+    val appearance = AppearanceController(
+        app = application,
+        scope = viewModelScope,
+        repo = repo,
+        sessionFlow = _session,
+        persistConfig = ::persistConfig
+    )
+
     private var toastJob: Job? = null
     private var reloadJob: Job? = null
     private var searchJob: Job? = null
+    private var pendingShortcutAction: String? = null
 
     init {
         bootstrapCore()
         observeCoreEvents()
-    }
-
-    private fun isSystemDarkNow(): Boolean {
-        val uiMode = getApplication<Application>().resources.configuration.uiMode
-        return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 
     private fun buildInitialSession(): AppSessionState {
@@ -107,6 +117,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             isManualMonetSeed = !manualSeed.isNullOrBlank(),
             fontChoice = repo.getFontChoice(),
             fontSizeSp = repo.getFontSizeSp(),
+            defaultNoteKind = repo.getDefaultNoteKind(),
             floatingBubbleEnabled = repo.getFloatingBubbleEnabled(),
             showVaultTopbarButton = repo.getShowVaultTopbarButton()
         )
@@ -116,6 +127,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         val t0 = System.currentTimeMillis()
         viewModelScope.launch {
             repo.initAsync()
+            val coldDrain = QuickNoteIngestor.drainBlocking(getApplication())
             val notes = repo.listNotes().getOrDefault(emptyList())
             val categories = repo.listCategories().getOrDefault(emptyList())
             val config = repo.loadConfig().getOrNull()
@@ -128,6 +140,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
                 val resolvedTexture = config?.paperTexture?.takeIf { it.isNotBlank() } ?: s.paperTexture
                 val resolvedGlass = config?.liquidGlassCards ?: s.liquidGlassCards
                 val resolvedFontSize = config?.fontSize ?: s.fontSizeSp
+                val resolvedDefaultKind = config?.defaultNoteKind?.takeIf { it.isNotBlank() } ?: s.defaultNoteKind
                 val resolvedVaultBtn = config?.showVaultTopbarButton ?: s.showVaultTopbarButton
 
                 repo.setLocale(resolvedLocale)
@@ -136,6 +149,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
                 repo.setPaperTexture(resolvedTexture)
                 repo.setLiquidGlassCards(resolvedGlass)
                 repo.setFontSizeSp(resolvedFontSize)
+                repo.setDefaultNoteKind(resolvedDefaultKind)
                 repo.setShowVaultTopbarButton(resolvedVaultBtn)
 
                 s.copy(
@@ -147,6 +161,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
                     paperTexture = resolvedTexture,
                     liquidGlassCards = resolvedGlass,
                     fontSizeSp = resolvedFontSize,
+                    defaultNoteKind = resolvedDefaultKind,
                     showVaultTopbarButton = resolvedVaultBtn,
                     categories = categories,
                     noteCountTotal = notes.size,
@@ -154,10 +169,20 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
 
-            syncFloatingThemePalette()
-            refreshMonetWallpaperIfAuto()
+            appearance.syncFloatingThemePalette()
+            appearance.refreshMonetWallpaperIfAuto()
 
-            // 后台延迟拉起局域网同步栈，首帧零阻塞
+            val stashedOpen = QuickNoteIngestor.consumePendingOpen()
+            val toOpen = coldDrain.takeIf { !it.openNoteId.isNullOrBlank() } ?: stashedOpen
+            if (toOpen != null && !toOpen.openNoteId.isNullOrBlank()) {
+                openNote(toOpen.openNoteId, isFreshDraft = toOpen.isFreshDraft)
+            } else {
+                pendingShortcutAction?.let { act ->
+                    pendingShortcutAction = null
+                    executeShortcutAction(act)
+                }
+            }
+
             launch(Dispatchers.IO) {
                 delay(180L)
                 repo.startSyncAsync()
@@ -190,6 +215,35 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun onQuickNoteDrained(result: QuickNoteDrainResult) {
+        if (result.didIngest) scheduleReloadNotes()
+        val targetId = result.openNoteId
+        if (!targetId.isNullOrBlank()) {
+            if (_session.value.isReady) {
+                openNote(targetId, isFreshDraft = result.isFreshDraft)
+            } else {
+                QuickNoteIngestor.stashPendingOpen(result)
+            }
+        }
+    }
+
+    fun handleShortcutAction(action: String) {
+        if (!_session.value.isReady) {
+            pendingShortcutAction = action
+            return
+        }
+        executeShortcutAction(action)
+    }
+
+    private fun executeShortcutAction(action: String) {
+        when (action) {
+            ACTION_QUICK_NEW_NOTE -> createNewNote()
+            ACTION_QUICK_VOICE -> requestQuickVoice()
+        }
+    }
+
+    fun requestQuickVoice() = showToast("语音速记条将在 Stage 4 完整上线")
+
     fun updateSearchQuery(query: String) {
         homeFilter.updateSearchQuery(query)
         searchJob?.cancel()
@@ -211,83 +265,110 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun openNote(noteId: String, isFreshDraft: Boolean = false) {
+        _session.update {
+            it.copy(
+                route = SujiRoute.Editor(noteId),
+                freshDraftNoteId = if (isFreshDraft) noteId else null
+            )
+        }
+    }
+
+    fun createNewNote(kindOverride: String? = null, categoryOverride: String? = null) {
+        val s = _session.value
+        val inVault = vault.state.value.inVaultView && vault.state.value.vaultUnlocked
+        val kind = kindOverride ?: s.defaultNoteKind
+        val cat = if (inVault) "" else (categoryOverride ?: homeFilter.query.value.selectedCategory)
+        noteActions.createNote(kind = kind, category = cat, inVault = inVault) { created ->
+            openNote(created.id, isFreshDraft = true)
+        }
+    }
+
     fun navigateTo(route: SujiRoute) {
         _session.update { it.copy(route = route) }
     }
 
     fun navigateHome() {
-        _session.update { it.copy(route = SujiRoute.Home) }
-    }
-
-    fun setPaperTheme(paperId: String) {
-        repo.setPaperThemeId(paperId)
-        _session.update { it.copy(paperThemeId = paperId) }
-        persistConfig { it.copy(paperTheme = paperId) }
-        syncFloatingThemePalette()
-    }
-
-    fun setThemeMode(mode: String) {
-        val nextPaper = resolvePaperThemeForMode(mode, _session.value.paperThemeId, isSystemDarkNow())
-        repo.setThemeMode(mode)
-        repo.setPaperThemeId(nextPaper)
-        _session.update { it.copy(themeMode = mode, paperThemeId = nextPaper) }
-        persistConfig { it.copy(theme = mode, paperTheme = nextPaper) }
-        syncFloatingThemePalette()
-    }
-
-    fun setPaperTexture(texture: String) {
-        repo.setPaperTexture(texture)
-        _session.update { it.copy(paperTexture = texture) }
-        persistConfig { it.copy(paperTexture = texture) }
-    }
-
-    fun setLiquidGlassCards(enabled: Boolean) {
-        repo.setLiquidGlassCards(enabled)
-        _session.update { it.copy(liquidGlassCards = enabled) }
-        persistConfig { it.copy(liquidGlassCards = enabled) }
-    }
-
-    fun setManualMonetSeed(hex: String) {
-        repo.setManualMonetSeedHex(hex)
-        _session.update { it.copy(monetSeedHex = hex, isManualMonetSeed = true) }
-        syncFloatingThemePalette()
-    }
-
-    fun resetMonetToWallpaper(onDone: ((String) -> Unit)? = null) {
-        repo.setManualMonetSeedHex(null)
-        viewModelScope.launch {
-            val extracted = withContext(Dispatchers.IO) {
-                MonetEngine.extractSystemWallpaperSeedHex(getApplication())
-            } ?: MonetEngine.DEFAULT_SEED_HEX
-            repo.setCachedWallpaperSeedHex(extracted)
-            _session.update { it.copy(monetSeedHex = extracted, isManualMonetSeed = false) }
-            syncFloatingThemePalette()
-            onDone?.invoke(extracted)
+        val current = _session.value
+        val leavingEditorId = (current.route as? SujiRoute.Editor)?.noteId
+        val freshId = current.freshDraftNoteId
+        _session.update { it.copy(route = SujiRoute.Home, freshDraftNoteId = null) }
+        if (leavingEditorId != null && leavingEditorId == freshId) {
+            noteActions.discardFreshDraftIfEmpty(leavingEditorId)
         }
     }
 
-    fun refreshMonetWallpaperIfAuto() {
-        if (_session.value.isManualMonetSeed) return
-        viewModelScope.launch {
-            val extracted = withContext(Dispatchers.IO) {
-                MonetEngine.extractSystemWallpaperSeedHex(getApplication())
-            } ?: return@launch
-            repo.setCachedWallpaperSeedHex(extracted)
-            _session.update { it.copy(monetSeedHex = extracted) }
-            syncFloatingThemePalette()
+    fun requestSetNotePrivacy(noteId: String, nextPrivacy: String) {
+        if (nextPrivacy == "vault") {
+            val hasPin = _session.value.config.vaultPinHash.isNotBlank()
+            vault.requestMoveNoteToVault(noteId, hasPin) { targetId ->
+                noteActions.setPrivacy(targetId, "vault", "已移入私密暗匣")
+            }
+        } else {
+            val msg = if (nextPrivacy.isEmpty() && vault.state.value.inVaultView) "已移出私密暗匣" else null
+            noteActions.setPrivacy(noteId, nextPrivacy, msg)
         }
     }
 
-    fun setLocale(localeTag: String) {
-        val normalized = SujiLocaleManager.normalizeTag(localeTag)
-        repo.setLocale(normalized)
-        _session.update { it.copy(locale = normalized) }
-        persistConfig { it.copy(locale = normalized) }
+    fun requestOpenVault() {
+        if (vault.state.value.inVaultView && vault.state.value.vaultUnlocked) {
+            lockVaultIfNeeded(notifyToast = true)
+            return
+        }
+        vault.requestOpenVault(_session.value.config.vaultPinHash.isNotBlank())
     }
 
-    fun setFontChoice(choice: FontChoice) {
-        repo.setFontChoice(choice)
-        _session.update { it.copy(fontChoice = choice) }
+    fun requestChangeVaultPin() {
+        vault.requestChangePin(_session.value.config.vaultPinHash.isNotBlank())
+    }
+
+    fun onVaultUnlocked() {
+        vault.onUnlockSuccess(
+            onEnterVault = {
+                homeFilter.resetForVaultTransition()
+                showToast("暗匣已开启 · 左滑即可落锁")
+            },
+            onMoveNote = { noteId ->
+                noteActions.setPrivacy(noteId, "vault", "已移入私密暗匣")
+            }
+        )
+    }
+
+    fun onVaultPinSaved(newHash: String) {
+        vault.onPinSaved(
+            newHash = newHash,
+            onPersistPinHash = { hash -> persistConfig { it.copy(vaultPinHash = hash) } },
+            onEnterVault = {
+                homeFilter.resetForVaultTransition()
+                showToast("暗匣 PIN 码已设置并开启")
+            },
+            onMoveNote = { noteId ->
+                noteActions.setPrivacy(noteId, "vault", "PIN 码已设置，笔记已移入暗匣")
+            },
+            onPinChangedOnly = { showToast("暗匣 PIN 码已更新") }
+        )
+    }
+
+    fun lockVaultIfNeeded(notifyToast: Boolean = false) {
+        if (vault.lockVault()) {
+            homeFilter.resetForVaultTransition()
+            if (notifyToast) showToast("暗匣已落锁")
+        }
+    }
+
+    fun renameCategory(oldPath: String, newPath: String) {
+        noteActions.renameCategory(oldPath, newPath) { oldP, newP ->
+            val selected = homeFilter.query.value.selectedCategory
+            if (selected == oldP) homeFilter.selectCategory(newP)
+            else if (selected.startsWith("$oldP/")) homeFilter.selectCategory(newP + selected.removePrefix(oldP))
+        }
+    }
+
+    fun deleteCategory(path: String) {
+        noteActions.deleteCategory(path) { deleted ->
+            val selected = homeFilter.query.value.selectedCategory
+            if (selected == deleted || selected.startsWith("$deleted/")) homeFilter.selectCategory("")
+        }
     }
 
     fun setFloatingBubbleEnabledState(enabled: Boolean) {
@@ -295,12 +376,20 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         _session.update { it.copy(floatingBubbleEnabled = enabled) }
     }
 
-    fun lockVaultIfNeeded() {
-        if (_session.value.inVaultView || _session.value.vaultUnlocked) {
-            _vaultPair.value = false to false
-            _session.update { it.copy(inVaultView = false, vaultUnlocked = false) }
-            homeFilter.resetForVaultTransition()
+    fun toggleFloatingBubble(enabled: Boolean): Boolean {
+        val app = getApplication<Application>()
+        if (enabled && !FloatingBubbleService.canDrawOverlays(app)) return false
+        FloatingBubbleStore.setTemporarilyDismissed(app, false)
+        setFloatingBubbleEnabledState(enabled)
+        if (enabled) {
+            appearance.syncFloatingThemePalette()
+            FloatingBubbleService.start(app, showBubble = false)
+            showToast("悬浮球已开启，切出素记后自动浮现")
+        } else {
+            FloatingBubbleService.stop(app)
+            showToast("悬浮球已关闭")
         }
+        return true
     }
 
     private fun persistConfig(transform: (AppConfig) -> AppConfig) {
@@ -311,25 +400,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun syncFloatingThemePalette() {
-        val s = _session.value
-        val colors = resolveSujiColors(
-            paperThemeId = s.paperThemeId,
-            themeMode = s.themeMode,
-            systemDark = isSystemDarkNow(),
-            monetSeedHex = s.monetSeedHex,
-            paperTexture = s.paperTexture,
-            liquidGlass = s.liquidGlassCards
-        )
-        repo.syncFloatingTheme(
-            paper = colors.paperHex,
-            paperWarm = colors.paperWarmHex,
-            paperDeep = colors.paperDeepHex,
-            ink = colors.inkHex,
-            inkSoft = colors.inkSoftHex,
-            accent = colors.accentHex,
-            accentMist = colors.accentMistHex,
-            isDark = colors.isDark
-        )
+    companion object {
+        const val ACTION_QUICK_NEW_NOTE = "com.suji.notes.ACTION_QUICK_NEW_NOTE"
+        const val ACTION_QUICK_VOICE = "com.suji.notes.ACTION_QUICK_VOICE"
     }
 }

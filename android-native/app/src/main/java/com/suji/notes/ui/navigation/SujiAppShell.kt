@@ -2,13 +2,14 @@ package com.suji.notes.ui.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -16,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -28,18 +30,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suji.notes.core.ListLayoutMode
 import com.suji.notes.ui.design.SujiSwipeBackContainer
+import com.suji.notes.ui.home.CategoryBrowserScreen
+import com.suji.notes.ui.home.HomeActions
+import com.suji.notes.ui.home.HomeScreen
+import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.AppSessionViewModel
+import com.suji.notes.ui.state.HomeDerivedData
+import com.suji.notes.ui.state.HomeFilterQuery
 import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
+import com.suji.notes.ui.vault.VaultLockDialog
 
 /**
- * 素记根导航与动效壳：
- * - 底层常驻 Home，永不卸载，完美保留滚动位置；
- * - 顶层子页统一 230ms EaseOut 滑入/滑出 + 1:1 零抖动跟手滑返；
- * - 底层缩放与暗幕透明度全部在 `graphicsLayer` / `drawBehind` 阶段读取 `swipeProgressState`，
- *   彻底根治旧版在组合阶段读取导致 120Hz 全树重组卡顿的问题。
+ * 素记根导航与动效壳（Stage 2 正式接入 HomeScreen、CategoryBrowserScreen 与 VaultLockDialog）：
+ * 底层常驻 Home 永不卸载，顶层子页 230ms EaseOut 滑入/滑出 + 零重组景深暗幕。
  */
 @Composable
 fun SujiAppShell(
@@ -47,8 +54,10 @@ fun SujiAppShell(
     modifier: Modifier = Modifier
 ) {
     val session by vm.session.collectAsState()
+    val filterQuery by vm.homeFilter.query.collectAsState()
     val derivedHome by vm.homeFilter.derived.collectAsState()
     val syncState by vm.sync.state.collectAsState()
+    val vaultState by vm.vault.state.collectAsState()
     val colors = LocalSujiColors.current
 
     val swipeProgress = remember { mutableFloatStateOf(0f) }
@@ -58,21 +67,46 @@ fun SujiAppShell(
         if (!hasSubpage) swipeProgress.floatValue = 0f
     }
 
-    val slideEnter = remember {
-        slideInHorizontally(tween(SujiTokens.RouteAnimDurationMs, easing = SujiTokens.EaseOut)) { it / 3 } +
-            fadeIn(tween(180, easing = SujiTokens.EaseOut))
-    }
-    val slideExit = remember {
-        slideOutHorizontally(tween(200, easing = SujiTokens.EaseOut)) { it / 3 } +
-            fadeOut(tween(160, easing = SujiTokens.EaseOut))
-    }
+    Box(modifier = modifier.fillMaxSize().background(colors.paper)) {
+        val homeActions = remember(vm, filterQuery.listLayout) {
+            HomeActions(
+                resolveCoverFile = vm.repo::resolveMediaFile,
+                onSelectNote = { vm.openNote(it) },
+                onCreateNote = { kind, cat -> vm.createNewNote(kind, cat) },
+                onTogglePin = vm.noteActions::togglePin,
+                onSaveTags = vm.noteActions::setTags,
+                onMoveCategory = vm.noteActions::moveNoteCategory,
+                onSetPrivacy = vm::requestSetNotePrivacy,
+                onDeleteNote = vm.noteActions::softDeleteNote,
+                onCreateCategory = { vm.noteActions.createCategory(it) },
+                onRenameCategory = vm::renameCategory,
+                onDeleteCategory = vm::deleteCategory,
+                onImportMarkdownFile = { path, cat ->
+                    vm.noteActions.importMarkdown(path, cat) { note -> vm.openNote(note.id) }
+                },
+                onExportMarkdownFile = vm.noteActions::exportMarkdown,
+                onSearchQueryChange = vm::updateSearchQuery,
+                onSelectCategory = vm.homeFilter::selectCategory,
+                onToggleTag = { vm.homeFilter.toggleTag(it) },
+                onClearTags = vm.homeFilter::clearTags,
+                onToggleTagMultiSelect = vm.homeFilter::toggleTagMultiSelect,
+                onToggleLayout = {
+                    val next = if (filterQuery.listLayout == ListLayoutMode.WATERFALL) ListLayoutMode.LIST else ListLayoutMode.WATERFALL
+                    vm.homeFilter.setListLayout(next)
+                },
+                onTriggerSync = vm.sync::triggerSyncNow,
+                onRequestOpenVault = vm::requestOpenVault,
+                onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) },
+                onQuickVoice = vm::requestQuickVoice,
+                onOpenCategories = { vm.navigateTo(SujiRoute.CategoryBrowser) },
+                onOpenTrash = { vm.navigateTo(SujiRoute.Trash) },
+                onOpenSettings = { vm.navigateTo(SujiRoute.Settings) },
+                onOpenAbout = { vm.navigateTo(SujiRoute.About) },
+                onToast = vm::showToast
+            )
+        }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.paper)
-    ) {
-        // 1. 底层常驻主页（仅在 GPU graphicsLayer 阶段读取景深缩放，零重组）
+        // 1. 底层常驻正式首页（仅在 graphicsLayer 阶段读取景深缩放，零重组）
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -84,26 +118,17 @@ fun SujiAppShell(
                     }
                 }
         ) {
-            Stage1HomePreview(
+            HomeScreen(
                 session = session,
-                visibleNoteCount = derivedHome.visibleNotes.size,
-                trustedPeersCount = syncState.trustedDevices.size,
-                onSelectPaper = vm::setPaperTheme,
-                onSelectThemeMode = vm::setThemeMode,
-                onSelectTexture = vm::setPaperTexture,
-                onToggleGlass = vm::setLiquidGlassCards,
-                onSelectMonetSeed = vm::setManualMonetSeed,
-                onResetMonetWallpaper = {
-                    vm.resetMonetToWallpaper { hex -> vm.showToast("已提取壁纸莫奈色 $hex") }
-                },
-                onSelectLocale = vm::setLocale,
-                onOpenEditorSandbox = { vm.navigateTo(SujiRoute.Editor("stage1-sandbox")) },
-                onOpenSubpageSandbox = { vm.navigateTo(SujiRoute.Settings) },
-                onToast = vm::showToast
+                filterQuery = filterQuery,
+                derivedHome = derivedHome,
+                syncState = syncState,
+                vaultState = vaultState,
+                actions = homeActions
             )
         }
 
-        // 2. 底层暗幕（仅在 drawBehind 绘制阶段读取 swipeProgress，彻底零重组！）
+        // 2. 底层景深暗幕（仅在 drawBehind 绘制阶段读取 swipeProgress，零重组）
         if (hasSubpage) {
             val baseDim = if (colors.isDark) 0.36f else 0.14f
             Box(
@@ -116,70 +141,102 @@ fun SujiAppShell(
             )
         }
 
-        // 3. 编辑页顶栏与对齐压力测试子页（Stage 3 将无缝替换为正式 EditorScreen）
-        AnimatedVisibility(
-            visible = session.route is SujiRoute.Editor,
-            enter = slideEnter,
-            exit = slideExit
-        ) {
-            BackHandler { vm.navigateHome() }
-            SujiSwipeBackContainer(
-                enabled = true,
-                onProgressChange = { swipeProgress.floatValue = it },
-                onClose = vm::navigateHome
-            ) {
-                Stage1EditorBarSandbox(
-                    onBack = vm::navigateHome,
-                    onToast = vm::showToast
-                )
-            }
-        }
+        // 3. 顶层滑入子页
+        SujiSubpageOverlays(
+            session = session,
+            filterQuery = filterQuery,
+            derivedHome = derivedHome,
+            vm = vm,
+            swipeProgress = swipeProgress
+        )
 
-        // 4. 子页手势/视觉验证页（Stage 4 将无缝替换为正式 SettingsScreen）
-        AnimatedVisibility(
-            visible = session.route == SujiRoute.Settings,
-            enter = slideEnter,
-            exit = slideExit
-        ) {
-            BackHandler { vm.navigateHome() }
-            SujiSwipeBackContainer(
-                enabled = true,
-                onProgressChange = { swipeProgress.floatValue = it },
-                onClose = vm::navigateHome
-            ) {
-                Stage1SubpageSandbox(
-                    session = session,
-                    onBack = vm::navigateHome,
-                    onToggleGlass = vm::setLiquidGlassCards,
-                    onSelectLocale = vm::setLocale,
-                    onToast = vm::showToast
-                )
-            }
+        // 4. 暗匣生物识别 / PIN 锁弹窗
+        vaultState.dialogMode?.let { mode ->
+            VaultLockDialog(
+                mode = mode,
+                storedPinHash = session.config.vaultPinHash,
+                contextHint = vaultState.contextHint,
+                onUnlockSuccess = vm::onVaultUnlocked,
+                onSavePinHash = vm::onVaultPinSaved,
+                onDismiss = vm.vault::dismissDialog
+            )
         }
 
         // 5. 全局轻提示 Toast
-        AnimatedVisibility(
-            visible = !session.toastMessage.isNullOrBlank(),
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(180)),
+        SujiGlobalToast(message = session.toastMessage)
+    }
+}
+
+@Composable
+private fun SujiSubpageOverlays(
+    session: AppSessionState,
+    filterQuery: HomeFilterQuery,
+    derivedHome: HomeDerivedData,
+    vm: AppSessionViewModel,
+    swipeProgress: MutableFloatState
+) {
+    val slideEnter = remember {
+        slideInHorizontally(tween(SujiTokens.RouteAnimDurationMs, easing = SujiTokens.EaseOut)) { it / 3 } +
+            fadeIn(tween(180, easing = SujiTokens.EaseOut))
+    }
+    val slideExit = remember {
+        slideOutHorizontally(tween(200, easing = SujiTokens.EaseOut)) { it / 3 } +
+            fadeOut(tween(160, easing = SujiTokens.EaseOut))
+    }
+
+    AnimatedVisibility(visible = session.route == SujiRoute.CategoryBrowser, enter = slideEnter, exit = slideExit) {
+        BackHandler { vm.navigateHome() }
+        SujiSwipeBackContainer(enabled = true, onProgressChange = { swipeProgress.floatValue = it }, onClose = vm::navigateHome) {
+            CategoryBrowserScreen(
+                scopedNotes = derivedHome.scopedNotes,
+                categories = session.categories,
+                activeCategory = filterQuery.selectedCategory,
+                onSelectCategory = vm.homeFilter::selectCategory,
+                onCreateNoteInCategory = { cat -> vm.createNewNote(categoryOverride = cat) },
+                onCreateCategory = { vm.noteActions.createCategory(it) },
+                onRenameCategory = vm::renameCategory,
+                onDeleteCategory = vm::deleteCategory,
+                onClose = vm::navigateHome
+            )
+        }
+    }
+
+    AnimatedVisibility(visible = session.route is SujiRoute.Editor, enter = slideEnter, exit = slideExit) {
+        val noteId = (session.route as? SujiRoute.Editor)?.noteId.orEmpty()
+        BackHandler { vm.navigateHome() }
+        SujiSwipeBackContainer(enabled = true, onProgressChange = { swipeProgress.floatValue = it }, onClose = vm::navigateHome) {
+            Stage2NotePreviewStub(noteId = noteId, repo = vm.repo, onBack = vm::navigateHome, onToast = vm::showToast)
+        }
+    }
+
+    val isSandboxRoute = session.route == SujiRoute.Settings || session.route == SujiRoute.Trash || session.route == SujiRoute.About
+    AnimatedVisibility(visible = isSandboxRoute, enter = slideEnter, exit = slideExit) {
+        BackHandler { vm.navigateHome() }
+        SujiSwipeBackContainer(enabled = true, onProgressChange = { swipeProgress.floatValue = it }, onClose = vm::navigateHome) {
+            Stage2SubpageSandbox(route = session.route, session = session, vm = vm, onBack = vm::navigateHome)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.SujiGlobalToast(message: String?) {
+    val colors = LocalSujiColors.current
+    AnimatedVisibility(
+        visible = !message.isNullOrBlank(),
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(180)),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 82.dp, start = 20.dp, end = 20.dp)
+    ) {
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 82.dp, start = 20.dp, end = 20.dp)
+                .clip(RoundedCornerShape(50))
+                .background(colors.ink.copy(alpha = 0.88f))
+                .padding(horizontal = 16.dp, vertical = 9.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(colors.ink.copy(alpha = 0.88f))
-                    .padding(horizontal = 16.dp, vertical = 9.dp)
-            ) {
-                Text(
-                    text = session.toastMessage.orEmpty(),
-                    color = colors.paper,
-                    fontSize = 12.5.sp,
-                    maxLines = 2
-                )
-            }
+            Text(text = message.orEmpty(), color = colors.paper, fontSize = 12.5.sp, maxLines = 2)
         }
     }
 }

@@ -24,16 +24,17 @@ import com.suji.notes.core.ProvideSujiLocale
 import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.ui.navigation.SujiAppShell
 import com.suji.notes.ui.state.AppSessionViewModel
+import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTheme
 import java.lang.ref.WeakReference
 
 /**
- * 精简版纯原生入口 Activity（≤ 200 行，彻底告别旧版 1,110 行巨石透传）：
+ * 精简版纯原生入口 Activity（≤ 230 行）：
  * - 首行同步标记前台并隐藏悬浮球（1:1 v3.2.2 根治冷启动悬浮球闪现）；
- * - Android 12+ 系统开屏等待 Rust 首帧就绪后 130ms 柔和淡出；
- * - 延迟至 `onStop()` 才同步系统级应用夜色模式（1:1 v3.2.1 根治三星 One UI 前台切色卡顿撕裂）；
- * - 完整承接 `FloatingBubbleService` 静态回调契约。
+ * - 完整承接 `FloatingBubbleService` 入库回调、冷/热启动「全屏编辑」跳转与桌面快捷方式；
+ * - 暗匣视图与防窥笔记详情自动开启 `FLAG_SECURE` 防截屏与多任务缩略图泄露；
+ * - 延迟至 `onStop()` 才落锁暗匣并同步系统级夜色模式（1:1 v3.2.1 杜绝三星 One UI 前台切色撕裂）。
  */
 class MainActivity : AppCompatActivity() {
 
@@ -58,9 +59,12 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         activeInstance = WeakReference(this)
+        handleIncomingIntent(intent)
 
         setContent {
             val session by vm.session.collectAsState()
+            val vaultState by vm.vault.state.collectAsState()
+            val allNotes by vm.allNotes.collectAsState()
 
             ProvideSujiLocale(localeTag = session.locale) {
                 SujiTheme(
@@ -80,8 +84,13 @@ class MainActivity : AppCompatActivity() {
                         controller.isAppearanceLightNavigationBars = !colors.isDark
                     }
 
-                    LaunchedEffect(session.inVaultView) {
-                        if (session.inVaultView) {
+                    val activeEditorNoteId = (session.route as? SujiRoute.Editor)?.noteId
+                    val isViewingPrivateNote = activeEditorNoteId != null &&
+                        allNotes.firstOrNull { it.id == activeEditorNoteId }?.let { it.isMasked || it.isVault } == true
+                    val needSecureFlag = vaultState.inVaultView || isViewingPrivateNote
+
+                    LaunchedEffect(needSecureFlag) {
+                        if (needSecureFlag) {
                             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                         } else {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -103,23 +112,30 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         FloatingBubbleService.setAppInForeground(true)
         FloatingBubbleService.setBubbleVisible(false)
-        vm.refreshMonetWallpaperIfAuto()
-        QuickNoteIngestor.drainAsync(applicationContext) {
-            vm.scheduleReloadNotes()
+        // 若已开启悬浮球且有悬浮窗权限，在前台静默保活服务（showBubble=false 绝不前台闪球），
+        // 避免切后台时在 Android 12+ 触发 ForegroundServiceStartNotAllowedException
+        if (FloatingBubbleStore.isEnabled(this) && FloatingBubbleService.canDrawOverlays(this)) {
+            FloatingBubbleService.start(this, showBubble = false)
         }
+        vm.appearance.refreshMonetWallpaperIfAuto()
+        drainPendingQuickNotes()
     }
 
     override fun onPause() {
         super.onPause()
         FloatingBubbleService.setAppInForeground(false)
-        if (FloatingBubbleStore.isEnabled(this)) {
-            FloatingBubbleService.setBubbleVisible(true)
+        if (FloatingBubbleStore.isEnabled(this) &&
+            FloatingBubbleService.canDrawOverlays(this) &&
+            !FloatingBubbleStore.isTemporarilyDismissed(this)
+        ) {
+            FloatingBubbleService.start(this, showBubble = true)
         }
     }
 
@@ -134,6 +150,39 @@ class MainActivity : AppCompatActivity() {
             activeInstance = null
         }
         super.onDestroy()
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        when (action) {
+            AppSessionViewModel.ACTION_QUICK_NEW_NOTE,
+            AppSessionViewModel.ACTION_QUICK_VOICE -> {
+                vm.handleShortcutAction(action)
+            }
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true) {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                    val sharedTitle = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+                    if (sharedText.isNotEmpty()) {
+                        FloatingBubbleStore.enqueueQuickNote(
+                            context = this,
+                            title = sharedTitle,
+                            text = sharedText,
+                            openEditor = true
+                        )
+                        drainPendingQuickNotes()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drainPendingQuickNotes() {
+        QuickNoteIngestor.drainAsync(applicationContext) { result ->
+            runOnUiThread {
+                vm.onQuickNoteDrained(result)
+            }
+        }
     }
 
     private fun syncSystemApplicationNightMode() {
@@ -171,9 +220,7 @@ class MainActivity : AppCompatActivity() {
         @JvmStatic
         fun tryDispatchPendingQuickNotes(): Boolean {
             val act = activeInstance?.get() ?: return false
-            QuickNoteIngestor.drainAsync(act.applicationContext) {
-                act.vm.scheduleReloadNotes()
-            }
+            act.drainPendingQuickNotes()
             return true
         }
     }
