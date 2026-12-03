@@ -12,7 +12,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,9 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,9 +37,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -123,8 +116,8 @@ fun CategoryTreeListView(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             items(
                 items = rows,
@@ -291,7 +284,6 @@ private fun NoteListRowCard(
         if (CoverMetaCache.isCoverAtLeadingPosition(note)) note.coverImage else null
     }
     var thumbFailed by remember(coverRef) { mutableStateOf(false) }
-    val highlightBg = colors.accent.copy(alpha = 0.18f)
     val indent = (depth * 14).dp
     val guideColor = colors.accent.copy(alpha = 0.16f)
 
@@ -306,57 +298,18 @@ private fun NoteListRowCard(
                         onLongPress()
                     }
                 )
-                .padding(horizontal = 11.dp, vertical = 9.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = NoteDisplayUtils.buildHighlightedText(titleText, searchQuery, highlightBg, colors.accent),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (note.isMasked) {
-                    MaskedCardSeal(compact = true)
-                } else {
-                    Text(
-                        text = NoteDisplayUtils.buildHighlightedText(previewText, searchQuery, highlightBg, colors.accent),
-                        fontSize = 11.5.sp,
-                        color = colors.inkFaint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = NoteDisplayUtils.formatShortDate(note.updatedAt),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.5.sp,
-                        color = colors.inkGhost
-                    )
-                    if (note.isMasked || note.isVault) {
-                        NoteMiniBadge(if (note.isVault) "暗匣" else "防窥", Icons.Rounded.Lock)
-                    }
-                    if (note.hasAudio && !note.isMasked) {
-                        NoteMiniBadge("语音", Icons.Rounded.Mic)
-                    }
-                    if (showCategoryChip && note.category.isNotBlank()) {
-                        Text(
-                            text = note.category.substringAfterLast('/'),
-                            fontSize = 9.5.sp,
-                            color = colors.accent.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            NoteListRowTextColumn(
+                note = note,
+                titleText = titleText,
+                previewText = previewText,
+                searchQuery = searchQuery,
+                showCategoryChip = showCategoryChip,
+                modifier = Modifier.weight(1f)
+            )
             if (coverRef != null && !thumbFailed) {
                 val model = remember(coverRef) {
                     if (coverRef.startsWith("http", true)) coverRef else resolveCoverFile(coverRef)
@@ -367,8 +320,8 @@ private fun NoteListRowCard(
                     contentScale = ContentScale.Crop,
                     onError = { thumbFailed = true },
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(colors.paperDeep.copy(alpha = 0.25f))
                 )
             }
@@ -388,13 +341,13 @@ private fun NoteListRowCard(
     if (colors.liquidGlass) {
         SujiGlassSurface(
             hazeState = bgHaze,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(13.dp),
             prismTint = CoverMetaCache.resolveCardPrismTint(note, null, colors.accentHex, colors.isDark),
             elevation = 3.dp,
             modifier = wrapModifier
         ) { inner() }
     } else {
-        val shape = RoundedCornerShape(14.dp)
+        val shape = RoundedCornerShape(12.dp)
         Box(
             modifier = wrapModifier
                 .clip(shape)

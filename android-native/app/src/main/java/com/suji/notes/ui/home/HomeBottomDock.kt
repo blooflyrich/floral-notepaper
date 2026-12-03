@@ -52,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -161,7 +163,11 @@ fun HomeBottomDock(
                     inVaultView = inVaultView,
                     dockHaze = dockHaze,
                     onSearchQueryChange = onSearchQueryChange,
-                    onSearchFocusChange = onSearchFocusChange,
+                    onSearchInteract = { if (createMenuOpen) onToggleCreateMenu(false) },
+                    onSearchFocusChange = { focused ->
+                        if (focused && createMenuOpen) onToggleCreateMenu(false)
+                        onSearchFocusChange(focused)
+                    },
                     onOpenCategories = { clearSearchFocus(); onOpenCategories() },
                     modifier = Modifier.weight(1f)
                 )
@@ -198,6 +204,7 @@ private fun BottomDockSearchCapsule(
     inVaultView: Boolean,
     dockHaze: HazeState,
     onSearchQueryChange: (String) -> Unit,
+    onSearchInteract: () -> Unit,
     onSearchFocusChange: (Boolean) -> Unit,
     onOpenCategories: () -> Unit,
     modifier: Modifier = Modifier
@@ -207,6 +214,7 @@ private fun BottomDockSearchCapsule(
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val searchFocusRequester = remember { FocusRequester() }
     var searchFocused by remember { mutableStateOf(false) }
     var imeShownDuringFocus by remember { mutableStateOf(false) }
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -234,32 +242,47 @@ private fun BottomDockSearchCapsule(
             modifier = Modifier.fillMaxSize().padding(start = 13.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.Search, null, tint = colors.inkFaint, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(7.dp))
-            SujiSingleLineInput(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = "搜索笔记或 #标签…",
-                fontSize = 13.5.sp,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {
-                    focusManager.clearFocus(force = true)
-                    keyboardController?.hide()
-                }),
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .onFocusChanged { state ->
-                        if (searchFocused != state.isFocused) {
-                            searchFocused = state.isFocused
-                            onSearchFocusChange(state.isFocused)
+                    .fillMaxHeight()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        onSearchInteract()
+                        searchFocusRequester.requestFocus()
+                    },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Search, null, tint = colors.inkFaint, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+                SujiSingleLineInput(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = "搜索笔记或 #标签…",
+                    fontSize = 13.5.sp,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(searchFocusRequester)
+                        .onFocusChanged { state ->
+                            if (searchFocused != state.isFocused) {
+                                searchFocused = state.isFocused
+                                onSearchFocusChange(state.isFocused)
+                            }
                         }
-                    }
-            )
+                )
+            }
             if (searchQuery.isNotEmpty()) {
                 SujiIconSlot(
                     icon = Icons.Rounded.Close,
                     contentDescription = sujiString(R.string.tr_main_sidebar_clear_search),
-                    onClick = { onSearchQueryChange("") },
+                    onClick = { onSearchInteract(); onSearchQueryChange("") },
                     slotWidth = 26.dp,
                     slotHeight = 26.dp,
                     iconSize = 14.dp,

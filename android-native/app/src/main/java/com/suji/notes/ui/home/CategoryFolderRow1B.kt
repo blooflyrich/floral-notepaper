@@ -5,11 +5,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,6 +26,8 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,9 +46,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.design.SujiIconSlot
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
+import com.suji.notes.ui.theme.OrientalTagPill
 import com.suji.notes.ui.theme.SujiTokens
 
 /**
@@ -241,5 +249,94 @@ fun TreeSectionHeaderRow(label: String, count: Int, pinned: Boolean) {
             fontSize = 10.sp,
             color = colors.inkGhost
         )
+    }
+}
+
+/**
+ * 紧凑双行清单笔记文字区（~56dp 黄金横向比例）：首行粗体标题+徽标+贴右日期，次行摘要+右侧印签/分类。
+ */
+@Composable
+internal fun NoteListRowTextColumn(
+    note: NoteMetadata,
+    titleText: String,
+    previewText: String,
+    searchQuery: String,
+    showCategoryChip: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
+    val highlightBg = colors.accent.copy(alpha = 0.18f)
+    val firstTag = note.tags.firstOrNull()
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(17.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = NoteDisplayUtils.buildHighlightedText(titleText, searchQuery, highlightBg, colors.accent),
+                style = sujiTightTextStyle(fontFamily, 13.5.sp, 17.sp, colors.ink, FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (note.isMasked || note.isVault) {
+                NoteMiniBadge(if (note.isVault) "暗匣" else "防窥", Icons.Rounded.Lock)
+            }
+            if (note.hasAudio && !note.isMasked) {
+                NoteMiniBadge("语音", Icons.Rounded.Mic)
+            }
+            Text(
+                text = NoteDisplayUtils.formatShortDate(note.updatedAt),
+                style = sujiTightTextStyle(FontFamily.Monospace, 10.sp, 12.sp, colors.inkGhost),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(16.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (note.isMasked) {
+                Text(
+                    text = "私密内容已隐藏 · 点开查看",
+                    style = sujiTightTextStyle(fontFamily, 11.sp, 15.sp, colors.accent.copy(alpha = 0.82f), FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Text(
+                    text = NoteDisplayUtils.buildHighlightedText(previewText, searchQuery, highlightBg, colors.accent),
+                    style = sujiTightTextStyle(fontFamily, 11.5.sp, 15.sp, colors.inkFaint),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (firstTag != null) {
+                OrientalTagPill(tag = firstTag, compact = true, modifier = Modifier.widthIn(max = 76.dp))
+                if (note.tags.size > 1) {
+                    Text(
+                        text = "+${note.tags.size - 1}",
+                        style = sujiTightTextStyle(FontFamily.Monospace, 8.5.sp, 10.sp, colors.inkGhost),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            } else if (showCategoryChip && note.category.isNotBlank()) {
+                Text(
+                    text = note.category.substringAfterLast('/'),
+                    style = sujiTightTextStyle(fontFamily, 9.5.sp, 12.sp, colors.accent.copy(alpha = 0.85f), FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 76.dp)
+                )
+            }
+        }
     }
 }

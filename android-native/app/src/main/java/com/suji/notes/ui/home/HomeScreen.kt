@@ -130,7 +130,13 @@ fun HomeScreen(
                 syncPopoverOpen = syncPopoverOpen,
                 createMenuOpen = createMenuOpen,
                 longPressNote = longPressNote,
-                onSearchFocusChange = { searchFocused = it },
+                onSearchFocusChange = { focused ->
+                    searchFocused = focused
+                    if (focused) {
+                        createMenuOpen = false
+                        syncPopoverOpen = false
+                    }
+                },
                 onDismissSync = { syncPopoverOpen = false },
                 onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false }; createMenuOpen = open },
                 onDismissLongPress = { longPressNote = null },
