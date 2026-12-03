@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android system/manifest strings (en-US) synced by scripts/sync-android-locales.py -->
+<resources>
+    <string name="app_name">Suji</string>
+    <string name="shortcut_voice_short">Quick Voice</string>
+    <string name="shortcut_voice_long">Start a quick voice note</string>
+    <string name="shortcut_note_short">New Note</string>
+    <string name="shortcut_note_long">Create a new Suji note</string>
+    <string name="accessibility_service_label">Suji Quick Screenshot</string>
+    <string name="floral_accessibility_desc">Enables one-tap silent screenshots from the Suji floating bubble without repeated system prompts. No screen content is collected or uploaded.</string>
+</resources>

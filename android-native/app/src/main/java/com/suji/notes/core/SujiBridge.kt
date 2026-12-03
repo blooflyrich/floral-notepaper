@@ -1,0 +1,101 @@
+package com.suji.notes.core
+
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+
+interface CoreEventCallback {
+    fun onCoreEvent(event: String, payload: String)
+}
+
+/**
+ * 直接连接 `libsuji_android.so` 的 JNI 原生桥。
+ * 所有调用均为进程内微秒级 C-ABI 内存直通，无 WebView / 无 IPC 跳数。
+ */
+object SujiBridge {
+    init {
+        System.loadLibrary("suji_android")
+    }
+
+    private val _events = MutableSharedFlow<CoreEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<CoreEvent> = _events.asSharedFlow()
+
+    val eventCallback: CoreEventCallback = object : CoreEventCallback {
+        override fun onCoreEvent(event: String, payload: String) {
+            val parsed = when (event) {
+                "notes-changed" -> CoreEvent.NotesChanged
+                "sync-started" -> CoreEvent.SyncStarted
+                "sync-progress" -> CoreEvent.SyncProgress(payload)
+                "sync-peers-changed" -> CoreEvent.SyncPeersChanged
+                else -> return
+            }
+            _events.tryEmit(parsed)
+        }
+    }
+
+    external fun nativeInit(
+        dataDir: String,
+        cacheDir: String,
+        deviceModel: String,
+        callback: CoreEventCallback
+    ): String
+
+    external fun nativeStartSync(): String
+    external fun nativeDataDir(): String
+
+    external fun nativeNotesList(): String
+    external fun nativeNotesGet(id: String): String
+    external fun nativeNotesCreate(requestJson: String): String
+    external fun nativeNotesUpdate(id: String, requestJson: String): String
+    external fun nativeNotesDelete(id: String): String
+    external fun nativeNotesTrashList(): String
+    external fun nativeNotesRestore(id: String): String
+    external fun nativeNotesRestoreBatch(idsJson: String): String
+    external fun nativeNotesPurge(id: String): String
+    external fun nativeNotesPurgeBatch(idsJson: String): String
+    external fun nativeNotesTrashEmpty(): String
+    external fun nativeNotesSearch(query: String): String
+    external fun nativeNotesMoveCategory(id: String, category: String): String
+    external fun nativeNotesTogglePin(id: String): String
+    external fun nativeNotesSetTags(id: String, tagsJson: String): String
+    external fun nativeNotesSetPrivacy(id: String, privacy: String): String
+    external fun nativeNotesImportMarkdown(path: String, category: String): String
+    external fun nativeNotesExportMarkdown(id: String, path: String): String
+
+    external fun nativeCategoriesList(): String
+    external fun nativeCategoriesCreate(name: String): String
+    external fun nativeCategoriesRename(oldName: String, newName: String): String
+    external fun nativeCategoriesDelete(name: String): String
+
+    external fun nativeImagesSaveBytes(noteId: String, extension: String, data: ByteArray): String
+    external fun nativeImagesSaveFromPath(noteId: String, filePath: String): String
+    external fun nativeImagesCleanUnused(noteId: String, content: String): String
+
+    external fun nativeAudioSaveBytes(noteId: String, extension: String, data: ByteArray): String
+    external fun nativeAudioSaveFromPath(noteId: String, filePath: String): String
+
+    external fun nativeAttachmentsSaveOriginal(name: String, data: ByteArray): String
+    external fun nativeAttachmentsRestoreOriginal(name: String): ByteArray?
+
+    external fun nativeBackupExport(destPath: String): String
+    external fun nativeConfigGet(): String
+    external fun nativeConfigSave(configJson: String): String
+
+    external fun nativeSyncGetSettings(): String
+    external fun nativeSyncSetEnabled(enabled: Boolean): String
+    external fun nativeSyncSetDebounce(ms: Long): String
+    external fun nativeSyncTrigger(): String
+    external fun nativeSyncGeneratePairCode(): String
+    external fun nativeSyncPair(code: String): String
+    external fun nativeSyncIsPaired(): Boolean
+    external fun nativeSyncDeviceId(): String
+    external fun nativeSyncDeviceName(): String
+    external fun nativeSyncSetDeviceName(name: String): String
+    external fun nativeSyncTrustedDeviceInfos(): String
+    external fun nativeSyncRenamePeer(peerId: String, alias: String): String
+    external fun nativeSyncUntrustDevice(peerId: String): String
+    external fun nativeSyncRecentLogs(limit: Int): String
+
+    external fun nativeLog(level: String, message: String)
+    external fun nativeDiagnosticsReport(): String
+}
