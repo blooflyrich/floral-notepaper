@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -46,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -59,6 +63,7 @@ import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.delay
 import java.io.File
 
 /**
@@ -81,11 +86,24 @@ fun MarkdownSourcePane(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    var pendingScrollToEnd by remember { mutableStateOf(false) }
 
     LaunchedEffect(focusAtEndSignal) {
         if (focusAtEndSignal > 0) {
+            pendingScrollToEnd = true
             runCatching { focusRequester.requestFocus() }
             runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
+        }
+    }
+
+    // 软键盘动画完全展开后补滚到底部，确保末尾连续空行与光标稳稳露出在 IME 工具栏上方
+    LaunchedEffect(imeBottomPx, value.text.length) {
+        if (imeBottomPx > 0 && (pendingScrollToEnd || value.selection.collapsed && value.selection.start >= value.text.length)) {
+            delay(50L)
+            runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
+            pendingScrollToEnd = false
         }
     }
 
@@ -111,7 +129,9 @@ fun MarkdownSourcePane(
         cursorBrush = SolidColor(colors.accent),
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = SujiTokens.EditorHorizontalPadding, vertical = 12.dp)
+            .heightIn(min = 240.dp)
+            .padding(horizontal = SujiTokens.EditorHorizontalPadding)
+            .padding(top = 12.dp, bottom = 44.dp)
             .focusRequester(focusRequester),
         decorationBox = { inner ->
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -300,11 +320,12 @@ fun PreviewRightHandFloatingCapsule(
     var lastScroll by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(scrollState) {
-        snapshotFlow { scrollState.value }.collect { cur ->
+        snapshotFlow { scrollState.value to scrollState.maxValue }.collect { (cur, maxVal) ->
             val delta = cur - lastScroll
-            if (cur <= 12) hidden = false
-            else if (delta > 16) hidden = true
-            else if (delta < -10) hidden = false
+            val nearBottom = maxVal > 0 && cur >= (maxVal - 24).coerceAtLeast(0)
+            if (cur <= 12 || nearBottom) hidden = false
+            else if (delta > 18) hidden = true
+            else if (delta < -4) hidden = false
             lastScroll = cur
         }
     }

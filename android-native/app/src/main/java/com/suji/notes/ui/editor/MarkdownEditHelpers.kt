@@ -101,11 +101,11 @@ object MarkdownEditHelpers {
                     wrapSelection(text, start, end, "`", "`", "")
                 }
             }
-            MarkdownFormatAction.HEADING -> prefixCurrentLine(text, start, "## ", "标题")
-            MarkdownFormatAction.TODO -> prefixCurrentLine(text, start, "- [ ] ", "待办事项")
-            MarkdownFormatAction.UL -> prefixCurrentLine(text, start, "- ", "列表项")
-            MarkdownFormatAction.OL -> prefixCurrentLine(text, start, "1. ", "列表项")
-            MarkdownFormatAction.QUOTE -> prefixCurrentLine(text, start, "> ", "引用文本")
+            MarkdownFormatAction.HEADING -> prefixCurrentLine(text, start, "## ")
+            MarkdownFormatAction.TODO -> applyTodoFormat(text, start, end)
+            MarkdownFormatAction.UL -> prefixCurrentLine(text, start, "- ")
+            MarkdownFormatAction.OL -> prefixCurrentLine(text, start, "1. ")
+            MarkdownFormatAction.QUOTE -> prefixCurrentLine(text, start, "> ")
             MarkdownFormatAction.HR -> insertBlockSnippet(text, start, end, "---\n", 4)
             MarkdownFormatAction.BLOCK_MATH -> {
                 val body = selected.ifBlank { "E = mc^2" }
@@ -226,11 +226,36 @@ object MarkdownEditHelpers {
         return TextFieldValue(text = nextText, selection = TextRange(selStart, selEnd))
     }
 
+    private fun applyTodoFormat(text: String, start: Int, end: Int): TextFieldValue {
+        val selected = text.substring(start, end)
+        if (selected.contains('\n')) {
+            val lines = selected.split('\n').joinToString("\n") { "- [ ] $it" }
+            val nextText = text.substring(0, start) + lines + text.substring(end)
+            return TextFieldValue(text = nextText, selection = TextRange(start, start + lines.length))
+        }
+        if (selected.isNotEmpty()) {
+            val item = "- [ ] $selected"
+            val nextText = text.substring(0, start) + item + text.substring(end)
+            return TextFieldValue(text = nextText, selection = TextRange(start + 6, start + item.length))
+        }
+        val lineStart = text.lastIndexOf('\n', (start - 1).coerceAtLeast(0))
+            .let { if (it < 0 || start == 0) 0 else it + 1 }
+        val lineEnd = text.indexOf('\n', lineStart).let { if (it < 0) text.length else it }
+        val line = text.substring(lineStart, lineEnd)
+        if (line.startsWith("- [ ] ") || line.startsWith("- [x] ") || line.startsWith("- [X] ")) {
+            val nextText = text.removeRange(lineStart, lineStart + 6)
+            return TextFieldValue(text = nextText, selection = TextRange((start - 6).coerceAtLeast(lineStart)))
+        }
+        val beforeOnLine = text.substring(lineStart, start)
+        val prefix = if (beforeOnLine.isNotBlank()) "\n- [ ] " else "- [ ] "
+        val nextText = text.substring(0, start) + prefix + text.substring(end)
+        return TextFieldValue(text = nextText, selection = TextRange(start + prefix.length))
+    }
+
     private fun prefixCurrentLine(
         text: String,
         caret: Int,
-        prefix: String,
-        placeholder: String
+        prefix: String
     ): TextFieldValue {
         val lineStart = text.lastIndexOf('\n', (caret - 1).coerceAtLeast(0))
             .let { if (it < 0 || caret == 0) 0 else it + 1 }
@@ -241,14 +266,9 @@ object MarkdownEditHelpers {
             val nextCaret = (caret - prefix.length).coerceAtLeast(lineStart)
             return TextFieldValue(text = nextText, selection = TextRange(nextCaret))
         }
-        val insert = if (line.isBlank()) "$prefix$placeholder" else prefix
-        val nextText = text.substring(0, lineStart) + insert + text.substring(lineStart)
-        val selection = if (line.isBlank()) {
-            TextRange(lineStart + prefix.length, lineStart + insert.length)
-        } else {
-            TextRange((caret + prefix.length).coerceAtMost(nextText.length))
-        }
-        return TextFieldValue(text = nextText, selection = selection)
+        val nextText = text.substring(0, lineStart) + prefix + text.substring(lineStart)
+        val nextCaret = if (line.isBlank()) lineStart + prefix.length else (caret + prefix.length).coerceAtMost(nextText.length)
+        return TextFieldValue(text = nextText, selection = TextRange(nextCaret))
     }
 
     private fun insertBlockSnippet(

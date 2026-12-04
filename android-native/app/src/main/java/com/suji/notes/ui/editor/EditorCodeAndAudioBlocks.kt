@@ -7,11 +7,14 @@ import android.media.MediaPlayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Pause
@@ -33,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,10 +45,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.theme.LocalSujiColors
@@ -279,4 +291,66 @@ fun InlineAudioCard(
 private fun formatAudioMs(ms: Int): String {
     val sec = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(sec / 60, sec % 60)
+}
+
+/** 轻量高清大图查看弹窗（双指缩放 1×~4× + 双击复位，Stage 4 将升级多图画廊与标注画布）。 */
+@Composable
+fun NoteImageLightboxDialog(
+    src: String?,
+    resolveMediaFile: (String) -> File,
+    onDismiss: () -> Unit
+) {
+    if (src.isNullOrBlank()) return
+    val model: Any = remember(src) {
+        if (src.startsWith("http://", true) || src.startsWith("https://", true)) src else resolveMediaFile(src)
+    }
+    var scale by remember(src) { mutableFloatStateOf(1f) }
+    var offsetX by remember(src) { mutableFloatStateOf(0f) }
+    var offsetY by remember(src) { mutableFloatStateOf(0f) }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .pointerInput(src) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else scale = 2.4f
+                        },
+                        onTap = { onDismiss() }
+                    )
+                }
+                .pointerInput(src) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                        scale = nextScale
+                        if (nextScale <= 1.02f) { offsetX = 0f; offsetY = 0f }
+                        else { offsetX += pan.x; offsetY += pan.y }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = model,
+                contentDescription = "图片大图预览",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY
+                }
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 42.dp, end = 18.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, "关闭大图", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
 }

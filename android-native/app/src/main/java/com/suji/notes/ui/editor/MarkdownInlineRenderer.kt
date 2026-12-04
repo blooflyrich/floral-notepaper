@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
@@ -72,6 +74,7 @@ fun MarkdownRichInlineText(
     lineHeight: TextUnit = (fontSize.value * 1.72f).sp,
     fontWeight: FontWeight = FontWeight.Normal,
     color: Color = LocalSujiColors.current.inkSoft,
+    forceStrike: Boolean = false,
     textAlign: TextAlign = TextAlign.Start,
     modifier: Modifier = Modifier
 ) {
@@ -79,7 +82,7 @@ fun MarkdownRichInlineText(
     val fontFamily = LocalSujiFontFamily.current
     val density = LocalDensity.current
 
-    val (annotated, inlineMap) = remember(inlines, colors, fontSize) {
+    val (annotated, inlineMap) = remember(inlines, colors, fontSize, color, forceStrike) {
         val map = LinkedHashMap<String, InlineTextContent>()
         var mathIdx = 0
         val text = buildAnnotatedString {
@@ -113,15 +116,18 @@ fun MarkdownRichInlineText(
                         appendInlineContent(id, "$${item.latex}$")
                     }
                     is MdInline.TextRun -> {
+                        val struck = forceStrike || item.strike
+                        val underlined = item.underline || item.linkUrl != null
                         val decor = when {
-                            item.strike && (item.underline || item.linkUrl != null) ->
+                            struck && underlined ->
                                 TextDecoration.combine(listOf(TextDecoration.LineThrough, TextDecoration.Underline))
-                            item.strike -> TextDecoration.LineThrough
-                            item.underline || item.linkUrl != null -> TextDecoration.Underline
+                            struck -> TextDecoration.LineThrough
+                            underlined -> TextDecoration.Underline
                             else -> TextDecoration.None
                         }
                         val style = SpanStyle(
                             color = when {
+                                forceStrike -> color
                                 item.linkUrl != null -> colors.accent
                                 item.code -> colors.accent
                                 else -> color
@@ -160,7 +166,9 @@ fun MarkdownRichInlineText(
             lineHeight = lineHeight,
             fontWeight = fontWeight,
             color = color,
-            textAlign = textAlign
+            textAlign = textAlign,
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
         ),
         modifier = modifier
     )
@@ -315,6 +323,10 @@ fun MarkdownListEntryView(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
+    val density = LocalDensity.current
+    val firstLineHeightDp = with(density) { (bodySp * 1.72f).sp.toDp() }
+    val doneTask = entry.isTask && entry.checked
+
     Column(modifier = modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -323,36 +335,51 @@ fun MarkdownListEntryView(
         ) {
             if (entry.isTask) {
                 val boxShape = RoundedCornerShape(5.dp)
+                val checkedBg = colors.accent.copy(alpha = 0.72f)
+                // 按首行真实行高垂直居中，无论字号与字体如何切换，复选框始终与第一行文字中心齐平
                 Box(
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .size(17.dp)
-                        .clip(boxShape)
-                        .background(if (entry.checked) colors.accent else Color.Transparent)
-                        .border(1.3.dp, if (entry.checked) colors.accent else colors.inkGhost, boxShape)
-                        .clickable { if (entry.taskOrdinal >= 0) onToggleTask(entry.taskOrdinal) },
+                    modifier = Modifier.height(firstLineHeightDp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (entry.checked) {
-                        Icon(Icons.Rounded.Check, null, tint = colors.onAccent, modifier = Modifier.size(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(boxShape)
+                            .background(if (doneTask) checkedBg else Color.Transparent)
+                            .border(1.3.dp, if (doneTask) checkedBg else colors.inkGhost, boxShape)
+                            .clickable { if (entry.taskOrdinal >= 0) onToggleTask(entry.taskOrdinal) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (doneTask) {
+                            Icon(Icons.Rounded.Check, null, tint = colors.onAccent, modifier = Modifier.size(11.dp))
+                        }
                     }
                 }
             } else {
-                Text(
-                    text = if (entry.ordered) "${entry.index}." else "•",
-                    fontSize = bodySp.sp,
-                    lineHeight = (bodySp * 1.72f).sp,
-                    fontFamily = if (entry.ordered) FontFamily.Monospace else LocalSujiFontFamily.current,
-                    color = colors.accent.copy(alpha = 0.85f),
-                    modifier = Modifier.widthIn(min = 14.dp)
-                )
+                Box(
+                    modifier = Modifier.height(firstLineHeightDp).widthIn(min = 14.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = if (entry.ordered) "${entry.index}." else "•",
+                        style = TextStyle(
+                            fontFamily = if (entry.ordered) FontFamily.Monospace else LocalSujiFontFamily.current,
+                            fontSize = bodySp.sp,
+                            lineHeight = (bodySp * 1.72f).sp,
+                            color = colors.accent.copy(alpha = 0.85f),
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)
+                        )
+                    )
+                }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (entry.inlines.isNotEmpty()) {
                     MarkdownRichInlineText(
                         inlines = entry.inlines,
                         fontSize = bodySp.sp,
-                        color = if (entry.isTask && entry.checked) colors.inkGhost else colors.inkSoft
+                        color = if (doneTask) colors.inkFaint.copy(alpha = 0.56f) else colors.inkSoft,
+                        forceStrike = doneTask
                     )
                 }
                 entry.mediaBlocks.forEach { renderChildBlock(it) }

@@ -2,6 +2,7 @@ package com.suji.notes
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.suji.notes.ui.editor.EditorMediaIo
 import com.suji.notes.ui.editor.InlineFormat
 import com.suji.notes.ui.editor.InlineSpan
 import com.suji.notes.ui.editor.MarkdownEditHelpers
@@ -13,6 +14,9 @@ import com.suji.notes.ui.editor.PlainHtmlCodec
 import com.suji.notes.ui.editor.SlashCommandEngine
 import com.suji.notes.ui.editor.SlashCommandScope
 import com.suji.notes.ui.editor.TextBlockKind
+import com.suji.notes.ui.editor.computeEditorialAdaptiveFraction
+import com.suji.notes.ui.editor.computeStickyHandleY
+import com.suji.notes.ui.editor.computeStickyToolbarY
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -197,5 +201,44 @@ class Stage3EditorEngineTests {
 
         assertEquals(6, MarkdownEditHelpers.countWords("素记", "<p>你好<strong>世界</strong></p>", isPlain = true))
         assertEquals(7, MarkdownEditHelpers.countWords("素记", "# 标题 正文", isPlain = false))
+    }
+
+    @Test
+    fun todoFormatInsertsCleanCheckboxWithoutPlaceholderText() {
+        val onBlank = MarkdownEditHelpers.applyFormat(TextFieldValue("", TextRange(0)), MarkdownFormatAction.TODO)
+        assertEquals("- [ ] ", onBlank.text)
+        assertEquals(TextRange(6), onBlank.selection)
+        assertFalse(onBlank.text.contains("待办事项"))
+
+        val afterLine = MarkdownEditHelpers.applyFormat(TextFieldValue("已有文字", TextRange(4)), MarkdownFormatAction.TODO)
+        assertEquals("已有文字\n- [ ] ", afterLine.text)
+        assertEquals(TextRange(afterLine.text.length), afterLine.selection)
+
+        val toggledOff = MarkdownEditHelpers.applyFormat(TextFieldValue("- [ ] 任务", TextRange(8)), MarkdownFormatAction.TODO)
+        assertEquals("任务", toggledOff.text)
+    }
+
+    @Test
+    fun editorialImageProportionStickyViewportAndClipboardSniffWork() {
+        // 横图 86%、方图 74%、竖屏长截图按 340dp 高等比收敛
+        assertEquals(0.86f, computeEditorialAdaptiveFraction(16f / 9f, 320f), 0.001f)
+        assertEquals(0.74f, computeEditorialAdaptiveFraction(1.0f, 320f), 0.001f)
+        val portraitFrac = computeEditorialAdaptiveFraction(9f / 20f, 320f)
+        assertTrue("portrait should stay centered in 0.42..0.66, got $portraitFrac", portraitFrac in 0.42f..0.66f)
+
+        // 超长图滚到中间（imgTop=-600, height=2000, viewport 200..900）时顶栏吸顶、底角标吸底
+        val stickyTop = computeStickyToolbarY(imageTop = -600f, imageHeight = 2000f, viewportTop = 200f, toolbarHeight = 80f, margin = 20f)
+        assertEquals(820, stickyTop) // 200 + 20 - (-600) = 820，正好落在可视视口顶端 20px 处
+        val stickyHandle = computeStickyHandleY(imageTop = -600f, imageHeight = 2000f, viewportBottom = 900f, handleSize = 60f, minTopY = 120f, margin = 20f)
+        assertEquals(1420, stickyHandle) // 900 - 20 - 60 - (-600) = 1420，正好落在可视视口底端
+
+        // 剪贴板图片文件头魔数识别（无 MIME 时仍精准识别 PNG / JPEG / WEBP）
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val jpg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val webp = "RIFF1234WEBP".toByteArray()
+        assertEquals("png", EditorMediaIo.sniffImageExtension(png, "application/octet-stream"))
+        assertEquals("jpg", EditorMediaIo.sniffImageExtension(jpg, ""))
+        assertEquals("webp", EditorMediaIo.sniffImageExtension(webp, ""))
+        assertNull(EditorMediaIo.sniffImageExtension("hello world".toByteArray(), "text/plain"))
     }
 }

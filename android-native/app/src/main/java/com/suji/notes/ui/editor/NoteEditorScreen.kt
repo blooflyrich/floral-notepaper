@@ -8,6 +8,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
@@ -161,6 +162,7 @@ fun NoteEditorScreen(
             bgHaze = bgHaze,
             dockHaze = dockHaze,
             dismissSignal = dismissOverlaysSignal,
+            onPasteClipboardImage = pasteImage,
             onClearDismiss = ::clearAndDismiss,
             onLeave = ::leaveEditor,
             onCloseToHome = onCloseToHome
@@ -173,6 +175,7 @@ fun NoteEditorScreen(
             bodyScroll = bodyScroll,
             dockHaze = dockHaze,
             tagBarEditing = flags.tagEditing,
+            hasSelectedImage = flags.selectedImageKey != null,
             slashItems = slashItems,
             slashUsage = slashUsage,
             moreMenuOpen = flags.moreMenu,
@@ -222,6 +225,7 @@ private fun NoteEditorMainCanvas(
     bgHaze: HazeState,
     dockHaze: HazeState,
     dismissSignal: Int,
+    onPasteClipboardImage: () -> Unit,
     onClearDismiss: (Boolean) -> Unit,
     onLeave: () -> Unit,
     onCloseToHome: () -> Unit
@@ -264,30 +268,63 @@ private fun NoteEditorMainCanvas(
                     flags.moreMenu = next
                 }
             )
-            NoteEditorScrollBody(
-                controller = controller,
-                session = session,
-                derivedHome = derivedHome,
-                vm = vm,
-                bodyScroll = bodyScroll,
-                mdFocusRequester = mdFocusRequester,
-                dockHaze = dockHaze,
-                dismissSignal = dismissSignal,
-                selectedImageKey = flags.selectedImageKey,
-                onSelectImageKey = { flags.selectedImageKey = it },
-                onPreviewImageFullscreen = { flags.lightboxImageSrc = it },
-                onOpenPrivacySheet = { onClearDismiss(true); flags.privacySheet = true },
-                onClickTagFilter = { tag ->
-                    controller.flushBeforeExit(); vm.homeFilter.clearTags(); vm.homeFilter.toggleTag(tag); onCloseToHome()
-                },
-                onTagEditingChanged = { editing ->
-                    flags.tagEditing = editing
-                    if (editing) { flags.moreMenu = false; flags.privacySheet = false }
-                },
-                onMdSlashTrigger = { flags.mdSlash = it },
-                onPlainSlashTrigger = { bId, t -> flags.plainSlash = if (bId != null && t != null) bId to t else null },
-                modifier = Modifier.weight(1f)
-            )
+            // 1:1 v3.2.2：标题、元信息、隐私胶囊与印签条固定在顶栏下方，输入法弹出或长文滚动不顶出屏幕
+            if (!controller.isLoading && !controller.noteNotFound) {
+                EditorMetaHeader(
+                    title = controller.title,
+                    updatedAt = controller.updatedAt,
+                    wordCount = controller.wordCount,
+                    category = controller.category,
+                    pinned = controller.pinned,
+                    privacy = controller.privacy,
+                    tags = controller.tags,
+                    allNotebookTags = derivedHome.allNotebookTags,
+                    dockHaze = dockHaze,
+                    dismissSignal = dismissSignal,
+                    onTitleChange = controller::onTitleChange,
+                    onTitleNext = {
+                        if (!controller.isPlain) {
+                            controller.switchMarkdownMode(MarkdownViewMode.EDIT, focusAtEnd = true)
+                        } else {
+                            val first = controller.plainBlocks.firstOrNull { it is PlainBlock.Text } as? PlainBlock.Text
+                            if (first != null) controller.requestPlainFocus(first.id, first.text.length)
+                        }
+                    },
+                    onTogglePin = controller::togglePin,
+                    onOpenPrivacySheet = { onClearDismiss(true); flags.privacySheet = true },
+                    onChangeTags = controller::updateTags,
+                    onClickTag = { tag ->
+                        controller.flushBeforeExit(); vm.homeFilter.clearTags(); vm.homeFilter.toggleTag(tag); onCloseToHome()
+                    },
+                    onTagEditingChanged = { editing ->
+                        flags.tagEditing = editing
+                        if (editing) { flags.moreMenu = false; flags.privacySheet = false }
+                    }
+                )
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                EditorImagePasteScope(
+                    enabled = !flags.tagEditing && (controller.isPlain || controller.markdownMode == MarkdownViewMode.EDIT),
+                    onImageBytesPasted = controller::insertImageBytes,
+                    onPasteFromSystemClipboard = onPasteClipboardImage
+                ) {
+                    NoteEditorScrollBody(
+                        controller = controller,
+                        session = session,
+                        vm = vm,
+                        bodyScroll = bodyScroll,
+                        mdFocusRequester = mdFocusRequester,
+                        dockHaze = dockHaze,
+                        tagBarEditing = flags.tagEditing,
+                        selectedImageKey = flags.selectedImageKey,
+                        onSelectImageKey = { flags.selectedImageKey = it },
+                        onPreviewImageFullscreen = { flags.lightboxImageSrc = it },
+                        onMdSlashTrigger = { flags.mdSlash = it },
+                        onPlainSlashTrigger = { bId, t -> flags.plainSlash = if (bId != null && t != null) bId to t else null },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
         }
     }
 }

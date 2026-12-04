@@ -1,20 +1,23 @@
 package com.suji.notes.ui.editor
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -32,8 +34,9 @@ import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -41,30 +44,81 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
-import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
+import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import java.io.File
 import kotlin.math.roundToInt
 
+/** 正文滚动容器在 Root 坐标系下的实时可视边界与滚动像素读取器（仅在 Placement 阶段订阅，0 重组 120fps 吸顶/吸底）。 */
+val LocalEditorViewportBounds = compositionLocalOf<MutableState<Rect?>> { mutableStateOf(null) }
+val LocalEditorScrollValue = compositionLocalOf<() -> Int> { { 0 } }
+
 /**
- * 1:1 复刻 `InlineImageResizeOverlay.tsx`：点击选中图片显示顶部紧凑比例条与右下角等比例拖拽手柄
- * （消费触摸防止误触发左滑返回，拖动实时显示竹青百分比微标）。
+ * 画廊级默认图片自适应比例算法（纯函数，支持 JVM 单测）：
+ * - 横图（aspect >= 1.15）：占正文列宽 86% 居中（左右各留约 7% 呼吸边距，不侵占左侧待办/列表缩进轨）；
+ * - 方图（0.80 <= aspect < 1.15）：占 74% 居中；
+ * - 竖屏长截图（aspect < 0.80）：按最大视觉高度 340dp 等比收敛宽度（42%..66%）。
+ */
+internal fun computeEditorialAdaptiveFraction(aspectRatio: Float?, containerWidthDp: Float): Float {
+    val safeW = containerWidthDp.coerceAtLeast(160f)
+    if (aspectRatio == null || !aspectRatio.isFinite() || aspectRatio <= 0f) return 0.82f
+    return when {
+        aspectRatio >= 1.15f -> 0.86f
+        aspectRatio >= 0.80f -> 0.74f
+        else -> minOf(0.66f, (340f * aspectRatio) / safeW).coerceIn(0.42f, 0.66f)
+    }
+}
+
+/** 计算图片顶部操作条在图片容器内的吸顶 Y 偏移：短图紧贴图顶，超长图自动吸附在可视视口顶端。 */
+internal fun computeStickyToolbarY(
+    imageTop: Float,
+    imageHeight: Float,
+    viewportTop: Float?,
+    toolbarHeight: Float,
+    margin: Float
+): Int {
+    val maxY = (imageHeight - toolbarHeight - margin).coerceAtLeast(margin)
+    if (viewportTop == null) return margin.roundToInt()
+    val desired = (viewportTop + margin - imageTop).coerceIn(margin, maxY)
+    return desired.roundToInt()
+}
+
+/** 计算图片右下角缩放手柄在图片容器内的吸底 Y 偏移：短图落于图底右角，超长图自动吸附在可视视口底端。 */
+internal fun computeStickyHandleY(
+    imageTop: Float,
+    imageHeight: Float,
+    viewportBottom: Float?,
+    handleSize: Float,
+    minTopY: Float,
+    margin: Float
+): Int {
+    val bottomDefault = (imageHeight - handleSize - margin).coerceAtLeast(minTopY)
+    if (viewportBottom == null) return bottomDefault.roundToInt()
+    val visibleBottomInImg = viewportBottom - margin - handleSize - imageTop
+    return visibleBottomInImg.coerceIn(minTopY, bottomDefault).roundToInt()
+}
+
+/**
+ * 笔记内可缩放图片块（画廊默认比例 + 反色高对比度悬浮操作条 + 超长图可视视口吸顶/吸底跟随）。
  */
 @Composable
 fun ResizableNoteImageBlock(
@@ -72,7 +126,7 @@ fun ResizableNoteImageBlock(
     alt: String,
     widthPercent: Int?,
     selected: Boolean,
-    dockHaze: HazeState,
+    @Suppress("UNUSED_PARAMETER") dockHaze: HazeState,
     resolveMediaFile: (String) -> File,
     onSelectToggle: () -> Unit,
     onCommitWidth: (Int?) -> Unit,
@@ -83,30 +137,78 @@ fun ResizableNoteImageBlock(
 ) {
     val colors = LocalSujiColors.current
     val density = LocalDensity.current
+    val viewportBoundsState = LocalEditorViewportBounds.current
+    val readScrollValue = LocalEditorScrollValue.current
     val model: Any = remember(src) {
         if (src.startsWith("http://", true) || src.startsWith("https://", true)) src else resolveMediaFile(src)
     }
+    var intrinsicAspect by remember(src) { mutableStateOf<Float?>(null) }
     var draggingPct by remember(src, widthPercent) { mutableStateOf<Int?>(null) }
-    val effectivePct = draggingPct ?: widthPercent?.coerceIn(20, 100) ?: 100
+    val imageCoordsRef = remember(src) { mutableStateOf<LayoutCoordinates?>(null) }
     val latestCommit by rememberUpdatedState(onCommitWidth)
 
     BoxWithConstraints(
-        modifier = modifier.fillMaxWidth().padding(vertical = 6.dp),
-        contentAlignment = Alignment.Center
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
+        contentAlignment = Alignment.TopCenter
     ) {
+        val containerDp = maxWidth.value.coerceAtLeast(160f)
         val containerPx = with(density) { maxWidth.toPx().coerceAtLeast(120f) }
+        val adaptivePct = (computeEditorialAdaptiveFraction(intrinsicAspect, containerDp) * 100f).roundToInt().coerceIn(20, 100)
+        val effectivePct = draggingPct ?: widthPercent?.coerceIn(20, 100) ?: adaptivePct
         val fraction = (effectivePct / 100f).coerceIn(0.20f, 1f)
+        val frameShape = RoundedCornerShape(14.dp)
+        val toolbarHeightPx = with(density) { 40.dp.toPx() }
+        val handleSizePx = with(density) { 30.dp.toPx() }
+        val marginPx = with(density) { 10.dp.toPx() }
+        val rightInsetPx = ((containerPx * (1f - fraction)) * 0.5f + with(density) { 8.dp.toPx() }).roundToInt()
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (selected) {
+        // 全宽外层容器确保图片缩到 20% 时顶部反色操作条依然完整无裁切，且支持超长图视口吸顶/吸底
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(fraction)
+                    .onGloballyPositioned { imageCoordsRef.value = it }
+                    .clip(frameShape)
+                    .background(colors.paperWarm.copy(alpha = 0.45f))
+                    .border(
+                        width = if (selected) 1.8.dp else 0.75.dp,
+                        color = if (selected) colors.accent else colors.paperDeep.copy(alpha = 0.65f),
+                        shape = frameShape
+                    )
+                    .clickable(onClick = onSelectToggle)
+            ) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = alt.ifBlank { "笔记图片" },
+                    contentScale = ContentScale.FillWidth,
+                    onSuccess = { state ->
+                        val s = state.painter.intrinsicSize
+                        if (s.width > 0f && s.height > 0f) intrinsicAspect = s.width / s.height
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(tween(130)) + scaleIn(tween(150, easing = SujiTokens.EaseOut), initialScale = 0.92f),
+                exit = fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.94f),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset {
+                        readScrollValue()
+                        val img = imageCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot()
+                        val vp = viewportBoundsState.value
+                        val y = if (img != null) {
+                            computeStickyToolbarY(img.top, img.height, vp?.top, toolbarHeightPx, marginPx)
+                        } else marginPx.roundToInt()
+                        IntOffset(0, y)
+                    }
+            ) {
                 ImageResizeToolbar(
                     activePct = effectivePct,
                     isAdaptive = widthPercent == null && draggingPct == null,
-                    dockHaze = dockHaze,
                     onStep = { delta ->
                         latestCommit((((effectivePct + delta) / 5f).roundToInt() * 5).coerceIn(20, 100))
                     },
@@ -117,33 +219,26 @@ fun ResizableNoteImageBlock(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(
-                        width = if (selected) 1.5.dp else 0.6.dp,
-                        color = if (selected) colors.accent else colors.paperDeep.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .clickable(onClick = onSelectToggle)
-            ) {
-                AsyncImage(
-                    model = model,
-                    contentDescription = alt.ifBlank { "笔记图片" },
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxWidth()
+            if (selected) {
+                ImageResizeDragHandle(
+                    containerPx = containerPx,
+                    effectivePct = effectivePct,
+                    draggingPct = draggingPct,
+                    onDraggingPctChange = { draggingPct = it },
+                    onCommit = latestCommit,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset {
+                            readScrollValue()
+                            val img = imageCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot()
+                            val vp = viewportBoundsState.value
+                            val y = if (img != null) {
+                                val minTop = (toolbarHeightPx + marginPx * 1.5f).coerceAtMost((img.height - handleSizePx).coerceAtLeast(0f))
+                                computeStickyHandleY(img.top, img.height, vp?.bottom, handleSizePx, minTop, marginPx)
+                            } else marginPx.roundToInt()
+                            IntOffset(-rightInsetPx, y)
+                        }
                 )
-                if (selected) {
-                    ImageResizeDragHandle(
-                        containerPx = containerPx,
-                        effectivePct = effectivePct,
-                        draggingPct = draggingPct,
-                        onDraggingPctChange = { draggingPct = it },
-                        onCommit = latestCommit,
-                        modifier = Modifier.align(Alignment.BottomEnd)
-                    )
-                }
             }
         }
     }
@@ -164,27 +259,29 @@ private fun ImageResizeDragHandle(
     val onDragChange by rememberUpdatedState(onDraggingPctChange)
     val onCommitState by rememberUpdatedState(onCommit)
 
-    Box(modifier = modifier) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         if (draggingPct != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 38.dp, bottom = 10.dp)
+                    .shadow(6.dp, RoundedCornerShape(50))
                     .clip(RoundedCornerShape(50))
                     .background(colors.accent)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .padding(horizontal = 9.dp, vertical = 3.5.dp)
             ) {
-                Text("$draggingPct%", color = colors.onAccent, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Text("$draggingPct%", color = colors.onAccent, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
             }
         }
         Box(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(6.dp)
-                .size(28.dp)
+                .size(30.dp)
+                .shadow(6.dp, CircleShape)
                 .clip(CircleShape)
                 .background(colors.accent)
-                .border(1.5.dp, Color.White, CircleShape)
+                .border(1.8.dp, Color.White, CircleShape)
                 .pointerInput(containerPx) {
                     var startPx = 0f
                     var totalDx = 0f
@@ -209,16 +306,16 @@ private fun ImageResizeDragHandle(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Rounded.OpenInFull, "拖拽等比例缩放图片", tint = colors.onAccent, modifier = Modifier.size(14.dp))
+            Icon(Icons.Rounded.OpenInFull, "拖拽等比例缩放图片", tint = colors.onAccent, modifier = Modifier.size(15.dp))
         }
     }
 }
 
+/** 高对比度反色编辑悬浮条（浅色宣纸配墨玉深底，暗夜纸配暖白瓷底，一眼可辨绝不融于背景）。 */
 @Composable
 private fun ImageResizeToolbar(
     activePct: Int,
     isAdaptive: Boolean,
-    dockHaze: HazeState,
     onStep: (Int) -> Unit,
     onReset: () -> Unit,
     onPreview: () -> Unit,
@@ -227,42 +324,68 @@ private fun ImageResizeToolbar(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
-    SujiGlassSurface(hazeState = dockHaze, shape = RoundedCornerShape(50), enablePrism = false, elevation = 6.dp) {
+    val pillBg = if (colors.isDark) Color(0xFFF2EDE4) else Color(0xFF1F2421)
+    val pillFg = if (colors.isDark) Color(0xFF191B19) else Color(0xFFF7F4EE)
+    val pillAccent = if (colors.isDark) Color(0xFF265C3E) else Color(0xFF7BD19C)
+    val pillRim = if (colors.isDark) Color.White else Color.White.copy(alpha = 0.16f)
+    val pillShape = RoundedCornerShape(50)
+
+    Row(
+        modifier = Modifier
+            .shadow(10.dp, pillShape, spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.30f))
+            .clip(pillShape)
+            .background(pillBg)
+            .border(0.9.dp, pillRim, pillShape)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        EditorTinyIconChip(Icons.Rounded.Remove, "缩小 10%", enabled = activePct > 20, tint = pillFg) { onStep(-10) }
+        Text(
+            text = "$activePct%",
+            style = sujiTightTextStyle(FontFamily.Monospace, 11.5.sp, 14.sp, pillFg, FontWeight.SemiBold),
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        EditorTinyIconChip(Icons.Rounded.Add, "放大 10%", enabled = activePct < 100, tint = pillFg) { onStep(10) }
+        Text(
+            text = "适应",
+            style = sujiTightTextStyle(
+                fontFamily, 11.5.sp, 14.sp,
+                if (isAdaptive) pillFg.copy(alpha = 0.40f) else pillAccent,
+                FontWeight.SemiBold
+            ),
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable(enabled = !isAdaptive, onClick = onReset)
+                .padding(horizontal = 7.dp, vertical = 4.dp)
+        )
+        Box(Modifier.padding(horizontal = 3.dp).width(0.8.dp).height(14.dp).background(pillFg.copy(alpha = 0.22f)))
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onPreview).padding(horizontal = 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.5.dp)
         ) {
-            EditorTinyIconChip(Icons.Rounded.Remove, "缩小 10%", enabled = activePct > 20) { onStep(-10) }
-            Text("$activePct%", style = sujiTightTextStyle(FontFamily.Monospace, 11.sp, 14.sp, colors.inkSoft), modifier = Modifier.padding(horizontal = 4.dp))
-            EditorTinyIconChip(Icons.Rounded.Add, "放大 10%", enabled = activePct < 100) { onStep(10) }
-            Text(
-                text = "适应",
-                style = sujiTightTextStyle(fontFamily, 11.sp, 14.sp, if (isAdaptive) colors.inkGhost.copy(alpha = 0.5f) else colors.accent, FontWeight.Medium),
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isAdaptive, onClick = onReset).padding(horizontal = 7.dp, vertical = 4.dp)
-            )
-            Box(Modifier.padding(horizontal = 2.dp).width(0.7.dp).height(14.dp).background(colors.paperDeep.copy(alpha = 0.7f)))
+            Icon(Icons.Rounded.ZoomIn, null, tint = pillFg, modifier = Modifier.size(13.5.dp))
+            Text("大图", style = sujiTightTextStyle(fontFamily, 11.5.sp, 14.sp, pillFg, FontWeight.Medium))
+        }
+        if (onAnnotate != null) {
             Row(
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onPreview).padding(horizontal = 7.dp, vertical = 4.dp),
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onAnnotate).padding(horizontal = 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.5.dp)
             ) {
-                Icon(Icons.Rounded.ZoomIn, null, tint = colors.inkSoft, modifier = Modifier.size(13.dp))
-                Text("大图", style = sujiTightTextStyle(fontFamily, 11.sp, 14.sp, colors.inkSoft))
+                Icon(Icons.Rounded.Edit, null, tint = pillFg, modifier = Modifier.size(12.5.dp))
+                Text("标注", style = sujiTightTextStyle(fontFamily, 11.5.sp, 14.sp, pillFg, FontWeight.Medium))
             }
-            if (onAnnotate != null) {
-                Row(
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onAnnotate).padding(horizontal = 7.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(Icons.Rounded.Edit, null, tint = colors.inkSoft, modifier = Modifier.size(12.dp))
-                    Text("标注", style = sujiTightTextStyle(fontFamily, 11.sp, 14.sp, colors.inkSoft))
-                }
-            }
-            if (onDelete != null) {
-                EditorTinyIconChip(Icons.Rounded.DeleteOutline, "删除图片", tint = colors.danger, onClick = onDelete)
-            }
+        }
+        if (onDelete != null) {
+            EditorTinyIconChip(
+                icon = Icons.Rounded.DeleteOutline,
+                desc = "删除图片",
+                tint = if (colors.isDark) Color(0xFFC0392B) else Color(0xFFFF8A80),
+                onClick = onDelete
+            )
         }
     }
 }
@@ -276,73 +399,9 @@ internal fun EditorTinyIconChip(
     onClick: () -> Unit
 ) {
     Box(
-        modifier = Modifier.size(26.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
+        modifier = Modifier.size(28.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, desc, tint = if (enabled) tint else tint.copy(alpha = 0.35f), modifier = Modifier.size(14.dp))
-    }
-}
-
-/**
- * 轻量高清大图查看弹窗（双指缩放 1×~4× + 双击复位，Stage 4 将升级多图画廊与标注画布）。
- */
-@Composable
-fun NoteImageLightboxDialog(
-    src: String?,
-    resolveMediaFile: (String) -> File,
-    onDismiss: () -> Unit
-) {
-    if (src.isNullOrBlank()) return
-    val model: Any = remember(src) {
-        if (src.startsWith("http://", true) || src.startsWith("https://", true)) src else resolveMediaFile(src)
-    }
-    var scale by remember(src) { mutableFloatStateOf(1f) }
-    var offsetX by remember(src) { mutableFloatStateOf(0f) }
-    var offsetY by remember(src) { mutableFloatStateOf(0f) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
-                .pointerInput(src) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else scale = 2.4f
-                        },
-                        onTap = { onDismiss() }
-                    )
-                }
-                .pointerInput(src) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                        scale = nextScale
-                        if (nextScale <= 1.02f) { offsetX = 0f; offsetY = 0f }
-                        else { offsetX += pan.x; offsetY += pan.y }
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            AsyncImage(
-                model = model,
-                contentDescription = "图片大图预览",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY
-                }
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 42.dp, end = 18.dp)
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.18f))
-                    .clickable(onClick = onDismiss),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Close, "关闭大图", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-        }
+        Icon(icon, desc, tint = if (enabled) tint else tint.copy(alpha = 0.34f), modifier = Modifier.size(15.dp))
     }
 }

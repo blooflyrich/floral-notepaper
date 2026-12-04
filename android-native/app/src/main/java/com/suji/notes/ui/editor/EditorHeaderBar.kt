@@ -91,8 +91,8 @@ fun EditorMetaHeader(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = SujiTokens.EditorHorizontalPadding)
-            .padding(top = 14.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(top = 10.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         val titleStyle = TextStyle(
             fontFamily = fontFamily,
