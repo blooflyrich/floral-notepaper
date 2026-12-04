@@ -8,7 +8,8 @@ enum class TextBlockKind {
     H2,
     H3,
     QUOTE,
-    BULLET
+    BULLET,
+    ORDERED
 }
 
 enum class InlineFormat {
@@ -16,13 +17,15 @@ enum class InlineFormat {
     ITALIC,
     UNDERLINE,
     STRIKE,
-    CODE
+    CODE,
+    LINK
 }
 
 data class InlineSpan(
     val start: Int,
     val end: Int,
-    val format: InlineFormat
+    val format: InlineFormat,
+    val linkUrl: String? = null
 )
 
 sealed interface PlainBlock {
@@ -53,6 +56,19 @@ sealed interface PlainBlock {
 }
 
 fun newBlockId(): String = UUID.randomUUID().toString().substring(0, 8)
+
+data class BlockSplitResult(
+    val blocks: List<PlainBlock>,
+    val focusBlockId: String,
+    val cursorOffset: Int
+)
+
+data class BlockMergeResult(
+    val blocks: List<PlainBlock>,
+    val focusBlockId: String,
+    val cursorOffset: Int,
+    val selectedMediaBlockId: String? = null
+)
 
 /**
  * 块级富文本 50 步撤销 / 重做历史栈。
@@ -92,380 +108,175 @@ class PlainBlockHistory(private val maxSteps: Int = 50) {
 }
 
 /**
- * 普通笔记「块级模型 <-> PC 端存储态 HTML」无损双向转换器：
- * - 100% 兼容 Windows 桌面端 `plainNote/html.ts`（相对路径 `images/...` / `audio/...`、width 百分比、行内样式、段落/标题/引用/列表）；
- * - 纯 Kotlin 实现，不依赖 Android DOM，可直接跑 JVM 自动化单测锁死跨端兼容契约。
+ * 普通笔记纯 Kotlin 块级编辑引擎（回车拆块、行首退格合并、有序编号、超链接与媒体插块），
+ * 零 Android UI 依赖，确保完整 JVM 单测覆盖。
  */
-object PlainHtmlCodec {
+object PlainBlockOps {
 
-    private val BLOCKED_PAIRED = listOf(
-        "script", "style", "iframe", "object", "embed", "form", "button", "template", "svg", "math", "video"
-    )
-    private val IMG_TAG_RE = Regex("<img\\b([^>]*)/?>", RegexOption.IGNORE_CASE)
-    private val AUDIO_TAG_RE = Regex("<audio\\b([^>]*)>(?:[\\s\\S]*?</audio>)?", RegexOption.IGNORE_CASE)
-    private val HR_TAG_RE = Regex("<hr\\b[^>]*>", RegexOption.IGNORE_CASE)
-    private val ATTR_RE = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
-    private val BLOCK_SPLIT_RE = Regex(
-        """(<(?:h[1-6]|p|div|blockquote|li|hr|img|audio)\b[^>]*>[\s\S]*?</(?:h[1-6]|p|div|blockquote|li|audio)>|<img\b[^>]*/?>|<hr\b[^>]*/?>)""",
-        RegexOption.IGNORE_CASE
-    )
-    private val INLINE_TAG_RE = Regex("""<(/?)([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>""")
+    /** 在文本块指定光标处回车拆块：空列表项自动退出列表回正文，标题/引用回车后新块回正文，行内样式无损切分。 */
+    fun splitTextBlock(
+        blocks: List<PlainBlock>,
+        blockId: String,
+        cursorOffset: Int
+    ): BlockSplitResult {
+        val idx = blocks.indexOfFirst { it.id == blockId }
+        val target = blocks.getOrNull(idx) as? PlainBlock.Text
+            ?: return BlockSplitResult(blocks, blockId, cursorOffset.coerceAtLeast(0))
 
-    fun sanitizeHtml(raw: String): String {
-        var out = raw
-        for (tag in BLOCKED_PAIRED) {
-            out = out.replace(Regex("<$tag\\b[^>]*>[\\s\\S]*?</$tag\\s*>", RegexOption.IGNORE_CASE), "")
-            out = out.replace(Regex("</?$tag\\b[^>]*>", RegexOption.IGNORE_CASE), "")
-        }
-        return out
-    }
-
-    fun parseHtmlToBlocks(storedHtml: String): List<PlainBlock> {
-        val cleaned = sanitizeHtml(storedHtml).trim()
-        if (cleaned.isEmpty()) {
-            return listOf(PlainBlock.Text())
+        // 空列表项 / 空引用按回车 -> 自动退回普通正文段落（1:1 Apple Notes / Notion 手感）
+        if (target.text.isEmpty() && target.kind != TextBlockKind.PARAGRAPH) {
+            val updated = blocks.toMutableList()
+            updated[idx] = target.copy(kind = TextBlockKind.PARAGRAPH)
+            return BlockSplitResult(updated, target.id, 0)
         }
 
-        val blocks = mutableListOf<PlainBlock>()
-        var cursor = 0
+        val cut = cursorOffset.coerceIn(0, target.text.length)
+        val leftText = target.text.substring(0, cut)
+        val rightText = target.text.substring(cut)
 
-        for (match in BLOCK_SPLIT_RE.findAll(cleaned)) {
-            if (match.range.first > cursor) {
-                val loose = cleaned.substring(cursor, match.range.first)
-                appendLooseHtml(loose, blocks)
-            }
-            val token = match.value
-            val lower = token.lowercase()
-            when {
-                lower.startsWith("<img") -> {
-                    parseImageTag(token)?.let { blocks.add(it) }
-                }
-                lower.startsWith("<audio") -> {
-                    parseAudioTag(token)?.let { blocks.add(it) }
-                }
-                lower.startsWith("<hr") -> {
-                    blocks.add(PlainBlock.Divider())
-                }
-                else -> {
-                    // 容器块可能内嵌 <img> 或 <audio>（例如 PC 端 <p>文字<img .../></p>）
-                    parseContainerBlock(token, blocks)
-                }
-            }
-            cursor = match.range.last + 1
+        val leftSpans = target.spans.mapNotNull { s ->
+            val st = s.start.coerceIn(0, cut)
+            val en = s.end.coerceIn(0, cut)
+            if (en > st) s.copy(start = st, end = en) else null
+        }
+        val rightSpans = target.spans.mapNotNull { s ->
+            val st = (s.start - cut).coerceIn(0, rightText.length)
+            val en = (s.end - cut).coerceIn(0, rightText.length)
+            if (en > st) s.copy(start = st, end = en) else null
         }
 
-        if (cursor < cleaned.length) {
-            appendLooseHtml(cleaned.substring(cursor), blocks)
-        }
-
-        if (blocks.isEmpty()) {
-            blocks.add(PlainBlock.Text())
-        }
-        return blocks
-    }
-
-    private fun parseContainerBlock(token: String, out: MutableList<PlainBlock>) {
-        val openEnd = token.indexOf('>')
-        val closeStart = token.lastIndexOf("</")
-        if (openEnd < 0 || closeStart <= openEnd) {
-            appendLooseHtml(token, out)
-            return
-        }
-        val tagName = token.substring(1, openEnd).trim().substringBefore(' ').lowercase()
-        val inner = token.substring(openEnd + 1, closeStart)
-        val kind = when (tagName) {
-            "h1" -> TextBlockKind.H1
-            "h2" -> TextBlockKind.H2
-            "h3", "h4", "h5", "h6" -> TextBlockKind.H3
-            "blockquote" -> TextBlockKind.QUOTE
-            "li" -> TextBlockKind.BULLET
+        val nextKind = when (target.kind) {
+            TextBlockKind.BULLET -> TextBlockKind.BULLET
+            TextBlockKind.ORDERED -> TextBlockKind.ORDERED
             else -> TextBlockKind.PARAGRAPH
         }
+        val leftBlock = target.copy(text = leftText, spans = leftSpans)
+        val rightBlock = PlainBlock.Text(text = rightText, kind = nextKind, spans = rightSpans)
 
-        // 若块内含 img / audio，将其拆成顺序块（文本块 + 媒体块 + 后续文本块），确保零丢图零丢音频
-        val mediaRe = Regex("""(<img\b[^>]*/?>|<audio\b[^>]*>(?:[\s\S]*?</audio>)?)""", RegexOption.IGNORE_CASE)
-        val matches = mediaRe.findAll(inner).toList()
-        if (matches.isEmpty()) {
-            val (text, spans) = parseInlineHtml(inner)
-            if (text.isNotEmpty() || kind == TextBlockKind.PARAGRAPH) {
-                out.add(PlainBlock.Text(text = text, kind = kind, spans = spans))
-            }
-            return
-        }
-
-        var pos = 0
-        for (m in matches) {
-            val before = inner.substring(pos, m.range.first)
-            val (tBefore, sBefore) = parseInlineHtml(before)
-            if (tBefore.isNotBlank()) {
-                out.add(PlainBlock.Text(text = tBefore, kind = kind, spans = sBefore))
-            }
-            val rawMedia = m.value
-            if (rawMedia.lowercase().startsWith("<img")) {
-                parseImageTag(rawMedia)?.let { out.add(it) }
-            } else {
-                parseAudioTag(rawMedia)?.let { out.add(it) }
-            }
-            pos = m.range.last + 1
-        }
-        if (pos < inner.length) {
-            val after = inner.substring(pos)
-            val (tAfter, sAfter) = parseInlineHtml(after)
-            if (tAfter.isNotBlank()) {
-                out.add(PlainBlock.Text(text = tAfter, kind = kind, spans = sAfter))
-            }
-        }
+        val updated = blocks.toMutableList()
+        updated[idx] = leftBlock
+        updated.add(idx + 1, rightBlock)
+        return BlockSplitResult(updated, rightBlock.id, 0)
     }
 
-    private fun appendLooseHtml(fragment: String, out: MutableList<PlainBlock>) {
-        // 跳过纯粹包裹 <ul>/<ol>/</ul>/</ol> 与纯空白
-        val stripped = fragment
-            .replace(Regex("</?(?:ul|ol|tbody|thead|table|tr|td|th)\\b[^>]*>", RegexOption.IGNORE_CASE), "")
-            .trim()
-        if (stripped.isEmpty()) return
-        val (text, spans) = parseInlineHtml(stripped)
-        if (text.isNotBlank()) {
-            out.add(PlainBlock.Text(text = text, kind = TextBlockKind.PARAGRAPH, spans = spans))
+    /** 行首退格合并：标题/引用/列表先降级为正文；正文块与上一文本块无缝拼接并保持 spans 精确偏移。 */
+    fun mergeBlockWithPrevious(
+        blocks: List<PlainBlock>,
+        blockId: String
+    ): BlockMergeResult {
+        val idx = blocks.indexOfFirst { it.id == blockId }
+        val target = blocks.getOrNull(idx) as? PlainBlock.Text
+            ?: return BlockMergeResult(blocks, blockId, 0)
+
+        if (target.kind != TextBlockKind.PARAGRAPH) {
+            val updated = blocks.toMutableList()
+            updated[idx] = target.copy(kind = TextBlockKind.PARAGRAPH)
+            return BlockMergeResult(updated, target.id, 0)
         }
-    }
+        if (idx == 0) return BlockMergeResult(blocks, target.id, 0)
 
-    private fun parseImageTag(tag: String): PlainBlock.Image? {
-        val m = IMG_TAG_RE.find(tag) ?: return null
-        val attrs = parseAttrs(m.groupValues[1])
-        val src = (attrs["data-floral-src"] ?: attrs["src"])?.trim().orEmpty()
-        if (src.isEmpty()) return null
-        val alt = decodeEntities(attrs["alt"].orEmpty())
-        val widthRaw = attrs["width"].orEmpty().trim()
-        val widthPercent = widthRaw.removeSuffix("%").toIntOrNull()?.coerceIn(20, 100) ?: 100
-        return PlainBlock.Image(src = src, alt = alt, widthPercent = widthPercent)
-    }
-
-    private fun parseAudioTag(tag: String): PlainBlock.Audio? {
-        val m = AUDIO_TAG_RE.find(tag) ?: return null
-        val attrs = parseAttrs(m.groupValues[1])
-        var src = (attrs["data-floral-src"] ?: attrs["src"])?.trim().orEmpty()
-        if (src.isEmpty()) {
-            val sourceMatch = Regex("<source\\b([^>]*)>", RegexOption.IGNORE_CASE).find(tag)
-            if (sourceMatch != null) {
-                val sa = parseAttrs(sourceMatch.groupValues[1])
-                src = (sa["data-floral-src"] ?: sa["src"])?.trim().orEmpty()
-            }
-        }
-        if (src.isEmpty()) return null
-        return PlainBlock.Audio(src = src)
-    }
-
-    private fun parseAttrs(raw: String): Map<String, String> {
-        val map = linkedMapOf<String, String>()
-        for (m in ATTR_RE.findAll(raw)) {
-            val k = m.groupValues[1].lowercase()
-            val v = m.groupValues[2].ifEmpty { m.groupValues[3].ifEmpty { m.groupValues[4] } }
-            map[k] = v
-        }
-        return map
-    }
-
-    private fun parseInlineHtml(html: String): Pair<String, List<InlineSpan>> {
-        val sb = StringBuilder()
-        val spans = mutableListOf<InlineSpan>()
-        val openStack = ArrayDeque<Pair<InlineFormat, Int>>()
-
-        var pos = 0
-        for (m in INLINE_TAG_RE.findAll(html)) {
-            if (m.range.first > pos) {
-                sb.append(decodeEntities(html.substring(pos, m.range.first)))
-            }
-            val isClose = m.groupValues[1] == "/"
-            val tag = m.groupValues[2].lowercase()
-            if (tag == "br" && !isClose) {
-                sb.append('\n')
-            } else {
-                val fmt = when (tag) {
-                    "b", "strong" -> InlineFormat.BOLD
-                    "i", "em" -> InlineFormat.ITALIC
-                    "u" -> InlineFormat.UNDERLINE
-                    "s", "strike", "del" -> InlineFormat.STRIKE
-                    "code" -> InlineFormat.CODE
-                    else -> null
+        val prev = blocks[idx - 1]
+        return when (prev) {
+            is PlainBlock.Text -> {
+                val joinOffset = prev.text.length
+                val mergedText = prev.text + target.text
+                val shifted = target.spans.map { s ->
+                    s.copy(start = s.start + joinOffset, end = s.end + joinOffset)
                 }
-                if (fmt != null) {
-                    if (!isClose) {
-                        openStack.addLast(fmt to sb.length)
-                    } else {
-                        val idx = openStack.indexOfLast { it.first == fmt }
-                        if (idx >= 0) {
-                            val (_, start) = openStack.removeAt(idx)
-                            if (sb.length > start) {
-                                spans.add(InlineSpan(start, sb.length, fmt))
-                            }
-                        }
-                    }
-                }
+                val merged = prev.copy(text = mergedText, spans = prev.spans + shifted)
+                val updated = blocks.toMutableList()
+                updated[idx - 1] = merged
+                updated.removeAt(idx)
+                BlockMergeResult(updated, merged.id, joinOffset)
             }
-            pos = m.range.last + 1
-        }
-        if (pos < html.length) {
-            sb.append(decodeEntities(html.substring(pos)))
-        }
-        while (openStack.isNotEmpty()) {
-            val (fmt, start) = openStack.removeLast()
-            if (sb.length > start) {
-                spans.add(InlineSpan(start, sb.length, fmt))
+            is PlainBlock.Divider -> {
+                val updated = blocks.toMutableList()
+                updated.removeAt(idx - 1)
+                BlockMergeResult(updated, target.id, 0)
             }
-        }
-        return sb.toString() to spans
-    }
-
-    /** 块级模型 -> 标准存储态 HTML（与 PC 端双向 100% 兼容）。 */
-    fun blocksToStoredHtml(blocks: List<PlainBlock>): String {
-        val out = StringBuilder()
-        var i = 0
-        while (i < blocks.size) {
-            when (val b = blocks[i]) {
-                is PlainBlock.Text -> {
-                    if (b.kind == TextBlockKind.BULLET) {
-                        out.append("<ul>")
-                        while (i < blocks.size) {
-                            val cur = blocks[i] as? PlainBlock.Text ?: break
-                            if (cur.kind != TextBlockKind.BULLET) break
-                            out.append("<li>").append(serializeInline(cur.text, cur.spans)).append("</li>")
-                            i++
-                        }
-                        out.append("</ul>")
-                        continue
-                    } else {
-                        val tag = when (b.kind) {
-                            TextBlockKind.H1 -> "h1"
-                            TextBlockKind.H2 -> "h2"
-                            TextBlockKind.H3 -> "h3"
-                            TextBlockKind.QUOTE -> "blockquote"
-                            TextBlockKind.PARAGRAPH, TextBlockKind.BULLET -> "p"
-                        }
-                        val inner = serializeInline(b.text, b.spans)
-                        if (inner.isNotEmpty() || blocks.size > 1) {
-                            out.append("<$tag>").append(inner.ifEmpty { "<br>" }).append("</$tag>")
-                        }
-                    }
-                }
-                is PlainBlock.Image -> {
-                    val wAttr = if (b.widthPercent in 20..99) """ width="${b.widthPercent}%"""" else ""
-                    out.append("""<p><img src="${escapeAttr(b.src)}" alt="${escapeAttr(b.alt)}"$wAttr /></p>""")
-                }
-                is PlainBlock.Audio -> {
-                    out.append("""<p><audio src="${escapeAttr(b.src)}" controls></audio></p>""")
-                }
-                is PlainBlock.Divider -> {
-                    out.append("<hr />")
-                }
+            is PlainBlock.Image, is PlainBlock.Audio -> {
+                // 避免误触退格直接静默删掉照片/录音：先高亮选中媒体块
+                BlockMergeResult(blocks, target.id, 0, selectedMediaBlockId = prev.id)
             }
-            i++
-        }
-        return out.toString()
-    }
-
-    private fun serializeInline(text: String, spans: List<InlineSpan>): String {
-        if (text.isEmpty()) return ""
-        val validSpans = spans
-            .mapNotNull { s ->
-                val st = s.start.coerceIn(0, text.length)
-                val en = s.end.coerceIn(0, text.length)
-                if (en > st) InlineSpan(st, en, s.format) else null
-            }
-        if (validSpans.isEmpty()) {
-            return escapeHtml(text).replace("\n", "<br>")
-        }
-
-        // 将区间切分为不重叠的原子片段，保证输出 HTML 严格良构嵌套
-        val cuts = sortedSetOf(0, text.length)
-        for (s in validSpans) {
-            cuts.add(s.start)
-            cuts.add(s.end)
-        }
-        val pts = cuts.toList()
-        val sb = StringBuilder()
-        for (idx in 0 until pts.size - 1) {
-            val a = pts[idx]
-            val b = pts[idx + 1]
-            if (b <= a) continue
-            val active = validSpans
-                .filter { it.start <= a && it.end >= b }
-                .map { it.format }
-                .distinct()
-                .sortedBy { it.ordinal }
-            for (fmt in active) sb.append("<${tagFor(fmt)}>")
-            sb.append(escapeHtml(text.substring(a, b)).replace("\n", "<br>"))
-            for (fmt in active.asReversed()) sb.append("</${tagFor(fmt)}>")
-        }
-        return sb.toString()
-    }
-
-    private fun tagFor(fmt: InlineFormat): String = when (fmt) {
-        InlineFormat.BOLD -> "strong"
-        InlineFormat.ITALIC -> "em"
-        InlineFormat.UNDERLINE -> "u"
-        InlineFormat.STRIKE -> "s"
-        InlineFormat.CODE -> "code"
-    }
-
-    fun escapeHtml(s: String): String = s
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-
-    fun escapeAttr(s: String): String = escapeHtml(s).replace("\"", "&quot;")
-
-    fun decodeEntities(s: String): String = s
-        .replace("&nbsp;", " ")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-
-    /** 文本编辑后自动维护行内样式区间偏移，防止光标编辑造成样式错位。 */
-    fun adjustSpansForTextChange(
-        oldText: String,
-        newText: String,
-        spans: List<InlineSpan>
-    ): List<InlineSpan> {
-        if (spans.isEmpty() || oldText == newText) return spans
-        var prefix = 0
-        val minLen = minOf(oldText.length, newText.length)
-        while (prefix < minLen && oldText[prefix] == newText[prefix]) prefix++
-        var oldSuffix = oldText.length
-        var newSuffix = newText.length
-        while (oldSuffix > prefix && newSuffix > prefix && oldText[oldSuffix - 1] == newText[newSuffix - 1]) {
-            oldSuffix--
-            newSuffix--
-        }
-        val delta = newText.length - oldText.length
-        return spans.mapNotNull { span ->
-            val s = when {
-                span.start <= prefix -> span.start
-                span.start >= oldSuffix -> (span.start + delta).coerceIn(0, newText.length)
-                else -> prefix
-            }
-            val e = when {
-                span.end <= prefix -> span.end
-                span.end >= oldSuffix -> (span.end + delta).coerceIn(0, newText.length)
-                else -> newSuffix
-            }
-            if (e > s) InlineSpan(s, e, span.format) else null
         }
     }
 
-    fun toggleSpanFormat(
-        spans: List<InlineSpan>,
+    /** 插入图片/录音/分割线块，若其后无文本块则自动追加空白正文块以便续写。 */
+    fun insertBlockAfter(
+        blocks: List<PlainBlock>,
+        afterBlockId: String?,
+        newBlock: PlainBlock
+    ): Pair<List<PlainBlock>, String> {
+        val updated = blocks.toMutableList()
+        val insertIdx = if (afterBlockId == null) {
+            updated.size
+        } else {
+            val found = updated.indexOfFirst { it.id == afterBlockId }
+            if (found >= 0) found + 1 else updated.size
+        }
+        updated.add(insertIdx, newBlock)
+        val after = updated.getOrNull(insertIdx + 1)
+        val focusId = if (after is PlainBlock.Text) {
+            after.id
+        } else {
+            val trailing = PlainBlock.Text()
+            updated.add(insertIdx + 1, trailing)
+            trailing.id
+        }
+        return updated to focusId
+    }
+
+    /** 为文本块选区应用超链接，或无选区时在光标处插入带链接文字。 */
+    fun applyLinkSpan(
+        block: PlainBlock.Text,
         start: Int,
         end: Int,
-        format: InlineFormat
-    ): List<InlineSpan> {
-        if (end <= start) return spans
-        val existing = spans.any { it.format == format && it.start <= start && it.end >= end }
-        return if (existing) {
-            spans.filterNot { it.format == format && it.start < end && it.end > start }
+        rawUrl: String,
+        labelIfCollapsed: String = ""
+    ): Pair<PlainBlock.Text, Int> {
+        val safeUrl = PlainHtmlCodec.normalizeSafeLinkUrl(rawUrl) ?: return block to end.coerceIn(0, block.text.length)
+        val s = minOf(start, end).coerceIn(0, block.text.length)
+        val e = maxOf(start, end).coerceIn(0, block.text.length)
+        return if (e > s) {
+            val filtered = block.spans.filterNot { it.format == InlineFormat.LINK && it.start < e && it.end > s }
+            val next = block.copy(spans = filtered + InlineSpan(s, e, InlineFormat.LINK, safeUrl))
+            next to e
         } else {
-            spans + InlineSpan(start, end, format)
+            val label = labelIfCollapsed.trim().ifEmpty { safeUrl }
+            val nextText = block.text.substring(0, s) + label + block.text.substring(s)
+            val shifted = PlainHtmlCodec.adjustSpansForTextChange(block.text, nextText, block.spans)
+            val next = block.copy(
+                text = nextText,
+                spans = shifted + InlineSpan(s, s + label.length, InlineFormat.LINK, safeUrl)
+            )
+            next to (s + label.length)
         }
+    }
+
+    /** 计算连续有序列表块（ORDERED）的 1-based 序号。 */
+    fun orderedListNumber(blocks: List<PlainBlock>, index: Int): Int {
+        if (index !in blocks.indices) return 1
+        var count = 0
+        var i = index
+        while (i >= 0) {
+            val b = blocks[i] as? PlainBlock.Text ?: break
+            if (b.kind != TextBlockKind.ORDERED) break
+            count++
+            i--
+        }
+        return count.coerceAtLeast(1)
+    }
+
+    /** 查找上一个或下一个可聚焦的文本块 ID（供光标跨块上下移动使用）。 */
+    fun findAdjacentTextBlockId(blocks: List<PlainBlock>, currentBlockId: String, forward: Boolean): String? {
+        val idx = blocks.indexOfFirst { it.id == currentBlockId }
+        if (idx < 0) return null
+        val step = if (forward) 1 else -1
+        var i = idx + step
+        while (i in blocks.indices) {
+            if (blocks[i] is PlainBlock.Text) return blocks[i].id
+            i += step
+        }
+        return null
     }
 }

@@ -9,7 +9,8 @@ sealed interface SujiRoute {
         val noteId: String,
         val draftKind: String = "markdown",
         val draftCategory: String = "",
-        val draftInVault: Boolean = false
+        val draftInVault: Boolean = false,
+        val sessionKey: Long = 0L
     ) : SujiRoute {
         val isUnsavedDraft: Boolean get() = noteId.isBlank()
     }

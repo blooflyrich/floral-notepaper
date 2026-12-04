@@ -21,7 +21,10 @@ import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,7 +36,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.core.ListLayoutMode
+import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.design.SujiSwipeBackContainer
+import com.suji.notes.ui.editor.NoteEditorScreen
 import com.suji.notes.ui.home.CategoryBrowserScreen
 import com.suji.notes.ui.home.HomeActions
 import com.suji.notes.ui.home.HomeScreen
@@ -56,6 +61,7 @@ fun SujiAppShell(
     modifier: Modifier = Modifier
 ) {
     val session by vm.session.collectAsState()
+    val allNotes by vm.allNotes.collectAsState()
     val filterQuery by vm.homeFilter.query.collectAsState()
     val derivedHome by vm.homeFilter.derived.collectAsState()
     val syncState by vm.sync.state.collectAsState()
@@ -152,6 +158,7 @@ fun SujiAppShell(
         // 3. 顶层滑入子页
         SujiSubpageOverlays(
             session = session,
+            allNotes = allNotes,
             filterQuery = filterQuery,
             derivedHome = derivedHome,
             vm = vm,
@@ -178,11 +185,22 @@ fun SujiAppShell(
 @Composable
 private fun SujiSubpageOverlays(
     session: AppSessionState,
+    allNotes: List<NoteMetadata>,
     filterQuery: HomeFilterQuery,
     derivedHome: HomeDerivedData,
     vm: AppSessionViewModel,
     swipeProgress: MutableFloatState
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var editorDismissSignal by remember { mutableIntStateOf(0) }
+    var cachedEditorRoute by remember { mutableStateOf<SujiRoute.Editor?>(null) }
+    val pendingEditorFlush = remember { arrayOfNulls<() -> Unit>(1) }
+    val currentEditor = session.route as? SujiRoute.Editor
+    if (currentEditor != null) {
+        cachedEditorRoute = currentEditor
+    }
+
     val slideEnter = remember {
         slideInHorizontally(tween(SujiTokens.RouteAnimDurationMs, easing = SujiTokens.EaseOut)) { it / 3 } +
             fadeIn(tween(180, easing = SujiTokens.EaseOut))
@@ -210,10 +228,32 @@ private fun SujiSubpageOverlays(
     }
 
     AnimatedVisibility(visible = session.route is SujiRoute.Editor, enter = slideEnter, exit = slideExit) {
-        val editorRoute = (session.route as? SujiRoute.Editor) ?: SujiRoute.Editor("")
-        BackHandler { vm.navigateHome() }
-        SujiSwipeBackContainer(enabled = true, onProgressChange = { swipeProgress.floatValue = it }, onClose = vm::navigateHome) {
-            Stage2NotePreviewStub(route = editorRoute, repo = vm.repo, onBack = vm::navigateHome, onToast = vm::showToast)
+        val editorRoute = cachedEditorRoute ?: return@AnimatedVisibility
+        SujiSwipeBackContainer(
+            enabled = true,
+            onProgressChange = { swipeProgress.floatValue = it },
+            onSwipeLock = {
+                // 1:1 v3.1.2：锁定横滑第 1 帧立刻失焦收键盘并收起印签/隐私/斜杠/菜单全部浮层
+                editorDismissSignal++
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            },
+            onClose = {
+                pendingEditorFlush[0]?.invoke()
+                vm.navigateHome(skipEmptyDraftDiscard = true)
+            }
+        ) {
+            NoteEditorScreen(
+                route = editorRoute,
+                session = session,
+                allNotes = allNotes,
+                derivedHome = derivedHome,
+                vm = vm,
+                dismissOverlaysSignal = editorDismissSignal,
+                onRegisterFlush = { pendingEditorFlush[0] = it },
+                onCloseToHome = { vm.navigateHome(skipEmptyDraftDiscard = true) },
+                onOpenSettings = { vm.navigateTo(SujiRoute.Settings) }
+            )
         }
     }
 

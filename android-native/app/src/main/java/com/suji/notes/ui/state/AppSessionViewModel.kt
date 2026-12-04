@@ -100,6 +100,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     private var reloadJob: Job? = null
     private var searchJob: Job? = null
     private var pendingShortcutAction: String? = null
+    private var editorSessionSeq: Long = 0L
 
     init {
         bootstrapCore()
@@ -280,34 +281,29 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun openNote(noteId: String, isFreshDraft: Boolean = false) {
-        _session.update {
-            it.copy(
-                route = SujiRoute.Editor(noteId),
-                freshDraftNoteId = if (isFreshDraft) noteId else null
-            )
-        }
+        val nextKey = ++editorSessionSeq
+        _session.update { it.copy(route = SujiRoute.Editor(noteId = noteId, sessionKey = nextKey), freshDraftNoteId = if (isFreshDraft) noteId else null) }
     }
 
-    /**
-     * 纯内存延迟落盘新建草稿：点击 `+` 绝不提前写入空文件到 Rust，
-     * 彻底根治未写字就被局域网同步回填「未命名笔记」以及退出时瀑布流闪现「无标题笔记」的问题。
-     */
+    /** 纯内存延迟落盘新建草稿：输入实质内容前零写盘，根治空笔记闪烁与同步回填。 */
     fun createNewNote(kindOverride: String? = null, categoryOverride: String? = null) {
         val s = _session.value
         val inVault = vault.state.value.inVaultView && vault.state.value.vaultUnlocked
         val kind = if ((kindOverride ?: s.defaultNoteKind) == "plain") "plain" else "markdown"
         val rawCat = if (inVault) "" else (categoryOverride ?: homeFilter.query.value.selectedCategory)
         val cleanCat = if (rawCat == HomeFilterEngine.UNCATEGORIZED_KEY) "" else rawCat.trim()
+        val nextKey = ++editorSessionSeq
         _session.update {
-            it.copy(
-                route = SujiRoute.Editor(
-                    noteId = "",
-                    draftKind = kind,
-                    draftCategory = cleanCat,
-                    draftInVault = inVault
-                ),
-                freshDraftNoteId = null
-            )
+            it.copy(route = SujiRoute.Editor("", kind, cleanCat, inVault, nextKey), freshDraftNoteId = null)
+        }
+    }
+
+    /** 草稿首次落盘后原地绑定真实 noteId，保持同一 `sessionKey` 避免丢失输入法焦点。 */
+    fun bindMaterializedDraftId(noteId: String, sessionKey: Long) {
+        if (noteId.isBlank()) return
+        _session.update { s ->
+            val cur = s.route as? SujiRoute.Editor ?: return@update s
+            if (cur.sessionKey != sessionKey || cur.noteId == noteId) s else s.copy(route = cur.copy(noteId = noteId))
         }
     }
 
@@ -315,7 +311,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         _session.update { it.copy(route = route) }
     }
 
-    fun navigateHome() {
+    fun navigateHome(skipEmptyDraftDiscard: Boolean = false) {
         val current = _session.value
         val leavingEditorId = (current.route as? SujiRoute.Editor)?.noteId.orEmpty()
         val freshId = current.freshDraftNoteId
@@ -323,7 +319,9 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         if (leavingEditorId.isNotEmpty() && leavingEditorId == freshId) {
             // 若是外部入口产生的未改动空白草稿，先同步从内存列表移除，1ms 都不在首页闪现
             _allNotes.update { list -> list.filterNot { it.id == leavingEditorId && it.title.isBlank() && it.preview.isBlank() } }
-            noteActions.discardFreshDraftIfEmpty(leavingEditorId)
+            if (!skipEmptyDraftDiscard) {
+                noteActions.discardFreshDraftIfEmpty(leavingEditorId)
+            }
         }
     }
 

@@ -23,32 +23,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
-import com.suji.notes.core.Note
 import com.suji.notes.core.SujiLocaleManager
-import com.suji.notes.core.SujiRepository
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.PaperBackgroundLayer
 import com.suji.notes.ui.design.SujiCompactSwitch
@@ -57,136 +47,17 @@ import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSectionCard
 import com.suji.notes.ui.design.SujiSegmentedBar
 import com.suji.notes.ui.design.SujiTopBar
-import com.suji.notes.ui.home.NoteDisplayUtils
 import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.MonetEngine
-import com.suji.notes.ui.theme.OrientalTagPill
 import com.suji.notes.ui.theme.PAPER_THEME_PRESETS
 import com.suji.notes.ui.theme.SujiTokens
 
 /**
- * Stage 2 临时真实笔记预览页（Stage 3 将整体替换为双引擎 Markdown / PlainNote 编辑器）：
- * 从 Rust 核心读取真实笔记内容展示，验证瀑布流/目录树/悬浮球「全屏编辑」跳转与空白草稿退出清理。
- */
-@Composable
-fun Stage2NotePreviewStub(
-    route: SujiRoute.Editor,
-    repo: SujiRepository,
-    onBack: () -> Unit,
-    onToast: (String) -> Unit
-) {
-    val colors = LocalSujiColors.current
-    var loadedNote by remember(route.noteId) { mutableStateOf<Note?>(null) }
-
-    LaunchedEffect(route.noteId) {
-        if (route.noteId.isNotBlank()) {
-            loadedNote = repo.getNote(route.noteId).getOrNull()
-        } else {
-            loadedNote = null
-        }
-    }
-
-    val isPlain = loadedNote?.isPlain ?: (route.draftKind == "plain")
-    Box(modifier = Modifier.fillMaxSize()) {
-        PaperBackgroundLayer()
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            SujiTopBar(
-                horizontalPadding = 8.dp,
-                left = {
-                    Row(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClick = onBack)
-                            .padding(start = 2.dp, end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "返回", tint = colors.accent, modifier = Modifier.size(20.dp))
-                        Text("笔记", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.accent, maxLines = 1, softWrap = false)
-                    }
-                    Text(
-                        text = "• ${if (isPlain) "普通笔记" else "Markdown"}",
-                        fontSize = 10.5.sp,
-                        color = colors.inkGhost,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                right = {
-                    SujiPill(
-                        text = "Stage 3 编辑器",
-                        height = 26.dp,
-                        tinted = true,
-                        onClick = { onToast("双引擎编辑器将在 Stage 3 接入") }
-                    )
-                }
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = SujiTokens.EditorHorizontalPadding, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (route.isUnsavedDraft) {
-                    Text(
-                        text = "新建空白草稿",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.ink
-                    )
-                    Text(
-                        text = "${route.draftCategory.ifBlank { "未分类" }} · ${if (route.draftInVault) "暗匣 · " else ""}未落盘草稿",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = colors.inkGhost
-                    )
-                    Text(
-                        text = "纯内存草稿：在输入真实内容前绝不写入磁盘、绝不进入瀑布流、绝不触发局域网同步（彻底告别「未命名笔记」和退出闪现「无标题笔记」）。Stage 3 将接入完整双引擎编辑器。",
-                        fontSize = 14.sp,
-                        lineHeight = 23.sp,
-                        color = colors.inkSoft
-                    )
-                } else {
-                    val note = loadedNote
-                    Text(
-                        text = note?.title?.ifBlank { sujiString(R.string.tr_common_untitled_note) } ?: "加载中…",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.ink
-                    )
-                    if (note != null) {
-                        Text(
-                            text = "${note.category.ifBlank { "未分类" }} · ${NoteDisplayUtils.formatShortDate(note.updatedAt)} · ${sujiString(R.string.tr_common_word_count, note.wordCount)}",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = colors.inkGhost
-                        )
-                        if (note.tags.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                note.tags.take(5).forEach { OrientalTagPill(tag = it, compact = true) }
-                            }
-                        }
-                        Text(
-                            text = note.content.ifBlank { "（空白内容）" },
-                            fontSize = 14.sp,
-                            lineHeight = 23.sp,
-                            color = colors.inkSoft
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Stage 2 临时子页沙盒（Stage 4 将拆分为完整模块化设置页 / 回收站 / 关于页，随后整体删除本文件）：
- * 保留外观/纸色/莫奈/液态玻璃/三语/悬浮球/暗匣顶栏锁/修改 PIN 开关，方便真机完整验收 Stage 2。
+ * Stage 2/3 临时子页沙盒（Stage 4 将拆分为完整模块化设置页 / 回收站 / 关于页，随后整体删除本文件）：
+ * 保留外观/纸色/莫奈/液态玻璃/三语/悬浮球/暗匣顶栏锁/修改 PIN 开关，方便真机完整验收 Stage 3。
  */
 @Composable
 fun Stage2SubpageSandbox(
