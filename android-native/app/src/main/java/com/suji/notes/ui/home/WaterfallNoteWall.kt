@@ -283,7 +283,7 @@ private fun WaterfallNoteCard(
             prismTint = prismColor,
             enablePrism = true,
             elevation = 6.dp,
-            blurRadius = 13.dp,
+            blurRadius = 8.dp,
             modifier = cardModifier
         ) { cardInner() }
     } else {

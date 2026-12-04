@@ -344,7 +344,7 @@ private fun NoteListRowCard(
             shape = RoundedCornerShape(13.dp),
             prismTint = CoverMetaCache.resolveCardPrismTint(note, null, colors.accentHex, colors.isDark),
             elevation = 4.dp,
-            blurRadius = 13.dp,
+            blurRadius = 8.dp,
             modifier = wrapModifier
         ) { inner() }
     } else {

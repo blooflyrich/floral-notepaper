@@ -209,6 +209,7 @@ fun OrientalTagPill(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     val pigment = TagPigments.forTag(tag).color(colors.isDark)
     val bg = when {
         active -> pigment
@@ -228,15 +229,27 @@ fun OrientalTagPill(
     val parentPart = if (slashIdx > 0) tag.substring(0, slashIdx + 1) else ""
     val leafPart = if (slashIdx > 0) tag.substring(slashIdx + 1) else tag
     val pillShape = RoundedCornerShape(SujiTokens.PillRadius)
+    val tightLineStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both
+    )
     val labelStyle = TextStyle(
+        fontFamily = fontFamily,
         fontSize = if (compact) 8.5.sp else 11.sp,
         lineHeight = if (compact) 10.sp else 13.sp,
         fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
-        lineHeightStyle = LineHeightStyle(
-            alignment = LineHeightStyle.Alignment.Center,
-            trim = LineHeightStyle.Trim.Both
-        )
+        lineHeightStyle = tightLineStyle
+    )
+    val countStyle = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = 9.5.sp,
+        lineHeight = 11.sp,
+        fontFeatureSettings = "tnum",
+        fontWeight = FontWeight.Normal,
+        color = textColor.copy(alpha = 0.72f),
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = tightLineStyle
     )
     val labelText = buildAnnotatedString {
         if (parentPart.isNotEmpty()) {
@@ -251,7 +264,7 @@ fun OrientalTagPill(
 
     Row(
         modifier = modifier
-            .height(if (compact) 16.5.dp else 25.dp)
+            .height(if (compact) 16.5.dp else 26.dp)
             .then(
                 if (active) {
                     Modifier.shadow(
@@ -268,31 +281,37 @@ fun OrientalTagPill(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = if (compact) 5.5.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.5.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(if (compact) 3.5.dp else 5.dp)
+                .size(if (compact) 3.5.dp else 4.5.dp)
                 .clip(CircleShape)
                 .background(dotColor)
         )
-        Text(
-            text = labelText,
-            style = labelStyle,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (count != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+        ) {
             Text(
-                text = "$count",
-                style = labelStyle.copy(
-                    fontSize = 9.sp,
-                    color = textColor.copy(alpha = 0.72f)
-                ),
+                text = labelText,
+                style = labelStyle,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .alignByBaseline()
             )
+            if (count != null) {
+                Text(
+                    text = "$count",
+                    style = countStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.alignByBaseline()
+                )
+            }
         }
     }
 }

@@ -45,6 +45,7 @@ import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
 import com.suji.notes.ui.theme.SujiTokens
 
@@ -318,6 +319,7 @@ fun TagFilterRibbon(
         verticalAlignment = Alignment.CenterVertically
     ) {
         item(key = "__all__") {
+            val fontFamily = LocalSujiFontFamily.current
             val pillShape = RoundedCornerShape(SujiTokens.PillRadius)
             Row(
                 modifier = Modifier
@@ -329,25 +331,35 @@ fun TagFilterRibbon(
                     )
                     .clickable(onClick = onClearTags)
                     .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "全部",
-                    fontSize = 11.sp,
-                    fontWeight = if (!hasFilter) FontWeight.Medium else FontWeight.Normal,
-                    color = if (!hasFilter) colors.onAccent else colors.inkFaint,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = "$totalNoteCount",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.5.sp,
-                    color = if (!hasFilter) colors.onAccent.copy(alpha = 0.80f) else colors.inkGhost,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
+                    Text(
+                        text = "全部",
+                        style = sujiTightTextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            color = if (!hasFilter) colors.onAccent else colors.inkFaint,
+                            fontWeight = if (!hasFilter) FontWeight.Medium else FontWeight.Normal
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.alignByBaseline()
+                    )
+                    Text(
+                        text = "$totalNoteCount",
+                        style = sujiTightTextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = 9.5.sp,
+                            lineHeight = 11.sp,
+                            color = if (!hasFilter) colors.onAccent.copy(alpha = 0.80f) else colors.inkGhost
+                        ).copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.alignByBaseline()
+                    )
+                }
             }
         }
 
