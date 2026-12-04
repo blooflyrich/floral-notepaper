@@ -173,6 +173,10 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
 - **搜索结果空态切换硬切闪烁**：
   - _现象_：`if (notes.isEmpty()) Empty else LazyGrid` 在输入关键词增减结果时反复销毁重建列表，体验生硬。
   - _修复_：保持 `LazyVerticalStaggeredGrid` / `LazyColumn` 常驻，卡片/行项挂载 `Modifier.animateItem` 弹簧重排，空态作为同级 `AnimatedVisibility` 浮层柔和缩放显隐。
+- **暗匣单层包裹 `SujiSwipeBackContainer` 导致左/右滑落锁时底层一片空白**：
+  - _现象_：在暗匣视图中左滑或右滑落锁退出时，滑开露出的一侧只有纯白宣纸底色，看不到普通主页内容。
+  - _根因_：原先只在唯一的 `HomeScreen` 内部用 `if (inVault) SujiSwipeBackContainer { homeContent() }` 包裹并直接切换数据源，暗匣层滑走时下方没有任何已挂载的普通主页。
+  - _修复_：在 `HomeFilterStateHolder` 新增独立缓存流 `publicDerived` 始终持有普通主页笔记；在 `SujiAppShell` 中让普通主页常驻底层，暗匣视图作为独立 `VaultHomeOverlay` 叠在其上方接入 `SujiSwipeBackContainer` 与零重组景深暗幕，滑返落锁全程实时露出普通主页（且落锁立即卸载暗匣层，不留隐私残影）。
 
 ---
 
@@ -202,3 +206,6 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
 19. **Compose 无限宽容器与胶囊图文光学居中铁律**：
     - 在 `LazyRow` / `horizontalScroll` 等水平无限宽（`Constraints.Infinity`）容器内，严禁对子项或其内部文本使用 `Modifier.weight(...)`（含 `fill = false`），否则宽度会坍缩为 `0px` 导致文字消失；必须使用 `Modifier.widthIn(max = ...)` 控宽；
     - 单行胶囊内同时存在圆点 `•`、中文文本与较小字号数字时，**严禁对不同字号文本/数字使用 `Modifier.alignByBaseline()`**（会把矮数字压到底边导致肉眼明显一高一低，且在固定高 `Row` 下还会顶偏上沿）；正确做法是统一 `LocalSujiFontFamily`（数字配 `fontFeatureSettings = "tnum"`）、严格设置 `lineHeight = fontSize` + `PlatformTextStyle(includeFontPadding = false)` + `LineHeightStyle(Alignment.Center, Trim.Both)`，直接置于同一 `Row(verticalAlignment = Alignment.CenterVertically)` 实现三者中心轴对称居中。
+20. **滑返页面「底层常驻 + 顶层滑返」双层叠放铁律**：
+    - 凡接入 `SujiSwipeBackContainer` 的视图（包括暗匣、回收站、设置、关于、分类浏览、编辑器等），**必须作为独立顶层叠放在已挂载的底层页面之上**，且底层页面须持有独立数据源（如 `publicDerived`），绝不可把唯一的根页面直接原地切数据源再套 `SujiSwipeBackContainer`（否则侧滑必露空白底色）；
+    - 含隐私内容的顶层滑返层（如暗匣）退出动画须采用 `ExitTransition.None`（滑返手势已完整将其滑出屏外后再调用落锁），避免按钮落锁或切后台落锁时短暂残留私密数据。

@@ -162,6 +162,16 @@ class HomeFilterStateHolder(
         HomeFilterEngine.compute(notes, inVault, unlocked, filter)
     }.stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
 
+    /** 始终持有普通公开主页的独立派生缓存，确保暗匣左/右滑落锁时底层常驻主页完整可见、绝不空白。 */
+    val publicDerived: StateFlow<HomeDerivedData> = combine(
+        allNotesFlow,
+        vaultStateFlow,
+        _query
+    ) { notes, (inVault, unlocked), filter ->
+        val publicFilter = if (inVault && unlocked) HomeFilterQuery(listLayout = filter.listLayout) else filter
+        HomeFilterEngine.compute(notes, inVaultView = false, vaultUnlocked = false, filter = publicFilter)
+    }.stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
+
     fun selectCategory(category: String) {
         _query.update { it.copy(selectedCategory = category) }
     }

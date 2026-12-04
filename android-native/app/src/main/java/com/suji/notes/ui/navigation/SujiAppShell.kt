@@ -2,6 +2,7 @@ package com.suji.notes.ui.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +48,8 @@ import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.HomeDerivedData
 import com.suji.notes.ui.state.HomeFilterQuery
 import com.suji.notes.ui.state.SujiRoute
+import com.suji.notes.ui.state.SyncUiState
+import com.suji.notes.ui.state.VaultUiState
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
 import com.suji.notes.ui.vault.VaultLockDialog
@@ -64,6 +67,7 @@ fun SujiAppShell(
     val allNotes by vm.allNotes.collectAsState()
     val filterQuery by vm.homeFilter.query.collectAsState()
     val derivedHome by vm.homeFilter.derived.collectAsState()
+    val publicDerived by vm.homeFilter.publicDerived.collectAsState()
     val syncState by vm.sync.state.collectAsState()
     val vaultState by vm.vault.state.collectAsState()
     val colors = LocalSujiColors.current
@@ -71,7 +75,9 @@ fun SujiAppShell(
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val swipeProgress = remember { mutableFloatStateOf(0f) }
+    val vaultSwipeProgress = remember { mutableFloatStateOf(0f) }
     val hasSubpage = session.route != SujiRoute.Home
+    val vaultOpen = vaultState.inVaultView && vaultState.vaultUnlocked
 
     LaunchedEffect(session.route) {
         focusManager.clearFocus(force = true)
@@ -80,53 +86,29 @@ fun SujiAppShell(
             keyboardController?.hide()
         }
     }
+    LaunchedEffect(vaultOpen) {
+        if (!vaultOpen) vaultSwipeProgress.floatValue = 0f
+    }
 
     Box(modifier = modifier.fillMaxSize().background(colors.paper)) {
-        val homeActions = remember(vm, filterQuery.listLayout) {
-            HomeActions(
-                resolveCoverFile = vm.repo::resolveMediaFile,
-                onSelectNote = { vm.openNote(it) },
-                onCreateNote = { kind, cat -> vm.createNewNote(kind, cat) },
-                onTogglePin = vm.noteActions::togglePin,
-                onSaveTags = vm.noteActions::setTags,
-                onMoveCategory = vm.noteActions::moveNoteCategory,
-                onSetPrivacy = vm::requestSetNotePrivacy,
-                onDeleteNote = vm.noteActions::softDeleteNote,
-                onCreateCategory = { vm.noteActions.createCategory(it) },
-                onRenameCategory = vm::renameCategory,
-                onDeleteCategory = vm::deleteCategory,
-                onImportMarkdownFile = { path, cat ->
-                    vm.noteActions.importMarkdown(path, cat) { note -> vm.openNote(note.id) }
-                },
-                onExportMarkdownFile = vm.noteActions::exportMarkdown,
-                onSearchQueryChange = vm::updateSearchQuery,
-                onSelectCategory = vm.homeFilter::selectCategory,
-                onToggleTag = { vm.homeFilter.toggleTag(it) },
-                onClearTags = vm.homeFilter::clearTags,
-                onToggleTagMultiSelect = vm.homeFilter::toggleTagMultiSelect,
-                onToggleLayout = {
-                    val next = if (filterQuery.listLayout == ListLayoutMode.WATERFALL) ListLayoutMode.LIST else ListLayoutMode.WATERFALL
-                    vm.homeFilter.setListLayout(next)
-                },
-                onTriggerSync = vm.sync::triggerSyncNow,
-                onRequestOpenVault = vm::requestOpenVault,
-                onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) },
-                onQuickVoice = vm::requestQuickVoice,
-                onOpenCategories = { vm.navigateTo(SujiRoute.CategoryBrowser) },
-                onOpenTrash = { vm.navigateTo(SujiRoute.Trash) },
-                onOpenSettings = { vm.navigateTo(SujiRoute.Settings) },
-                onOpenAbout = { vm.navigateTo(SujiRoute.About) },
-                onToast = vm::showToast
-            )
-        }
+        val homeActions = rememberHomeActions(vm, filterQuery.listLayout)
 
-        // 1. 底层常驻正式首页（仅在 graphicsLayer 阶段读取景深缩放，零重组）
+        // 1. 底层常驻普通公开首页（暗匣开启或子页打开时留在底下，左/右滑落锁时实时完整透出，零空白零重组）
+        val publicVaultState = remember { VaultUiState() }
+        val publicFilter = remember(vaultOpen, filterQuery) {
+            if (vaultOpen) HomeFilterQuery(listLayout = filterQuery.listLayout) else filterQuery
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    if (hasSubpage) {
-                        val s = 0.968f + 0.032f * swipeProgress.floatValue
+                    val activeProgress = when {
+                        vaultOpen -> vaultSwipeProgress.floatValue
+                        hasSubpage -> swipeProgress.floatValue
+                        else -> 1f
+                    }
+                    if (vaultOpen || hasSubpage) {
+                        val s = 0.968f + 0.032f * activeProgress
                         scaleX = s
                         scaleY = s
                     }
@@ -134,15 +116,30 @@ fun SujiAppShell(
         ) {
             HomeScreen(
                 session = session,
-                filterQuery = filterQuery,
-                derivedHome = derivedHome,
+                filterQuery = publicFilter,
+                derivedHome = publicDerived,
                 syncState = syncState,
-                vaultState = vaultState,
+                vaultState = publicVaultState,
                 actions = homeActions
             )
         }
 
-        // 2. 底层景深暗幕（仅在 drawBehind 绘制阶段读取 swipeProgress，零重组）
+        // 2. 私密暗匣独立滑返层（叠加于普通主页之上，左/右滑落锁直接平滑露出底层普通主页与渐淡暗幕）
+        VaultHomeOverlay(
+            vaultOpen = vaultOpen,
+            hasSubpage = hasSubpage,
+            session = session,
+            filterQuery = filterQuery,
+            derivedHome = derivedHome,
+            syncState = syncState,
+            vaultState = vaultState,
+            actions = homeActions,
+            vaultSwipeProgress = vaultSwipeProgress,
+            subpageSwipeProgress = swipeProgress,
+            onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) }
+        )
+
+        // 3. 子页景深暗幕（仅在 drawBehind 绘制阶段读取 swipeProgress，零重组）
         if (hasSubpage) {
             val baseDim = if (colors.isDark) 0.36f else 0.14f
             Box(
@@ -155,7 +152,7 @@ fun SujiAppShell(
             )
         }
 
-        // 3. 顶层滑入子页
+        // 4. 顶层滑入子页
         SujiSubpageOverlays(
             session = session,
             allNotes = allNotes,
@@ -165,7 +162,7 @@ fun SujiAppShell(
             swipeProgress = swipeProgress
         )
 
-        // 4. 暗匣生物识别 / PIN 锁弹窗
+        // 5. 暗匣生物识别 / PIN 锁弹窗
         vaultState.dialogMode?.let { mode ->
             VaultLockDialog(
                 mode = mode,
@@ -177,8 +174,121 @@ fun SujiAppShell(
             )
         }
 
-        // 5. 全局轻提示 Toast
+        // 6. 全局轻提示 Toast
         SujiGlobalToast(message = session.toastMessage)
+    }
+}
+
+@Composable
+private fun rememberHomeActions(
+    vm: AppSessionViewModel,
+    listLayout: ListLayoutMode
+): HomeActions = remember(vm, listLayout) {
+    HomeActions(
+        resolveCoverFile = vm.repo::resolveMediaFile,
+        onSelectNote = { vm.openNote(it) },
+        onCreateNote = { kind, cat -> vm.createNewNote(kind, cat) },
+        onTogglePin = vm.noteActions::togglePin,
+        onSaveTags = vm.noteActions::setTags,
+        onMoveCategory = vm.noteActions::moveNoteCategory,
+        onSetPrivacy = vm::requestSetNotePrivacy,
+        onDeleteNote = vm.noteActions::softDeleteNote,
+        onCreateCategory = { vm.noteActions.createCategory(it) },
+        onRenameCategory = vm::renameCategory,
+        onDeleteCategory = vm::deleteCategory,
+        onImportMarkdownFile = { path, cat ->
+            vm.noteActions.importMarkdown(path, cat) { note -> vm.openNote(note.id) }
+        },
+        onExportMarkdownFile = vm.noteActions::exportMarkdown,
+        onSearchQueryChange = vm::updateSearchQuery,
+        onSelectCategory = vm.homeFilter::selectCategory,
+        onToggleTag = { vm.homeFilter.toggleTag(it) },
+        onClearTags = vm.homeFilter::clearTags,
+        onToggleTagMultiSelect = vm.homeFilter::toggleTagMultiSelect,
+        onToggleLayout = {
+            val next = if (listLayout == ListLayoutMode.WATERFALL) ListLayoutMode.LIST else ListLayoutMode.WATERFALL
+            vm.homeFilter.setListLayout(next)
+        },
+        onTriggerSync = vm.sync::triggerSyncNow,
+        onRequestOpenVault = vm::requestOpenVault,
+        onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) },
+        onQuickVoice = vm::requestQuickVoice,
+        onOpenCategories = { vm.navigateTo(SujiRoute.CategoryBrowser) },
+        onOpenTrash = { vm.navigateTo(SujiRoute.Trash) },
+        onOpenSettings = { vm.navigateTo(SujiRoute.Settings) },
+        onOpenAbout = { vm.navigateTo(SujiRoute.About) },
+        onToast = vm::showToast
+    )
+}
+
+@Composable
+private fun VaultHomeOverlay(
+    vaultOpen: Boolean,
+    hasSubpage: Boolean,
+    session: AppSessionState,
+    filterQuery: HomeFilterQuery,
+    derivedHome: HomeDerivedData,
+    syncState: SyncUiState,
+    vaultState: VaultUiState,
+    actions: HomeActions,
+    vaultSwipeProgress: MutableFloatState,
+    subpageSwipeProgress: MutableFloatState,
+    onLockVault: () -> Unit
+) {
+    val colors = LocalSujiColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var vaultDismissSignal by remember { mutableIntStateOf(0) }
+    val enterAnim = remember {
+        slideInHorizontally(tween(SujiTokens.RouteAnimDurationMs, easing = SujiTokens.EaseOut)) { it / 3 } +
+            fadeIn(tween(180, easing = SujiTokens.EaseOut))
+    }
+
+    if (vaultOpen) {
+        val baseDim = if (colors.isDark) 0.36f else 0.14f
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val a = (baseDim * (1f - vaultSwipeProgress.floatValue)).coerceIn(0f, 0.45f)
+                    if (a > 0.001f) drawRect(Color.Black.copy(alpha = a))
+                }
+        )
+    }
+
+    AnimatedVisibility(visible = vaultOpen, enter = enterAnim, exit = ExitTransition.None) {
+        SujiSwipeBackContainer(
+            enabled = !hasSubpage,
+            onProgressChange = { vaultSwipeProgress.floatValue = it },
+            onSwipeLock = {
+                vaultDismissSignal++
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            },
+            onClose = onLockVault
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (hasSubpage) {
+                            val s = 0.968f + 0.032f * subpageSwipeProgress.floatValue
+                            scaleX = s
+                            scaleY = s
+                        }
+                    }
+            ) {
+                HomeScreen(
+                    session = session,
+                    filterQuery = filterQuery,
+                    derivedHome = derivedHome,
+                    syncState = syncState,
+                    vaultState = vaultState,
+                    actions = actions,
+                    dismissSignal = vaultDismissSignal
+                )
+            }
+        }
     }
 }
 

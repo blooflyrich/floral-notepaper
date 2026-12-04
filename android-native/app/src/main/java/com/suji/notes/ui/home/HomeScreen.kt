@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.suji.notes.core.ListLayoutMode
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.design.PaperBackgroundLayer
-import com.suji.notes.ui.design.SujiSwipeBackContainer
 import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.HomeDerivedData
 import com.suji.notes.ui.state.HomeFilterQuery
@@ -50,7 +49,8 @@ fun HomeScreen(
     derivedHome: HomeDerivedData,
     syncState: SyncUiState,
     vaultState: VaultUiState,
-    actions: HomeActions
+    actions: HomeActions,
+    dismissSignal: Int = 0
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -90,6 +90,7 @@ fun HomeScreen(
     }
 
     LaunchedEffect(session.route, vaultState.inVaultView) { dismissPopups() }
+    LaunchedEffect(dismissSignal) { if (dismissSignal > 0) dismissPopups() }
     LaunchedEffect(gridState.isScrollInProgress, listState.isScrollInProgress) {
         if (gridState.isScrollInProgress || listState.isScrollInProgress) clearInputFocus()
     }
@@ -99,65 +100,52 @@ fun HomeScreen(
         BackHandler { dismissPopups() }
     }
 
-    val homeContent: @Composable () -> Unit = {
-        Box(modifier = Modifier.fillMaxSize()) {
-            HomeMainCanvas(
-                session = session,
-                filterQuery = filterQuery,
-                derivedHome = derivedHome,
-                syncState = syncState,
-                vaultState = vaultState,
-                bgHaze = bgHaze,
-                dockHaze = dockHaze,
-                gridState = gridState,
-                listState = listState,
-                searchFocused = searchFocused,
-                expandedTreePaths = expandedTreePaths,
-                onExpandedTreePathsChange = { expandedTreePaths = it },
-                onClearSearchFocus = ::clearInputFocus,
-                onToggleSyncPopover = { createMenuOpen = false; syncPopoverOpen = !syncPopoverOpen },
-                onLongPressNote = { dismissPopups(); longPressNote = it },
-                onLongPressCategory = { manageCategoryPath = it },
-                onDismissPopups = ::dismissPopups,
-                actions = actions
-            )
-            HomeOverlayLayer(
-                session = session,
-                filterQuery = filterQuery,
-                syncState = syncState,
-                vaultState = vaultState,
-                dockHaze = dockHaze,
-                syncPopoverOpen = syncPopoverOpen,
-                createMenuOpen = createMenuOpen,
-                longPressNote = longPressNote,
-                onSearchFocusChange = { focused ->
-                    searchFocused = focused
-                    if (focused) {
-                        createMenuOpen = false
-                        syncPopoverOpen = false
-                    }
-                },
-                onDismissSync = { syncPopoverOpen = false },
-                onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false }; createMenuOpen = open },
-                onDismissLongPress = { longPressNote = null },
-                onDismissAll = ::dismissPopups,
-                onImportClick = { importLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
-                onOpenTags = { tagDialogNote = it },
-                onOpenMove = { moveDialogNote = it },
-                actions = actions
-            )
-        }
-    }
-
-    if (vaultState.inVaultView && vaultState.vaultUnlocked) {
-        SujiSwipeBackContainer(
-            enabled = true,
-            onProgressChange = {},
-            onSwipeLock = ::dismissPopups,
-            onClose = actions.onLockVault
-        ) { homeContent() }
-    } else {
-        homeContent()
+    Box(modifier = Modifier.fillMaxSize()) {
+        HomeMainCanvas(
+            session = session,
+            filterQuery = filterQuery,
+            derivedHome = derivedHome,
+            syncState = syncState,
+            vaultState = vaultState,
+            bgHaze = bgHaze,
+            dockHaze = dockHaze,
+            gridState = gridState,
+            listState = listState,
+            searchFocused = searchFocused,
+            expandedTreePaths = expandedTreePaths,
+            onExpandedTreePathsChange = { expandedTreePaths = it },
+            onClearSearchFocus = ::clearInputFocus,
+            onToggleSyncPopover = { createMenuOpen = false; syncPopoverOpen = !syncPopoverOpen },
+            onLongPressNote = { dismissPopups(); longPressNote = it },
+            onLongPressCategory = { manageCategoryPath = it },
+            onDismissPopups = ::dismissPopups,
+            actions = actions
+        )
+        HomeOverlayLayer(
+            session = session,
+            filterQuery = filterQuery,
+            syncState = syncState,
+            vaultState = vaultState,
+            dockHaze = dockHaze,
+            syncPopoverOpen = syncPopoverOpen,
+            createMenuOpen = createMenuOpen,
+            longPressNote = longPressNote,
+            onSearchFocusChange = { focused ->
+                searchFocused = focused
+                if (focused) {
+                    createMenuOpen = false
+                    syncPopoverOpen = false
+                }
+            },
+            onDismissSync = { syncPopoverOpen = false },
+            onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false }; createMenuOpen = open },
+            onDismissLongPress = { longPressNote = null },
+            onDismissAll = ::dismissPopups,
+            onImportClick = { importLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
+            onOpenTags = { tagDialogNote = it },
+            onOpenMove = { moveDialogNote = it },
+            actions = actions
+        )
     }
 
     HomeDialogsHost(
