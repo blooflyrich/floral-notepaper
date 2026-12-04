@@ -331,35 +331,32 @@ fun TagFilterRibbon(
                     )
                     .clickable(onClick = onClearTags)
                     .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
-                    Text(
-                        text = "全部",
-                        style = sujiTightTextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = 11.sp,
-                            lineHeight = 13.sp,
-                            color = if (!hasFilter) colors.onAccent else colors.inkFaint,
-                            fontWeight = if (!hasFilter) FontWeight.Medium else FontWeight.Normal
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.alignByBaseline()
-                    )
-                    Text(
-                        text = "$totalNoteCount",
-                        style = sujiTightTextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.sp,
-                            color = if (!hasFilter) colors.onAccent.copy(alpha = 0.80f) else colors.inkGhost
-                        ).copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.alignByBaseline()
-                    )
-                }
+                Text(
+                    text = "全部",
+                    style = sujiTightTextStyle(
+                        fontFamily = fontFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 11.sp,
+                        color = if (!hasFilter) colors.onAccent else colors.inkFaint,
+                        fontWeight = if (!hasFilter) FontWeight.Medium else FontWeight.Normal
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "$totalNoteCount",
+                    style = sujiTightTextStyle(
+                        fontFamily = fontFamily,
+                        fontSize = 10.sp,
+                        lineHeight = 10.sp,
+                        color = if (!hasFilter) colors.onAccent.copy(alpha = 0.80f) else colors.inkGhost
+                    ).copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
 

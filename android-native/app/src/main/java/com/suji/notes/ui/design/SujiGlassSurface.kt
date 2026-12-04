@@ -12,9 +12,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -111,9 +114,109 @@ fun PaperTextureOverlay(
     }
 }
 
+private class ShadowRingSpec(
+    val topLeft: Offset,
+    val rectSize: Size,
+    val cornerRadius: CornerRadius,
+    val brush: Brush,
+    val stroke: Stroke
+)
+
+/**
+ * 透明玻璃卡片专用 120fps 纯卡外柔影（`drawWithCache` 零逐帧分配）：
+ * - 绕过 Android Skia `Modifier.shadow` 的不透明实体挖空机制（杜绝透明玻璃卡中间出现「回字形」双框）；
+ * - 6 圈向卡片外侧衰减的矢量圆角描边，内边界严格 `>= 0`（卡片内部 0 像素触碰），零 `BlurMaskFilter`、零 `clipOutPath`。
+ */
+private fun Modifier.prismCardOuterShadow(
+    shape: Shape,
+    elevation: Dp,
+    tintAccent: Color,
+    isDark: Boolean
+): Modifier = drawWithCache {
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val baseRadius = when (val o = shape.createOutline(size, layoutDirection, this)) {
+        is Outline.Rounded -> o.roundRect.topLeftCornerRadius.x
+        else -> 0f
+    }
+    val lift = (elevation.value / 6f).coerceIn(0.60f, 1.30f)
+    val shadowInk = if (isDark) Color.Black else Color(0xFF14201C)
+
+    // (起始外扩 dp, 结束外扩 dp, 中性影底缘 α, 折射彩光底缘 α)
+    val bands = arrayOf(
+        floatArrayOf(0.0f, 1.3f, if (isDark) 0.30f else 0.105f, if (isDark) 0.14f else 0.065f),
+        floatArrayOf(1.3f, 2.8f, if (isDark) 0.21f else 0.068f, if (isDark) 0.12f else 0.060f),
+        floatArrayOf(2.8f, 4.6f, if (isDark) 0.13f else 0.040f, if (isDark) 0.09f else 0.048f),
+        floatArrayOf(4.6f, 6.8f, if (isDark) 0.07f else 0.022f, if (isDark) 0.055f else 0.032f),
+        floatArrayOf(6.8f, 9.2f, if (isDark) 0.035f else 0.010f, if (isDark) 0.028f else 0.016f),
+        floatArrayOf(9.2f, 11.6f, if (isDark) 0.014f else 0.004f, if (isDark) 0.012f else 0.006f)
+    )
+
+    val rings = ArrayList<ShadowRingSpec>(bands.size * 2)
+    val overlapPx = 0.45.dp.toPx()
+    for (b in bands) {
+        val d0 = (b[0] * lift).dp.toPx()
+        val d1 = (b[1] * lift).dp.toPx()
+        val mid = (d0 + d1) * 0.5f
+        val sw = (d1 - d0) + overlapPx
+        val tl = Offset(-mid, -mid)
+        val sz = Size(w + mid * 2f, h + mid * 2f)
+        val cr = CornerRadius(baseRadius + mid, baseRadius + mid)
+        val stroke = Stroke(width = sw)
+
+        val darkAlpha = b[2]
+        rings.add(
+            ShadowRingSpec(
+                topLeft = tl,
+                rectSize = sz,
+                cornerRadius = cr,
+                brush = Brush.verticalGradient(
+                    0.00f to shadowInk.copy(alpha = darkAlpha * 0.12f),
+                    0.50f to shadowInk.copy(alpha = darkAlpha * 0.42f),
+                    1.00f to shadowInk.copy(alpha = darkAlpha),
+                    startY = -mid,
+                    endY = h + mid
+                ),
+                stroke = stroke
+            )
+        )
+        val tintAlpha = b[3]
+        rings.add(
+            ShadowRingSpec(
+                topLeft = tl,
+                rectSize = sz,
+                cornerRadius = cr,
+                brush = Brush.verticalGradient(
+                    0.00f to Color.Transparent,
+                    0.48f to tintAccent.copy(alpha = tintAlpha * 0.35f),
+                    1.00f to tintAccent.copy(alpha = tintAlpha),
+                    startY = -mid,
+                    endY = h + mid
+                ),
+                stroke = stroke
+            )
+        )
+    }
+
+    onDrawBehind {
+        for (ring in rings) {
+            drawRoundRect(
+                brush = ring.brush,
+                topLeft = ring.topLeft,
+                size = ring.rectSize,
+                cornerRadius = ring.cornerRadius,
+                style = ring.stroke
+            )
+        }
+    }
+}
+
 /**
  * 为 `enablePrism = true` 液态玻璃卡片构造零逐帧分配的 `drawWithCache` 光学渲染器：
- * - `drawContent()` 之前：单层 156° 高通透水晶渐变（中段仅 12% 白度，让宣纸细纹清晰透出）+ 右下/左下双色琉璃折射池；
+ * - `drawContent()` 之前：单层 156° 高通透水晶渐变（中段仅 11% 白度，整张卡片均匀透出宣纸纹路）+ 右下/左下双色琉璃折射池；
  * - `drawContent()` 之后：仅沿轮廓极窄边缘绘制上/左厚玻璃倒角、柔和水光底唇与 360° 亮白菲涅尔玻璃棱边。
  */
 private fun Modifier.prismCrystalGlassOverlay(
@@ -132,18 +235,18 @@ private fun Modifier.prismCrystalGlassOverlay(
 
     val crystalBase = Brush.linearGradient(
         0.00f to if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.34f),
-        0.44f to if (isDark) Color.White.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.11f),
+        0.44f to if (isDark) Color.White.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.10f),
         0.78f to tintAccent.copy(alpha = if (isDark) 0.06f else 0.045f),
         1.00f to tintAccent.copy(alpha = if (isDark) 0.14f else 0.10f),
         start = Offset(0f, 0f),
         end = Offset(w * 0.42f, h)
     )
     val topSheen = Brush.radialGradient(
-        0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.26f),
-        0.45f to Color.White.copy(alpha = if (isDark) 0.04f else 0.07f),
+        0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.24f),
+        0.45f to Color.White.copy(alpha = if (isDark) 0.04f else 0.06f),
         0.75f to Color.Transparent,
         center = Offset(w * 0.24f, -h * 0.06f),
-        radius = shortSide * 0.70f
+        radius = shortSide * 0.68f
     )
     val warmBreath = Brush.radialGradient(
         0.0f to colors.prismWarm.copy(alpha = if (isDark) 0.12f else 0.08f),
@@ -152,7 +255,7 @@ private fun Modifier.prismCrystalGlassOverlay(
         radius = shortSide * 0.56f
     )
     val primaryPool = Brush.radialGradient(
-        0.0f to tintAccent.copy(alpha = if (isDark) 0.26f else 0.21f),
+        0.0f to tintAccent.copy(alpha = if (isDark) 0.26f else 0.22f),
         0.48f to tintAccent.copy(alpha = if (isDark) 0.09f else 0.08f),
         0.78f to Color.Transparent,
         center = Offset(w * 0.78f, h * 1.04f),
@@ -212,7 +315,7 @@ private fun Modifier.prismCrystalGlassOverlay(
 
 /**
  * Apple Liquid Glass 连续光学玻璃容器（120fps `drawWithCache` 零逐帧分配，严格贴合任意 `shape`）：
- * - `enablePrism = true, blurRadius = 0.dp`（宣纸背景上的瀑布流/清单玻璃卡片）：跳过会抹平 6dp 宣纸细纹并拖慢滚帧的卡片级 GPU 模糊，直接以高通透晶体层（中段 89% 透明）透出背后宣纸纹路 + 双色底部琉璃折射 + 360° 亮白菲涅尔棱边 + HWUI 硬件解析悬空立体影；
+ * - `enablePrism = true, blurRadius = 0.dp`（宣纸背景上的瀑布流/清单玻璃卡片）：纯卡外 6 圈柔影（0 内部像素、杜绝 HWUI「回字形」挖空阴影）+ 高通透晶体层（整卡均匀透出宣纸纹路）+ 双色底部琉璃折射 + 360° 亮白菲涅尔棱边；
  * - `enablePrism = false`（底栏胶囊、圆形麦克风、同步浮窗、2A 菜单、编辑页工具浮层）：匀净通透磨砂石英玻璃（走 `dockHaze` 实时模糊）。
  */
 @Composable
@@ -260,18 +363,15 @@ fun SujiGlassSurface(
         )
     }
 
-    // 纯 HWUI 硬件解析阴影（零 BlurMaskFilter / 零 clipOutPath 模板开销，120Hz 滚动零掉帧）；
-    // 卡片态调高 ambient/spot 色彩权重，使浅宣纸上自然浮现「悬空柔影 + 彩色折射光晕」
-    val effectiveElevation = if (enablePrism) (elevation + 3.dp) else elevation
-    val ambientShadow = if (enablePrism) {
-        tintAccent.copy(alpha = if (colors.isDark) 0.78f else 0.85f)
+    val shadowMod = if (enablePrism) {
+        Modifier.prismCardOuterShadow(shape = shape, elevation = elevation, tintAccent = tintAccent, isDark = colors.isDark)
     } else {
-        colors.ink.copy(alpha = if (colors.isDark) 0.36f else 0.10f)
-    }
-    val spotShadow = if (enablePrism) {
-        if (colors.isDark) Color.Black.copy(alpha = 0.85f) else Color(0xFF14201C).copy(alpha = 0.36f)
-    } else {
-        colors.ink.copy(alpha = if (colors.isDark) 0.44f else 0.14f)
+        Modifier.shadow(
+            elevation = elevation,
+            shape = shape,
+            ambientColor = colors.ink.copy(alpha = if (colors.isDark) 0.36f else 0.10f),
+            spotColor = colors.ink.copy(alpha = if (colors.isDark) 0.44f else 0.14f)
+        )
     }
 
     val hazeMod = when {
@@ -305,13 +405,7 @@ fun SujiGlassSurface(
 
     Box(
         modifier = modifier
-            .shadow(
-                elevation = effectiveElevation,
-                shape = shape,
-                clip = false,
-                ambientColor = ambientShadow,
-                spotColor = spotShadow
-            )
+            .then(shadowMod)
             .clip(shape)
             .then(hazeMod)
             .then(overlayMod),

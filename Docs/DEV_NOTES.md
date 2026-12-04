@@ -133,14 +133,14 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
   - _现象_：底栏「搜索 / 分类 / 语音」胶囊中间出现一条明显横向明暗分界线，像上下两块拼在一起。
   - _根因_：`SujiGlassSurface` 在 `0..36%` 和 `62..100%` 高度的局部矩形内绘制大半径径向渐变，导致渐变在 `36%`/`62%` 处被硬裁切；同时底栏控制舱不应叠加卡片用棱镜偏色，且未筛选状态的「分类」按钮多了嵌套边框。
   - _修复_：棱镜渐变为全画布无缝绘制；新增 `enablePrism: Boolean = true`，底栏/麦克风/浮窗/2A 菜单统一 `enablePrism = false` 走纯净雾面玻璃；未选中分类按钮去除多余内嵌描边。
-- **宣纸卡片套用 `hazeEffect` 导致细纹被抹平发闷（像实心卡）+ 多路 `BlurMaskFilter`/`clipOutPath` 引发 120Hz 掉帧**：
-  - _现象_：瀑布流卡片开启液态玻璃后完全透不出背景宣纸横纹，像实心渐变卡；自绘三层 `BlurMaskFilter` 阴影后，上下滑动出现轻微掉帧。
-  - _根因_：1）宣纸竹帘细纹周期仅 `6.dp`，经 `8~20.dp` 高斯模糊后对比度在数学上衰减归零，叠加多层白雾和深绿底边彻底丧失中空通透感；2）10 张可见卡每帧同时执行 `hazeEffect` + 3 路 `BlurMaskFilter` + `clipOutPath` 模板裁切并在 `drawWithContent` 重复新建 `Brush`/`Outline`，击穿 120Hz 的 8.3ms 帧预算。
-  - _修复_：宣纸卡片切为 `blurRadius = 0.dp` 高通透晶体层（中段白度 ≤ `11%`，宣纸纹路直接清透穿行）、补回 **360° 亮白菲涅尔外棱边（含底边反光）**、所有 `Brush`/`Outline` 迁入 `Modifier.drawWithCache` 零逐帧分配、阴影切回 HWUI 硬件解析 `Modifier.shadow(clip = false)` 配合高权重彩色 `ambientColor` 与 `spotColor`。
-- **`LazyRow` 中误用 `Modifier.weight(1f, fill = false)` 导致标签文字消失 + 胶囊内圆点/文本/数字错位**：
-  - _现象_：主页顶部标签筛选轨只剩 `• 22`、`• 2`，标签文字全部消失；此前还存在圆点、中文、数字基线不齐与胶囊高度混用（`25.dp` vs `26.dp`）。
-  - _根因_：1）`LazyRow` 传入 `Constraints.Infinity`，子项挂 `Modifier.weight(...)` 在无限宽下会被测成 `0px`；2）标签与数字混用系统默认字体和 `Monospace`，且数字误承文本 `13.sp` 行高；3）固定高度 `Row(Modifier.height(26.dp))` 中若所有直接子项都挂 `alignByBaseline()`，Compose 会把整行顶到上沿而不垂直居中。
-  - _修复_：删除 `weight`，改用 `Modifier.widthIn(max = ...)`；全标签轨统一 `26.dp` 高度与 `LocalSujiFontFamily`（数字配 `fontFeatureSettings = "tnum"` 与独立紧凑行高）；用自适应高度的内层 `Row` 包裹 `alignByBaseline()` 文本+数字，再由外层 `26.dp Row` 与 `4.5.dp` 圆点整体垂直居中。
+- **宣纸卡片套用 `hazeEffect` 抹平细纹 + 透明卡片用 `Modifier.shadow` 出现「回字形」挖空内框 + `BlurMaskFilter` 导致 120Hz 掉帧**：
+  - _现象_：1）卡片开 `hazeEffect(8~20dp)` 后背景宣纸 6dp 横纹消失显得像实心卡；2）改用多路 `BlurMaskFilter` + `clipOutPath` 后 120Hz 滚动轻微掉帧；3）改用 Android 原生 `Modifier.shadow(elevation = 9.dp)` 配合高透明玻璃卡后，卡片呈「回字形」（外圈透明暗影、中间出现一块偏白内矩形）。
+  - _根因_：1）`6.dp` 周期细纹经大半径高斯模糊对比度归零；2）Android Skia/HWUI 假定所有 `Modifier.shadow` 投影体都是**不透明实体**，主动把阴影正中央挖空省填充率，透过透明玻璃卡就直接暴露出「外暗环 + 内白框」的回字形假象；3）每帧 `BlurMaskFilter` / `clipOutPath` 与未缓存 `Brush` 击穿 8.3ms 帧预算。
+  - _修复_：宣纸卡片切为 `blurRadius = 0.dp` 纯透晶体层（中段白度 ≤ `10%`，宣纸纹路从左到右均匀直出）、补齐 **360° 亮白菲涅尔外棱边（含底边反光）**；彻底移除透明卡片的 `Modifier.shadow`，改为 `drawWithCache` 预缓存 **6 圈严格位于卡片轮廓之外（内边界 `≥ 0`）的渐变圆角描边柔影**（0 内部像素、0 `BlurMaskFilter`、0 `clipOutPath`、0 逐帧分配）。
+- **`LazyRow` 误用 `weight` 吞字 + 胶囊混用 `alignByBaseline()` 导致数字偏低一高一低**：
+  - _现象_：顶部标签筛选轨一度因 `weight` 只剩 `• 22`；改用 `alignByBaseline()` 后，较矮的数字（`9.5sp`）被强行拉齐中文底边基线，视觉重心比中文和圆点明显偏低（一高一低）。
+  - _根因_：1）`LazyRow` 传入 `Constraints.Infinity`，`Modifier.weight` 会被压成 `0px`；2）在单行微胶囊内，较矮的数字应与中文、圆点共享**水平中轴几何中心**（如 `v3.2.2` CSS `align-items: center; line-height: 1` 上下对称缩进 1px），而不是压到底部基线；3）此前还混用了系统默认字体与 `Monospace`、且数字误承大行高。
+  - _修复_：禁 `weight` 改 `Modifier.widthIn(max = ...)`；移除 `alignByBaseline()`，全标签轨统一 `26.dp` 高度与 `LocalSujiFontFamily`（数字配 `fontFeatureSettings = "tnum"`），文本 `11.sp/11.sp` 与数字 `10.sp/10.sp` 严格 `lineHeight = fontSize` + `includeFontPadding = false` + `LineHeightStyle(Center, Trim.Both)`，与 `4.5.dp` 圆点直接在同一 `Row(verticalAlignment = Alignment.CenterVertically)` 中心轴对齐。
 
 #### 2. 数据直觉与封面判定坑
 
@@ -185,8 +185,8 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
 14. **液态玻璃分型、光学透纸与 120fps 零卡顿铁律**：
     - 严禁在局部高度 `drawRect` 中绘制大半径径向渐变造成色带硬切；
     - 宣纸底纹上的滚动列表/瀑布流卡片（`enablePrism = true, blurRadius = 0.dp`）严禁对每张卡片开启大半径 `hazeEffect`（高半径高斯模糊不仅会把 6dp 周期宣纸细纹 100% 抹平显得像实心卡片，还会触发每帧 10+ 次 GPU 离屏模糊导致 120Hz 滑动掉帧），应直接走高通透晶体叠加层让宣纸纹路自然透出；仅底部交互舱、浮窗、2A 浮卡/菜单及编辑页浮层开启 `dockHaze` 实时背景模糊（且浮层类 `enablePrism = false`）；
-    - 卡片玻璃所有 `Brush` 与 `Outline` 必须放入 **`Modifier.drawWithCache`** 缓存，杜绝每帧绘制分配；基底（`156°` 通透渐变、中段白度 ≤ `12%`）与双色底部折射池绘制在 `drawContent()` 之前，上/左厚玻璃内倒角与 **360° 亮白菲涅尔外棱边（含底边反光）** 绘制在 `drawContent()` 之后；
-    - 滚动列表卡片严禁在 `drawBehind` 中叠加多路 `BlurMaskFilter` + `clipOutPath`（会引发 120Hz 掉帧），统一使用 HWUI 硬件解析 `Modifier.shadow(clip = false)` 配合高权重 `ambientColor`（折射彩晕）与 `spotColor`（悬空影）。
+    - 卡片玻璃所有 `Brush` 与 `Outline` 必须放入 **`Modifier.drawWithCache`** 缓存，杜绝每帧绘制分配；基底（`156°` 通透渐变、中段白度 ≤ `10%`）与双色底部折射池绘制在 `drawContent()` 之前，上/左厚玻璃内倒角与 **360° 亮白菲涅尔外棱边（含底边反光）** 绘制在 `drawContent()` 之后；
+    - **透明/半透明玻璃表面绝对禁止使用 `Modifier.shadow`（Skia/HWUI 假定投影体不透明，会挖空中间投影导致卡片内部出现「回字形」双框），也严禁在滚动列表中堆叠 `BlurMaskFilter` + `clipOutPath`（引发 120Hz 掉帧）**；透明玻璃卡片统一使用 `drawWithCache` 预缓存的**纯卡外多圈渐变圆角描边柔影**（内边界严格 `≥ 0`，卡片内部 0 像素触碰，满帧 120fps）。
 15. **草稿纯内存延迟落盘与封面按序预热铁律**：
     - 任何「新建笔记」入口必须进入纯内存草稿态（`noteId = ""`），仅在用户产生实质输入时首次落盘，严禁点击即写空文件污染列表或触发同步标题回填；
     - 预览封面必须基于正文真实出现顺序判定，且相关文件扫描必须在 IO 线程预热进缓存，严禁在 UI 组合阶段同步读盘。
@@ -199,7 +199,6 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
 18. **可空状态动效缓存与列表常驻重排铁律**：
     - 由可空数据驱动的弹窗/浮层必须缓存非空快照直至退出动画完全结束，严禁在退出帧因 `data ?: return` 截断退场；
     - 实时搜索与多维筛选视图禁止用 `if (isEmpty)` 销毁/重建 `Lazy` 列表，必须保持列表常驻并接入 `Modifier.animateItem` 弹簧重排，空态以叠层 `AnimatedVisibility` 过渡呈现。
-19. **Compose 无限宽容器与图文基线居中禁区铁律**：
+19. **Compose 无限宽容器与胶囊图文光学居中铁律**：
     - 在 `LazyRow` / `horizontalScroll` 等水平无限宽（`Constraints.Infinity`）容器内，严禁对子项或其内部文本使用 `Modifier.weight(...)`（含 `fill = false`），否则宽度会坍缩为 `0px` 导致文字消失；必须使用 `Modifier.widthIn(max = ...)` 控宽；
-    - 在固定高度的胶囊 `Row(Modifier.height(...))` 内对多字号文本/数字使用 `Modifier.alignByBaseline()` 时，严禁将其作为固定高 `Row` 的直接子项（会被顶到胶囊上沿），必须先包一层无固定高度的内层 `Row`，再由外层固定高 `Row(verticalAlignment = Alignment.CenterVertically)` 统一垂直居中；
-    - 同一胶囊内的文字与计数数字必须共用 `LocalSujiFontFamily`（数字配 `fontFeatureSettings = "tnum"` 且设独立匹配 `lineHeight`），禁止混用默认字体与 `Monospace` 或让小字号数字直接继承大字号行高。
+    - 单行胶囊内同时存在圆点 `•`、中文文本与较小字号数字时，**严禁对不同字号文本/数字使用 `Modifier.alignByBaseline()`**（会把矮数字压到底边导致肉眼明显一高一低，且在固定高 `Row` 下还会顶偏上沿）；正确做法是统一 `LocalSujiFontFamily`（数字配 `fontFeatureSettings = "tnum"`）、严格设置 `lineHeight = fontSize` + `PlatformTextStyle(includeFontPadding = false)` + `LineHeightStyle(Alignment.Center, Trim.Both)`，直接置于同一 `Row(verticalAlignment = Alignment.CenterVertically)` 实现三者中心轴对称居中。

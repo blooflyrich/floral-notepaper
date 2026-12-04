@@ -237,15 +237,15 @@ fun OrientalTagPill(
     val labelStyle = TextStyle(
         fontFamily = fontFamily,
         fontSize = if (compact) 8.5.sp else 11.sp,
-        lineHeight = if (compact) 10.sp else 13.sp,
+        lineHeight = if (compact) 8.5.sp else 11.sp,
         fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = tightLineStyle
     )
     val countStyle = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 9.5.sp,
-        lineHeight = 11.sp,
+        fontSize = 10.sp,
+        lineHeight = 10.sp,
         fontFeatureSettings = "tnum",
         fontWeight = FontWeight.Normal,
         color = textColor.copy(alpha = 0.72f),
@@ -290,29 +290,21 @@ fun OrientalTagPill(
                 .clip(CircleShape)
                 .background(dotColor)
         )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.5.dp)
-        ) {
+        Text(
+            text = labelText,
+            style = labelStyle,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = if (compact) 76.dp else 128.dp)
+        )
+        if (count != null) {
             Text(
-                text = labelText,
-                style = labelStyle,
+                text = "$count",
+                style = countStyle,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .widthIn(max = if (compact) 76.dp else 128.dp)
-                    .alignByBaseline()
+                softWrap = false
             )
-            if (count != null) {
-                Text(
-                    text = "$count",
-                    style = countStyle,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.alignByBaseline()
-                )
-            }
         }
     }
 }
