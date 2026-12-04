@@ -27,8 +27,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import com.suji.notes.R
 import com.suji.notes.core.ListLayoutMode
+import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiSwipeBackContainer
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import com.suji.notes.ui.home.HomeActions
 import com.suji.notes.ui.home.HomeScreen
 import com.suji.notes.ui.state.AppSessionState
@@ -60,6 +64,8 @@ fun SujiAppShell(
     val publicDerived by vm.homeFilter.publicDerived.collectAsState()
     val syncState by vm.sync.state.collectAsState()
     val vaultState by vm.vault.state.collectAsState()
+    val mediaState by vm.media.state.collectAsState()
+    val overlayHaze = remember { HazeState() }
     val colors = LocalSujiColors.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -93,76 +99,80 @@ fun SujiAppShell(
     }
 
     Box(modifier = modifier.fillMaxSize().background(colors.paper)) {
-        val homeActions = rememberHomeActions(vm, filterQuery.listLayout)
+        val posterLoadFailedMsg = sujiString(R.string.tr_poster_render_failed)
+        val homeActions = rememberHomeActions(vm, filterQuery.listLayout, posterLoadFailedMsg)
 
-        // 1. 底层常驻普通公开首页（平滑景深呼吸缩放，左/右滑落锁或返回实时 1:1 透出，零硬跳零重组）
-        val publicVaultState = remember { VaultUiState() }
-        val publicFilter = remember(vaultOpen, filterQuery) {
-            if (vaultOpen) HomeFilterQuery(listLayout = filterQuery.listLayout) else filterQuery
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val subDepth = (subpageDepth.value * (1f - swipeProgress.floatValue)).coerceIn(0f, 1f)
-                    val vDepth = (vaultDepth.value * (1f - vaultSwipeProgress.floatValue)).coerceIn(0f, 1f)
-                    val depth = maxOf(subDepth, vDepth)
-                    if (depth > 0.0005f) {
-                        val s = 1f - 0.034f * depth
-                        scaleX = s
-                        scaleY = s
-                    }
-                }
-        ) {
-            HomeScreen(
-                session = session,
-                filterQuery = publicFilter,
-                derivedHome = publicDerived,
-                syncState = syncState,
-                vaultState = publicVaultState,
-                actions = homeActions
-            )
-        }
-
-        // 2. 私密暗匣独立滑返层（叠加于普通主页之上，左/右滑落锁直接平滑露出底层普通主页与渐淡暗幕）
-        VaultHomeOverlay(
-            vaultOpen = vaultOpen,
-            subpageDepth = { (subpageDepth.value * (1f - swipeProgress.floatValue)).coerceIn(0f, 1f) },
-            hasSubpage = hasSubpage,
-            session = session,
-            filterQuery = filterQuery,
-            derivedHome = derivedHome,
-            syncState = syncState,
-            vaultState = vaultState,
-            actions = homeActions,
-            vaultSwipeProgress = vaultSwipeProgress,
-            onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) }
-        )
-
-        // 3. 子页景深暗幕（derivedStateOf + drawBehind，转场全程零重组零瞬闪）
-        if (hasSubpage || depthScrimVisible) {
-            val baseDim = if (colors.isDark) 0.34f else 0.13f
+        Box(modifier = Modifier.fillMaxSize().hazeSource(overlayHaze)) {
+            // 1. 底层常驻普通公开首页（平滑景深呼吸缩放，左/右滑落锁或返回实时 1:1 透出，零硬跳零重组）
+            val publicVaultState = remember { VaultUiState() }
+            val publicFilter = remember(vaultOpen, filterQuery) {
+                if (vaultOpen) HomeFilterQuery(listLayout = filterQuery.listLayout) else filterQuery
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawBehind {
-                        val a = (baseDim * subpageDepth.value * (1f - swipeProgress.floatValue)).coerceIn(0f, 0.45f)
-                        if (a > 0.001f) drawRect(Color.Black.copy(alpha = a))
+                    .graphicsLayer {
+                        val subDepth = (subpageDepth.value * (1f - swipeProgress.floatValue)).coerceIn(0f, 1f)
+                        val vDepth = (vaultDepth.value * (1f - vaultSwipeProgress.floatValue)).coerceIn(0f, 1f)
+                        val depth = maxOf(subDepth, vDepth)
+                        if (depth > 0.0005f) {
+                            val s = 1f - 0.034f * depth
+                            scaleX = s
+                            scaleY = s
+                        }
                     }
+            ) {
+                HomeScreen(
+                    session = session,
+                    filterQuery = publicFilter,
+                    derivedHome = publicDerived,
+                    syncState = syncState,
+                    vaultState = publicVaultState,
+                    actions = homeActions
+                )
+            }
+
+            // 2. 私密暗匣独立滑返层（叠加于普通主页之上，左/右滑落锁直接平滑露出底层普通主页与渐淡暗幕）
+            VaultHomeOverlay(
+                vaultOpen = vaultOpen,
+                subpageDepth = { (subpageDepth.value * (1f - swipeProgress.floatValue)).coerceIn(0f, 1f) },
+                hasSubpage = hasSubpage || mediaState.hasBlockingOverlay,
+                session = session,
+                filterQuery = filterQuery,
+                derivedHome = derivedHome,
+                syncState = syncState,
+                vaultState = vaultState,
+                actions = homeActions,
+                vaultSwipeProgress = vaultSwipeProgress,
+                onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) }
+            )
+
+            // 3. 子页景深暗幕（derivedStateOf + drawBehind，转场全程零重组零瞬闪）
+            if (hasSubpage || depthScrimVisible) {
+                val baseDim = if (colors.isDark) 0.34f else 0.13f
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val a = (baseDim * subpageDepth.value * (1f - swipeProgress.floatValue)).coerceIn(0f, 0.45f)
+                            if (a > 0.001f) drawRect(Color.Black.copy(alpha = a))
+                        }
+                )
+            }
+
+            // 4. 顶层滑入/展开子页
+            SujiSubpageOverlays(
+                session = session,
+                allNotes = allNotes,
+                filterQuery = filterQuery,
+                derivedHome = derivedHome,
+                vaultOpen = vaultOpen,
+                swipeBlocked = mediaState.hasBlockingOverlay,
+                vm = vm,
+                swipeProgress = swipeProgress,
+                subpageDepth = { subpageDepth.value }
             )
         }
-
-        // 4. 顶层滑入/展开子页
-        SujiSubpageOverlays(
-            session = session,
-            allNotes = allNotes,
-            filterQuery = filterQuery,
-            derivedHome = derivedHome,
-            vaultOpen = vaultOpen,
-            vm = vm,
-            swipeProgress = swipeProgress,
-            subpageDepth = { subpageDepth.value }
-        )
 
         // 5. 暗匣生物识别 / PIN 锁弹窗
         vaultState.dialogMode?.let { mode ->
@@ -176,7 +186,10 @@ fun SujiAppShell(
             )
         }
 
-        // 6. 全局轻提示 Toast
+        // 6. 全局语音速记条 / 多图高清灯箱 / 涂鸦标注 / 通栏宣纸长图
+        SujiMediaOverlays(vm = vm, session = session, mediaState = mediaState, overlayHaze = overlayHaze)
+
+        // 7. 全局轻提示 Toast（置于所有浮层之上，确保灯箱/标注/长图内反馈清晰可见）
         SujiGlobalToast(message = session.toastMessage)
     }
 }
@@ -211,8 +224,9 @@ private fun rememberDepthAnimatable(
 @Composable
 private fun rememberHomeActions(
     vm: AppSessionViewModel,
-    listLayout: ListLayoutMode
-): HomeActions = remember(vm, listLayout) {
+    listLayout: ListLayoutMode,
+    posterLoadFailedMsg: String
+): HomeActions = remember(vm, listLayout, posterLoadFailedMsg) {
     HomeActions(
         resolveCoverFile = vm.repo::resolveMediaFile,
         onSelectNote = { vm.openNote(it) },
@@ -222,6 +236,7 @@ private fun rememberHomeActions(
         onMoveCategory = vm.noteActions::moveNoteCategory,
         onSetPrivacy = vm::requestSetNotePrivacy,
         onDeleteNote = vm.noteActions::softDeleteNote,
+        onOpenPoster = { note -> vm.media.openPosterFromNoteId(note.id, posterLoadFailedMsg) },
         onCreateCategory = { vm.noteActions.createCategory(it) },
         onRenameCategory = vm::renameCategory,
         onDeleteCategory = vm::deleteCategory,

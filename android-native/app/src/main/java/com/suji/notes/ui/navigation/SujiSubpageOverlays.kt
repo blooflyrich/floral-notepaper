@@ -64,6 +64,7 @@ internal fun SujiSubpageOverlays(
     filterQuery: HomeFilterQuery,
     derivedHome: HomeDerivedData,
     vaultOpen: Boolean,
+    swipeBlocked: Boolean = false,
     vm: AppSessionViewModel,
     swipeProgress: MutableFloatState,
     subpageDepth: () -> Float
@@ -99,6 +100,7 @@ internal fun SujiSubpageOverlays(
 
     SwipeableSubpageOverlay(
         visible = session.route == SujiRoute.CategoryBrowser,
+        swipeEnabled = !swipeBlocked,
         swipeProgress = swipeProgress,
         onClose = vm::navigateHome
     ) {
@@ -122,7 +124,7 @@ internal fun SujiSubpageOverlays(
     ) {
         val editorRoute = cachedEditorRoute ?: return@AnimatedVisibility
         SujiSwipeBackContainer(
-            enabled = true,
+            enabled = !swipeBlocked,
             onProgressChange = { swipeProgress.floatValue = it },
             onSwipeLock = {
                 editorDismissSignal++
@@ -160,6 +162,7 @@ internal fun SujiSubpageOverlays(
 
     SwipeableSubpageOverlay(
         visible = session.route == SujiRoute.Settings,
+        swipeEnabled = !swipeBlocked,
         swipeProgress = swipeProgress,
         onClose = vm::navigateHome
     ) {
@@ -173,6 +176,7 @@ internal fun SujiSubpageOverlays(
 
     SwipeableSubpageOverlay(
         visible = session.route == SujiRoute.Trash,
+        swipeEnabled = !swipeBlocked,
         swipeProgress = swipeProgress,
         onClose = vm::navigateHome
     ) {
@@ -187,6 +191,7 @@ internal fun SujiSubpageOverlays(
 
     SwipeableSubpageOverlay(
         visible = session.route == SujiRoute.About,
+        swipeEnabled = !swipeBlocked,
         swipeProgress = swipeProgress,
         onClose = vm::navigateHome
     ) {
@@ -202,6 +207,7 @@ private fun SwipeableSubpageOverlay(
     visible: Boolean,
     swipeProgress: MutableFloatState,
     onClose: () -> Unit,
+    swipeEnabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -225,7 +231,7 @@ private fun SwipeableSubpageOverlay(
     ) {
         BackHandler(onBack = onClose)
         SujiSwipeBackContainer(
-            enabled = true,
+            enabled = swipeEnabled,
             onProgressChange = { swipeProgress.floatValue = it },
             onSwipeLock = {
                 focusManager.clearFocus(force = true)

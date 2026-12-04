@@ -22,6 +22,7 @@ data class HomeActions(
     val onMoveCategory: (String, String) -> Unit,
     val onSetPrivacy: (String, String) -> Unit,
     val onDeleteNote: (String) -> Unit,
+    val onOpenPoster: (NoteMetadata) -> Unit,
     val onCreateCategory: (String) -> Unit,
     val onRenameCategory: (String, String) -> Unit,
     val onDeleteCategory: (String) -> Unit,

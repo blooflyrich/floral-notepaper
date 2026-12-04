@@ -92,6 +92,7 @@ internal fun NoteEditorScrollBody(
     selectedImageKey: String?,
     onSelectImageKey: (String?) -> Unit,
     onPreviewImageFullscreen: (String) -> Unit,
+    onAnnotateImage: (String) -> Unit,
     onMdSlashTrigger: (SlashTrigger?) -> Unit,
     onPlainSlashTrigger: (String?, SlashTrigger?) -> Unit,
     modifier: Modifier = Modifier
@@ -155,7 +156,7 @@ internal fun NoteEditorScrollBody(
                         onRequestFocus = controller::requestPlainFocus,
                         onSelectImageId = onSelectImageKey,
                         onPreviewImageFullscreen = onPreviewImageFullscreen,
-                        onAnnotateImage = { vm.showToast("图片涂鸦标注将在 Stage 4B 完整上线") },
+                        onAnnotateImage = onAnnotateImage,
                         onSlashTriggerChange = onPlainSlashTrigger,
                         horizontalPadding = hPad,
                         modifier = paneMod
@@ -183,7 +184,7 @@ internal fun NoteEditorScrollBody(
                         onSelectImageKey = onSelectImageKey,
                         onMutateMarkdown = controller::onPreviewContentMutated,
                         onPreviewImageFullscreen = onPreviewImageFullscreen,
-                        onAnnotateImage = { vm.showToast("图片涂鸦标注将在 Stage 4B 完整上线") },
+                        onAnnotateImage = onAnnotateImage,
                         horizontalPadding = hPad,
                         modifier = paneMod
                     )
@@ -212,16 +213,16 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     privacySheetOpen: Boolean,
     moveCategoryOpen: Boolean,
     insertLinkOpen: Boolean,
-    lightboxImageSrc: String?,
     onDismissMore: () -> Unit,
     onDismissPrivacy: () -> Unit,
     onDismissMoveCategory: () -> Unit,
     onDismissInsertLink: () -> Unit,
-    onDismissLightbox: () -> Unit,
     onDismissSlash: () -> Unit,
     onSelectSlash: (SlashCommandItem) -> Unit,
     onOpenMoveCategory: () -> Unit,
     onOpenInsertLink: () -> Unit,
+    onOpenPoster: () -> Unit,
+    onRecordVoice: () -> Unit,
     onEnterEditAtEnd: () -> Unit,
     onPickImage: () -> Unit,
     onPasteImage: () -> Unit,
@@ -241,7 +242,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
             dockHaze = dockHaze,
             onMoveCategory = onOpenMoveCategory,
             onTogglePin = controller::togglePin,
-            onAppendVoice = vm::requestQuickVoice,
+            onAppendVoice = onRecordVoice,
             onEnterEditAtEnd = onEnterEditAtEnd,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
@@ -265,7 +266,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
         EditorImeFormatToolbar(
             isPlain = controller.isPlain,
             dockHaze = dockHaze,
-            onRecordVoice = vm::requestQuickVoice,
+            onRecordVoice = onRecordVoice,
             onPickImage = onPickImage,
             onPasteImage = onPasteImage,
             onMarkdownFormat = controller::applyMarkdownFormat,
@@ -288,7 +289,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
         saveState = controller.saveState,
         onDismiss = onDismissMore,
         onSaveNow = { controller.saveNowAsync(manual = true) },
-        onOpenPoster = { vm.showToast("宣纸长图海报将在 Stage 4B 完整上线") },
+        onOpenPoster = onOpenPoster,
         onExportMarkdown = {
             if (controller.noteId.isNotBlank()) {
                 controller.saveNowAsync(manual = false)
@@ -302,7 +303,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
         onToggleVault = { controller.requestPrivacyChange(if (controller.privacy == "vault") "" else "vault") },
         onPickImage = onPickImage,
         onPasteImage = onPasteImage,
-        onRecordVoice = vm::requestQuickVoice,
+        onRecordVoice = onRecordVoice,
         onCleanUnusedImages = controller::cleanUnusedImages,
         onOpenSettings = { controller.saveNowAsync(manual = false); onOpenSettings() },
         onDeleteNote = onDeleteNote
@@ -336,7 +337,6 @@ internal fun BoxScope.NoteEditorOverlaysHost(
         } else ""
     }
     InsertLinkDialog(insertLinkOpen, selectedLabel, onDismissInsertLink, controller::applyPlainLink)
-    NoteImageLightboxDialog(lightboxImageSrc, vm.repo::resolveMediaFile, onDismissLightbox)
 }
 
 /**

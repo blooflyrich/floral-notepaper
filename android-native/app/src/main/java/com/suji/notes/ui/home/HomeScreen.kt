@@ -415,7 +415,7 @@ private fun HomeOverlayLayer(
         onTogglePin = actions.onTogglePin,
         onOpenTags = onOpenTags,
         onOpenMoveCategory = onOpenMove,
-        onOpenPoster = { actions.onToast("通栏宣纸长图将在 Stage 4B 完整上线") },
+        onOpenPoster = actions.onOpenPoster,
         onExportMarkdown = { target -> shareExportedMarkdown(context, target, actions.onExportMarkdownFile, actions.onToast) },
         onDeleteNote = actions.onDeleteNote
     )

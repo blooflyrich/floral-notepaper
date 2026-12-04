@@ -99,6 +99,16 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         persistConfig = ::persistConfig
     )
 
+    val media = MediaOverlayStateHolder(
+        scope = viewModelScope,
+        repo = repo,
+        isVaultOpen = { vault.state.value.inVaultView && vault.state.value.vaultUnlocked },
+        activeCategory = { homeFilter.query.value.selectedCategory },
+        defaultNoteKind = { _session.value.defaultNoteKind },
+        onReloadNotes = ::scheduleReloadNotes,
+        onToast = ::showToast
+    )
+
     private var toastJob: Job? = null
     private var reloadJob: Job? = null
     private var searchJob: Job? = null
@@ -245,7 +255,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun requestQuickVoice() = showToast("语音速记条将在 Stage 4B 完整上线")
+    fun requestQuickVoice() = media.startStandaloneVoice()
 
     fun updateSearchQuery(query: String) {
         homeFilter.updateSearchQuery(query)

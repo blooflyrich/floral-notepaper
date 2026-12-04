@@ -36,12 +36,3 @@ data class ImageAnnotateRequest(
     val noteId: String,
     val imageRef: String
 )
-
-data class MediaOverlayState(
-    val lightboxNoteId: String? = null,
-    val lightboxImages: List<String> = emptyList(),
-    val lightboxInitialIndex: Int = 0,
-    val annotateRequest: ImageAnnotateRequest? = null,
-    val showQuickVoice: Boolean = false,
-    val quickVoiceTargetNoteId: String? = null
-)

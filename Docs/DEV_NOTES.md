@@ -289,7 +289,7 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
 4. **独立 `PaperBackgroundLayer.kt` 与 `Stage1VerificationPages.kt` 退场**：
    - 将宣纸底纹与自定义背景图（`cover` / `contain` / `repeat`、遮罩、缩放、横纵定位、Android 12+ GPU 实时模糊）抽离至独立 `PaperBackgroundLayer.kt` 并经 `LocalSujiBackground` 全局注入，同步将 `SujiGlassSurface.kt` 压回 331 行；彻底删除临时验机沙盒 `Stage1VerificationPages.kt`，全 `ui/` 正式模块 100% 守住单文件 ≤ 450 行与单 `@Composable` ≤ 150 行红线。
 
-### 二、新增硬性工程约束规则（第 26–27 条）
+### 二、新增硬性工程约束规则（第 26–28 条）
 
 26. **JNI 契约双端逐行核对铁律**：
     - 接入任何既有 JNI 接口前必须同步核对 `suji-android/src/lib.rs` 与 `suji-core` 的真实返回 Rust 类型（`Vec<T>` / `usize` / `bool` / tagged enum），严禁凭 Kotlin 方法签名或记忆臆断 `KSerializer`。
@@ -299,3 +299,29 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
     - 严禁将 `AnimatedVisibility(expandVertically/shrinkVertically)` 直接作为 `Column(verticalArrangement = Arrangement.spacedBy(...))` 的子节点（退场缩至 `0.dp` 期间仍占槽位保留 `spacedBy` 间距，最后一帧卸载瞬间造成底边硬跳）；必须把触发行与 `AnimatedVisibility` 放入独立的零间距 `Column`，并将 `padding(top = ...)` 写进 `AnimatedVisibility` 内容体内部随裁切框一起平滑归零；
     - 严禁在前台 Compose 组合期（如 `LaunchedEffect`）直接调用 `AppCompatDelegate.setApplicationLocales(...)`（且 `AndroidManifest.xml` 须同时声明 `locale|layoutDirection`），否则将触发 Activity 重建或系统级配置重载爆闪；前台切语统一仅靠 `LocalSujiResources` 0ms 瞬切，系统级语言与 `UiModeManager.setApplicationNightMode` 均延迟至 `MainActivity.onStop()` 退后台时静默同步；
     - 悬浮球拖至底部删除靶区仅写入 `temporarilyDismissed = true` 临时隐藏，`MainActivity.onResume()` 必须同步复位 `FloatingBubbleStore.setTemporarilyDismissed(this, false)` 并前台静默拉活服务（`showBubble = false`），确保下次打开并退出素记时自动恢复浮现。
+
+---
+
+## 2026-12-05 · Stage 4B 全局语音速记、多图高清灯箱/三文件涂鸦标注与通栏宣纸长图复盘
+
+### 一、关键设计决策与排障记录
+
+1. **图片涂鸦标注「新路径落盘 + 首次真原图扁平键备份」方案**：
+   - _核查发现_：`suji-core` `AttachmentStore::save_original(name, bytes)` 会调用 `sanitize_file_name(name)` 仅取最后一个 `/` 或 `\` 后的 basename 且按 `!path.exists()` 幂等写入；同时原地覆写旧图片路径既会导致 Coil3 内存缓存陈旧，也不利于局域网增量同步识别变更，且多次标注若不沿用新文件名转存首次原图（同 Web v1.3.4 教训），二次打开将找不到原图备份。
+   - _方案_：标注保存统一先读取已有真原图（优先扁平化键 `images_<noteId>_<file>`，回退 basename 兼容 PC 端已标注图），若无则读取当前本地图字节；随后经 `repo.saveImageBytes(noteId, "png", bytes)` 生成新 UUID 路径并立即把真原图按**新路径扁平键**写入 `attachments/originals/`，预热 `EditorImageAspectCache` 后替换正文引用（保留 Markdown `alt`/HTML `width` 且不破撤销栈），零缓存陈旧并自动触发同步。
+2. **暗匣解锁态全局语音速记「先上锁再写音频与刷新」**：
+   - 独立语音速记（桌面快捷方式 `ACTION_QUICK_VOICE` / 底栏麦克风键）在 `vaultOpen` 时创建笔记后，**第一时间调用 `repo.setPrivacy(created.id, "vault")`**（位于 `saveAudioFromPath` 与 `onReloadNotes()` 之前），任意一步失败即 `purgeNote(created.id)` 清理空壳，杜绝异步事件触发列表刷新时语音笔记短暂暴露于公开首页。
+3. **Kotlin 2.1 语言版本与全 API 兼容**：
+   - `PosterModelAndParser.kt` 初版在 `?.let { ...; continue }` 中使用了 Kotlin 2.2 的 non-local `break/continue in inline lambdas`，改为标准 `if (match != null) { ...; continue }` 后全量 0 警告编译通过；
+   - 标注文字描边反色改用纯 Kotlin Rec.709 相对亮度 `AnnotatorSpec.isLightColor(argb)`，避开 `android.graphics.Color.luminance(int)` API 限制并实现 JVM 单测覆盖。
+4. **体量红线与职责拆分**：
+   - 全局媒体状态抽离至 `ui/state/MediaOverlayStateHolder.kt`（238 行），保持 `AppSessionViewModel.kt` 445 行 `≤ 450`；
+   - 涂鸦标注严格拆为 3 文件（`ImageAnnotatorModel.kt` 396 行 / `ImageAnnotatorCanvas.kt` 369 行 / `ImageAnnotatorOverlay.kt` 365 行），通用 API 29+ `MediaStore` 直存 `Pictures/素记/` 与 `FileProvider` 分享抽至 `SujiMediaExporter.kt`（113 行）供灯箱与长图复用；
+   - 通栏宣纸长图拆为 `PosterModelAndParser.kt`（348 行）、`PosterBitmapRenderer.kt`（324 行）、`PosterCanvasDecorations.kt`（236 行）、`PosterExportSheet.kt`（241 行）、`PosterSheetChrome.kt`（254 行）、`PosterCustomizePanel.kt`（159 行）；编辑器媒体回调抽至 `EditorMediaBindings.kt`（96 行），`NoteEditorScreen.kt` 收敛至 391 行；全 `ui/` 零文件超 450 行、Stage 4B 零 `@Composable` 超 150 行。
+
+### 二、新增硬性工程约束规则（第 29–30 条）
+
+29. **媒体标注不可变路径与真原图跟随铁律**：
+    - 图片涂鸦标注保存与「恢复原图」必须通过 `saveImageBytes` 落盘为新附件路径并替换正文引用（同步预热 `EditorImageAspectCache`），严禁原地覆写旧文件；每次保存前须先尝试读取历史真原图再按新路径扁平键（无 `/`、`\` 避免 `sanitize_file_name` 跨笔记同名覆盖）转存备份，读取时兼容 PC 端 basename 回退。
+30. **根级媒体浮层层级、滑返互斥与暗匣先锁铁律**：
+    - 全局录音灵动条、多图灯箱、涂鸦标注与长图海报统一挂载在 `SujiAppShell` 根 `hazeSource(overlayHaze)` **外部兄弟层**且位于 `SujiGlobalToast` **之下**（保证全屏浮层内保存/取消 Toast 仍清晰可见）；任一媒体/录音浮层激活期间必须禁用暗匣与所有子页的 `SujiSwipeBackContainer`，画布与音频进度条同时在 `PointerEventPass.Main` 消费触摸事件；暗匣态新建独立语音笔记必须先完成 `setPrivacy("vault")` 再写入音频与触发列表刷新，失败即彻底清理空壳。

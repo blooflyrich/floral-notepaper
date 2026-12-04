@@ -1,9 +1,6 @@
 package com.suji.notes.ui.editor
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
@@ -41,7 +38,6 @@ import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
-import kotlinx.coroutines.launch
 
 private class EditorOverlayFlags {
     var moreMenu by mutableStateOf(false)
@@ -50,7 +46,6 @@ private class EditorOverlayFlags {
     var insertLink by mutableStateOf(false)
     var tagEditing by mutableStateOf(false)
     var selectedImageKey by mutableStateOf<String?>(null)
-    var lightboxImageSrc by mutableStateOf<String?>(null)
     var mdSlash by mutableStateOf<SlashTrigger?>(null)
     var plainSlash by mutableStateOf<Pair<String, SlashTrigger>?>(null)
 
@@ -60,7 +55,6 @@ private class EditorOverlayFlags {
     }
 
     fun consumeBackStep(): Boolean = when {
-        lightboxImageSrc != null -> { lightboxImageSrc = null; true }
         insertLink -> { insertLink = false; true }
         moveCategory -> { moveCategory = false; true }
         privacySheet -> { privacySheet = false; true }
@@ -130,23 +124,7 @@ fun NoteEditorScreen(
         onDispose { controller.flushBeforeExit() }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        uiScope.launch {
-            val loaded = EditorMediaIo.readImageUriBytes(context, uri)
-            if (loaded != null) controller.insertImageBytes(loaded.first, loaded.second)
-            else vm.showToast("无法读取所选图片或文件超过 20 MB")
-        }
-    }
-    val pickImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-    val pasteImage = {
-        uiScope.launch {
-            val loaded = EditorMediaIo.readClipboardImageBytes(context)
-            if (loaded != null) controller.insertImageBytes(loaded.first, loaded.second)
-            else vm.showToast("剪贴板中未检测到图片")
-        }
-        Unit
-    }
+    val media = rememberEditorMediaActions(controller, vm, uiScope, ::clearAndDismiss)
     val activeSlash = if (controller.isPlain) flags.plainSlash?.second else flags.mdSlash
     val slashItems = remember(activeSlash, controller.isPlain, slashUsage) {
         if (activeSlash == null) emptyList()
@@ -171,7 +149,9 @@ fun NoteEditorScreen(
             bgHaze = bgHaze,
             dockHaze = dockHaze,
             dismissSignal = dismissOverlaysSignal,
-            onPasteClipboardImage = pasteImage,
+            onPasteClipboardImage = media.pasteImage,
+            onPreviewImageFullscreen = media.openLightbox,
+            onAnnotateImage = media.openAnnotator,
             onClearDismiss = ::clearAndDismiss,
             onLeave = ::leaveEditor,
             onCloseToHome = onCloseToHome
@@ -191,23 +171,23 @@ fun NoteEditorScreen(
             privacySheetOpen = flags.privacySheet,
             moveCategoryOpen = flags.moveCategory,
             insertLinkOpen = flags.insertLink,
-            lightboxImageSrc = flags.lightboxImageSrc,
             onDismissMore = { flags.moreMenu = false },
             onDismissPrivacy = { flags.privacySheet = false },
             onDismissMoveCategory = { flags.moveCategory = false },
             onDismissInsertLink = { flags.insertLink = false },
-            onDismissLightbox = { flags.lightboxImageSrc = null },
             onDismissSlash = { flags.mdSlash = null; flags.plainSlash = null },
             onSelectSlash = { item ->
                 val sc = if (controller.isPlain) SlashCommandScope.PLAIN else SlashCommandScope.MARKDOWN
                 slashUsage = SlashUsageStore.record(context, sc, item.id, slashUsage)
-                executeSlashItem(item, controller, flags, pickImage, pasteImage, vm::requestQuickVoice)
+                executeSlashItem(item, controller, flags, media.pickImage, media.pasteImage, media.recordVoice)
             },
             onOpenMoveCategory = { clearAndDismiss(); flags.moveCategory = true },
             onOpenInsertLink = { flags.insertLink = true },
+            onOpenPoster = media.openPoster,
+            onRecordVoice = media.recordVoice,
             onEnterEditAtEnd = { clearAndDismiss(); controller.switchMarkdownMode(MarkdownViewMode.EDIT, focusAtEnd = true) },
-            onPickImage = pickImage,
-            onPasteImage = pasteImage,
+            onPickImage = media.pickImage,
+            onPasteImage = media.pasteImage,
             onImeDone = {
                 clearAndDismiss(clearInput = true)
                 controller.saveNowAsync(manual = false)
@@ -235,6 +215,8 @@ private fun NoteEditorMainCanvas(
     dockHaze: HazeState,
     dismissSignal: Int,
     onPasteClipboardImage: () -> Unit,
+    onPreviewImageFullscreen: (String) -> Unit,
+    onAnnotateImage: (String) -> Unit,
     onClearDismiss: (Boolean) -> Unit,
     onLeave: () -> Unit,
     onCloseToHome: () -> Unit
@@ -348,7 +330,8 @@ private fun NoteEditorMainCanvas(
                         tagBarEditing = flags.tagEditing,
                         selectedImageKey = flags.selectedImageKey,
                         onSelectImageKey = { flags.selectedImageKey = it },
-                        onPreviewImageFullscreen = { flags.lightboxImageSrc = it },
+                        onPreviewImageFullscreen = onPreviewImageFullscreen,
+                        onAnnotateImage = onAnnotateImage,
                         onMdSlashTrigger = { flags.mdSlash = it },
                         onPlainSlashTrigger = { bId, t -> flags.plainSlash = if (bId != null && t != null) bId to t else null },
                         modifier = Modifier.fillMaxSize()

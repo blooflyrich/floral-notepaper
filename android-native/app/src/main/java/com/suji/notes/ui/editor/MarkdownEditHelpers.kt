@@ -161,8 +161,22 @@ object MarkdownEditHelpers {
         val text = value.text
         val pos = value.selection.max.coerceIn(0, text.length)
         val prefix = if (pos > 0 && text[pos - 1] != '\n') "\n" else ""
-        val suffix = if (pos < text.length && text[pos] != '\n') "\n" else "\n"
-        val inserted = "$prefix$snippet$suffix"
+        val inserted = "$prefix$snippet\n"
+        val nextText = text.substring(0, pos) + inserted + text.substring(pos)
+        return TextFieldValue(text = nextText, selection = TextRange(pos + inserted.length))
+    }
+
+    fun insertAudioMarkdown(
+        value: TextFieldValue,
+        relativePath: String,
+        appendAtEnd: Boolean = false
+    ): TextFieldValue {
+        val safe = relativePath.trim().replace("\"", "&quot;")
+        val snippet = """<audio src="$safe" controls></audio>"""
+        val text = value.text
+        val pos = if (appendAtEnd) text.length else value.selection.max.coerceIn(0, text.length)
+        val prefix = if (pos > 0 && text[pos - 1] != '\n') "\n" else ""
+        val inserted = "$prefix$snippet\n"
         val nextText = text.substring(0, pos) + inserted + text.substring(pos)
         return TextFieldValue(text = nextText, selection = TextRange(pos + inserted.length))
     }

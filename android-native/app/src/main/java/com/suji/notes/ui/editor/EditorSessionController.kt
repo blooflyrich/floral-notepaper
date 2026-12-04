@@ -13,6 +13,7 @@ import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class MarkdownViewMode { EDIT, PREVIEW }
 
@@ -381,6 +382,40 @@ class EditorSessionController(
                     persistence.saveNow(manual = false)
                 }
                 .onFailure { onToast("插入图片失败：${it.message}") }
+        }
+    }
+
+    suspend fun insertAudioFromTempFile(tempFile: File, appendedToast: String, failedToast: String, appendAtEnd: Boolean = false) {
+        val id = persistence.ensureMaterialized() ?: return
+        repo.saveAudioFromPath(id, tempFile.absolutePath)
+            .onSuccess { relPath ->
+                if (isPlain) {
+                    val (updated, focusId) = PlainBlockOps.insertBlockAfter(plainBlocks, activePlainBlockId, PlainBlock.Audio(src = relPath))
+                    updatePlainBlocks(updated)
+                    requestPlainFocus(focusId, 0)
+                } else {
+                    val next = MarkdownEditHelpers.insertAudioMarkdown(markdownValue, relPath, appendAtEnd = appendAtEnd)
+                    onMarkdownChange(next, forceSnapshot = true)
+                }
+                persistence.saveNow(manual = false)
+                onToast(appendedToast)
+            }
+            .onFailure { onToast("$failedToast：${it.message.orEmpty()}") }
+    }
+
+    fun replaceImageReference(oldRef: String, newRef: String) {
+        if (oldRef.isBlank() || newRef.isBlank() || oldRef == newRef) return
+        if (isPlain) {
+            var changed = false
+            val updated = plainBlocks.map { blk ->
+                if (blk is PlainBlock.Image && blk.src == oldRef) { changed = true; blk.copy(src = newRef) } else blk
+            }
+            if (changed) { updatePlainBlocks(updated); persistence.saveNow(manual = false) }
+        } else if (markdownValue.text.contains(oldRef)) {
+            val nextText = markdownValue.text.replace(oldRef, newRef)
+            val caret = markdownValue.selection.max.coerceIn(0, nextText.length)
+            onMarkdownChange(TextFieldValue(nextText, TextRange(caret)), forceSnapshot = true)
+            persistence.saveNow(manual = false)
         }
     }
 

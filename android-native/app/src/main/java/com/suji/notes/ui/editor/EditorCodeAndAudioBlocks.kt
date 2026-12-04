@@ -3,18 +3,18 @@ package com.suji.notes.ui.editor
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Pause
@@ -37,7 +36,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,17 +43,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import coil3.compose.AsyncImage
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.theme.LocalSujiColors
@@ -151,7 +144,7 @@ fun CodeBlockCard(
     }
 }
 
-private object EditorAudioCoordinator {
+internal object EditorAudioCoordinator {
     var activeStop: (() -> Unit)? = null
     fun claim(stopCurrent: () -> Unit) {
         if (activeStop !== stopCurrent) activeStop?.invoke()
@@ -160,10 +153,14 @@ private object EditorAudioCoordinator {
     fun release(stopCurrent: () -> Unit) {
         if (activeStop === stopCurrent) activeStop = null
     }
+    fun stopAny() {
+        activeStop?.invoke()
+        activeStop = null
+    }
 }
 
 /**
- * 极简清透宣纸语音条（支持播放/暂停、进度拖拽、真实时长显示、多条音频互斥暂停）。
+ * 极简清透宣纸语音条（支持后台预读真实时长、播放/暂停、防误滑返进度拖拽、多条音频互斥暂停）。
  */
 @Composable
 fun InlineAudioCard(
@@ -193,6 +190,12 @@ fun InlineAudioCard(
             EditorAudioCoordinator.release(stopCallback)
             stopAndRelease()
         }
+    }
+
+    LaunchedEffect(file.absolutePath) {
+        if (durationMs > 0 || !file.isFile) return@LaunchedEffect
+        val probed = probeAudioDurationMs(file)
+        if (probed > 0 && durationMs <= 0) durationMs = probed
     }
 
     LaunchedEffect(playing) {
@@ -255,25 +258,41 @@ fun InlineAudioCard(
         ) {
             Icon(
                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playing) "暂停语音" else "播放语音",
+                contentDescription = if (playing) sujiString(R.string.tr_voice_pause) else sujiString(R.string.tr_voice_play),
                 tint = colors.onAccent,
                 modifier = Modifier.size(18.dp)
             )
         }
-        Slider(
-            value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
-            onValueChange = { frac ->
-                val target = (frac * durationMs).roundToInt()
-                positionMs = target
-                runCatching { playerHolder[0]?.seekTo(target) }
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = colors.accent,
-                activeTrackColor = colors.accent,
-                inactiveTrackColor = colors.accent.copy(alpha = 0.22f)
-            ),
-            modifier = Modifier.weight(1f).height(28.dp)
-        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            event.changes.forEach { if (it.pressed) it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Slider(
+                value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                onValueChange = { frac ->
+                    val target = (frac * durationMs).roundToInt()
+                    positionMs = target
+                    runCatching { playerHolder[0]?.seekTo(target) }
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = colors.accent,
+                    activeTrackColor = colors.accent,
+                    inactiveTrackColor = colors.accent.copy(alpha = 0.22f)
+                ),
+                modifier = Modifier.fillMaxWidth().height(28.dp)
+            )
+        }
         Text(
             text = "${formatAudioMs(positionMs)}/${formatAudioMs(durationMs)}",
             fontFamily = FontFamily.Monospace,
@@ -283,74 +302,25 @@ fun InlineAudioCard(
             softWrap = false
         )
         if (onDelete != null) {
-            EditorTinyIconChip(Icons.Rounded.DeleteOutline, "删除录音", tint = colors.danger, onClick = onDelete)
+            EditorTinyIconChip(Icons.Rounded.DeleteOutline, sujiString(R.string.tr_voice_delete_audio), tint = colors.danger, onClick = onDelete)
         }
     }
 }
+
+private suspend fun probeAudioDurationMs(file: File): Int =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrDefault(0)
+    }
 
 private fun formatAudioMs(ms: Int): String {
     val sec = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(sec / 60, sec % 60)
-}
-
-/** 轻量高清大图查看弹窗（双指缩放 1×~4× + 双击复位，Stage 4 将升级多图画廊与标注画布）。 */
-@Composable
-fun NoteImageLightboxDialog(
-    src: String?,
-    resolveMediaFile: (String) -> File,
-    onDismiss: () -> Unit
-) {
-    if (src.isNullOrBlank()) return
-    val model: Any = remember(src) {
-        if (src.startsWith("http://", true) || src.startsWith("https://", true)) src else resolveMediaFile(src)
-    }
-    var scale by remember(src) { mutableFloatStateOf(1f) }
-    var offsetX by remember(src) { mutableFloatStateOf(0f) }
-    var offsetY by remember(src) { mutableFloatStateOf(0f) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
-                .pointerInput(src) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else scale = 2.4f
-                        },
-                        onTap = { onDismiss() }
-                    )
-                }
-                .pointerInput(src) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                        scale = nextScale
-                        if (nextScale <= 1.02f) { offsetX = 0f; offsetY = 0f }
-                        else { offsetX += pan.x; offsetY += pan.y }
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            AsyncImage(
-                model = model,
-                contentDescription = "图片大图预览",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY
-                }
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 42.dp, end = 18.dp)
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.18f))
-                    .clickable(onClick = onDismiss),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Close, "关闭大图", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-        }
-    }
 }
