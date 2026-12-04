@@ -1165,6 +1165,13 @@ pub fn setup_desktop(app: &mut App) -> Result<(), Box<dyn Error>> {
 }
 
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Focused(true)) {
+        if let Some(rt) = window.app_handle().try_state::<crate::sync_app::SyncRuntime>() {
+            rt.notify_foreground_or_network_resume("foreground");
+        }
+        return;
+    }
+
     if matches!(event, WindowEvent::Destroyed) {
         if let Some(note_id) = window.label().strip_prefix("tile-") {
             let _ = window

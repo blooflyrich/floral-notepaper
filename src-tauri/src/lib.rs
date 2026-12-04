@@ -615,6 +615,22 @@ fn sync_set_debounce(
     runtime.update_debounce(ms)
 }
 
+#[tauri::command]
+fn sync_set_fallback_poll(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    secs: u64,
+) -> Result<u64, String> {
+    runtime.update_fallback_poll_secs(secs)
+}
+
+#[tauri::command]
+fn sync_notify_resume(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+    reason: Option<String>,
+) -> bool {
+    runtime.notify_foreground_or_network_resume(reason.as_deref().unwrap_or("foreground"))
+}
+
 /// 手动触发一轮同步并**返回结果**：前端据此显示「成功/无对端/失败原因」，
 /// 不再像旧版那样点了只弹「已触发一轮同步」、实际结果只躺在日志里。
 #[tauri::command]
@@ -746,6 +762,14 @@ fn diagnostics_report(app: AppHandle) -> String {
         let s = rt.get_settings();
         extra.push_str(&format!("同步开关: {}\n", s.enabled));
         extra.push_str(&format!("去抖(ms): {}\n", s.debounce_ms));
+        extra.push_str(&format!(
+            "低频兜底: {}\n",
+            if s.fallback_poll_secs == 0 {
+                "关闭（纯事件驱动）".to_string()
+            } else {
+                format!("每 {} 秒", s.fallback_poll_secs)
+            }
+        ));
         extra.push_str("局域网端口: UDP 17320 / TCP 17321（入站）\n");
         extra.push_str("若长期搜不到设备: 请检查 Windows 防火墙是否已放行上述端口入站\n");
         extra.push_str(&format!("已自动连接: {}\n", rt.is_paired()));
@@ -1136,6 +1160,8 @@ pub fn run() {
             sync_get_settings,
             sync_set_enabled,
             sync_set_debounce,
+            sync_set_fallback_poll,
+            sync_notify_resume,
             sync_trigger,
             sync_generate_pair_code,
             sync_pair,
@@ -1362,6 +1388,8 @@ pub fn run() {
             sync_get_settings,
             sync_set_enabled,
             sync_set_debounce,
+            sync_set_fallback_poll,
+            sync_notify_resume,
             sync_trigger,
             sync_generate_pair_code,
             sync_pair,

@@ -238,8 +238,45 @@ pub struct UdpDiscovery {
     /// 最近发现过的对端 IP（用于单播探测穿透广播受限网络或 VPN）。
     peer_hints: Arc<Mutex<Vec<Ipv4Addr>>>,
     peer_hints_path: Option<PathBuf>,
+    tx_sock: Arc<Mutex<Option<Arc<tokio::net::UdpSocket>>>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     running: Arc<std::sync::atomic::AtomicBool>,
+}
+
+async fn send_discovery_probe(
+    tx_sock: &tokio::net::UdpSocket,
+    device_id: &str,
+    tcp_port: u16,
+    peer_hints: &Arc<Mutex<Vec<Ipv4Addr>>>,
+) {
+    let limited_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), DISCOVERY_PORT);
+    let msg = encode_discovery(device_id, tcp_port);
+    let payload = msg.as_bytes();
+
+    // 1. 通用受限广播兜底（无 TUN 时即可命中）
+    let _ = tx_sock.send_to(payload, limited_target).await;
+
+    // 2. 向本机所有局域网 IPv4 接口的定向子网广播地址发包，绕开 VPN/TUN 默认路由
+    let interfaces = local_lan_broadcast_interfaces();
+    let mut sent_bcasts = BTreeSet::new();
+    for (local_ip, bcast_ip) in &interfaces {
+        if sent_bcasts.insert(*bcast_ip) {
+            let subnet_target = SocketAddr::new(IpAddr::V4(*bcast_ip), DISCOVERY_PORT);
+            let _ = tx_sock.send_to(payload, subnet_target).await;
+        }
+        // Windows 下在 Mihomo/Clash TUN 存在时，按接口绑定源 IP 发送广播更可靠。
+        #[cfg(target_os = "windows")]
+        send_via_interface(*local_ip, *bcast_ip, payload);
+        #[cfg(not(target_os = "windows"))]
+        let _ = local_ip;
+    }
+
+    // 3. 向历史已发现的对端 IP 发单播探测，穿透广播过滤或省电休眠
+    let hints: Vec<Ipv4Addr> = peer_hints.lock().map(|g| g.clone()).unwrap_or_default();
+    for hint_ip in hints {
+        let target = SocketAddr::new(IpAddr::V4(hint_ip), DISCOVERY_PORT);
+        let _ = tx_sock.send_to(payload, target).await;
+    }
 }
 
 impl UdpDiscovery {
@@ -250,6 +287,7 @@ impl UdpDiscovery {
             peers: Arc::new(Mutex::new(BTreeMap::new())),
             peer_hints: Arc::new(Mutex::new(Vec::new())),
             peer_hints_path: None,
+            tx_sock: Arc::new(Mutex::new(None)),
             tasks: Mutex::new(Vec::new()),
             running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -286,6 +324,9 @@ impl UdpDiscovery {
             tokio::net::UdpSocket::from_std(std_sock)
                 .map_err(|e| TransportError::new("bind", e.to_string()))?,
         );
+        if let Ok(mut slot) = self.tx_sock.lock() {
+            *slot = Some(tx_sock.clone());
+        }
 
         let device_id = self.device_id.clone();
         let tcp_port = self.tcp_port;
@@ -358,36 +399,8 @@ impl UdpDiscovery {
         let running_tx = running.clone();
         let tx_hints = self.peer_hints.clone();
         let tx_task = tokio::spawn(async move {
-            let limited_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), DISCOVERY_PORT);
             while running_tx.load(std::sync::atomic::Ordering::SeqCst) {
-                let msg = encode_discovery(&tx_device, tcp_port);
-                let payload = msg.as_bytes();
-
-                // 1. 通用受限广播兜底（无 TUN 时即可命中）
-                let _ = tx_sock.send_to(payload, limited_target).await;
-
-                // 2. 向本机所有局域网 IPv4 接口的定向子网广播地址发包，绕开 VPN/TUN 默认路由
-                let interfaces = local_lan_broadcast_interfaces();
-                let mut sent_bcasts = BTreeSet::new();
-                for (local_ip, bcast_ip) in &interfaces {
-                    if sent_bcasts.insert(*bcast_ip) {
-                        let subnet_target = SocketAddr::new(IpAddr::V4(*bcast_ip), DISCOVERY_PORT);
-                        let _ = tx_sock.send_to(payload, subnet_target).await;
-                    }
-                    // Windows 下在 Mihomo/Clash TUN 存在时，按接口绑定源 IP 发送广播更可靠。
-                    #[cfg(target_os = "windows")]
-                    send_via_interface(*local_ip, *bcast_ip, payload);
-                    #[cfg(not(target_os = "windows"))]
-                    let _ = local_ip;
-                }
-
-                // 3. 向历史已发现的对端 IP 发单播探测，穿透广播过滤或省电休眠
-                let hints: Vec<Ipv4Addr> = tx_hints.lock().unwrap().clone();
-                for hint_ip in hints {
-                    let target = SocketAddr::new(IpAddr::V4(hint_ip), DISCOVERY_PORT);
-                    let _ = tx_sock.send_to(payload, target).await;
-                }
-
+                send_discovery_probe(&tx_sock, &tx_device, tcp_port, &tx_hints).await;
                 tokio::time::sleep(BROADCAST_INTERVAL).await;
             }
         });
@@ -396,6 +409,17 @@ impl UdpDiscovery {
         tasks.push(recv_task);
         tasks.push(tx_task);
         Ok(())
+    }
+
+    /// 立即向局域网广播与历史对端单播一次发现探测（用于切回前台或 WiFi 重连后快速刷新在线列表）。
+    pub async fn probe_once(&self) {
+        if !self.running.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let sock = self.tx_sock.lock().ok().and_then(|g| g.clone());
+        if let Some(sock) = sock {
+            send_discovery_probe(&sock, &self.device_id, self.tcp_port, &self.peer_hints).await;
+        }
     }
 
     /// 按来源 IP 查找最近发现的对端设备 ID（供被动入站端优先选择对应 PSK）。
@@ -411,6 +435,9 @@ impl UdpDiscovery {
     /// 停止广播与接收循环。同步总开关关闭时调用，确保无任何局域网收发。
     pub async fn stop_loops(&self) {
         self.running.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut slot) = self.tx_sock.lock() {
+            *slot = None;
+        }
         let handles: Vec<_> = self.tasks.lock().unwrap().drain(..).collect();
         for h in handles {
             h.abort();

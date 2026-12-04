@@ -45,6 +45,11 @@ impl LanTransport {
         self.discovery.stop_loops().await;
     }
 
+    /// 立即发送一轮局域网广播 + 历史对端单播探测（用于前台唤醒或 WiFi 恢复后加速发现）。
+    pub async fn probe_once(&self) {
+        self.discovery.probe_once().await;
+    }
+
     /// 按入站来源 IP 反查局域网发现缓存中的对端设备 ID。
     pub fn peer_id_by_ip(&self, ip: std::net::IpAddr) -> Option<String> {
         self.discovery.peer_id_by_ip(ip)

@@ -112,6 +112,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     private var toastJob: Job? = null
     private var reloadJob: Job? = null
     private var searchJob: Job? = null
+    @Volatile private var syncBooted: Boolean = false
     private var pendingShortcutAction: String? = null
     private var pendingEnableOverlay: Boolean = false
     private var editorSessionSeq: Long = 0L
@@ -191,6 +192,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             launch(Dispatchers.IO) {
                 delay(180L)
                 repo.startSyncAsync()
+                syncBooted = true
                 sync.refreshAll()
             }
         }
@@ -429,6 +431,9 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             toggleFloatingBubble(true)
         }
     }
+
+    fun onAppResumed() { if (syncBooted) sync.onForegroundResumed() }
+    fun onWifiRecovered() { if (syncBooted) sync.onWifiRecovered() }
 
     private fun persistConfig(transform: (AppConfig) -> AppConfig) {
         viewModelScope.launch {

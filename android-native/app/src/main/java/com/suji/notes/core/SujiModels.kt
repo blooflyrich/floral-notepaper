@@ -121,6 +121,7 @@ data class AppConfig(
 data class SyncSettings(
     val enabled: Boolean = true,
     val debounceMs: Long = 1500,
+    val fallbackPollSecs: Long = 0,
     val pairCode: String? = null
 )
 

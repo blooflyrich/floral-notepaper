@@ -1,9 +1,11 @@
 package com.suji.notes
 
 import com.suji.notes.core.NoteMetadata
+import com.suji.notes.core.SyncSettings
 import com.suji.notes.ui.settings.SettingsSystemHelper
 import com.suji.notes.ui.settings.UpdateCheckResult
 import com.suji.notes.ui.trash.TrashPrivacyFilter
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -124,5 +126,23 @@ class Stage4ASettingsTrashAboutTests {
         assertEquals("1.50 MB", SettingsSystemHelper.formatByteSize(1_572_864L))
         assertEquals("1093040272", SettingsSystemHelper.QQ_COMMUNITY_GROUP_ID)
         assertEquals("blooflyrich/suji", SettingsSystemHelper.GITHUB_REPO)
+    }
+
+    @Test
+    fun syncSettingsDecodesEventDrivenDefaultAndFallbackPollSecs() {
+        val json = Json { ignoreUnknownKeys = true }
+        val legacy = json.decodeFromString(
+            SyncSettings.serializer(),
+            """{"enabled":true,"debounceMs":1500}"""
+        )
+        assertTrue(legacy.enabled)
+        assertEquals(1500L, legacy.debounceMs)
+        assertEquals(0L, legacy.fallbackPollSecs)
+
+        val withFallback = json.decodeFromString(
+            SyncSettings.serializer(),
+            """{"enabled":true,"debounceMs":2000,"fallbackPollSecs":300}"""
+        )
+        assertEquals(300L, withFallback.fallbackPollSecs)
     }
 }

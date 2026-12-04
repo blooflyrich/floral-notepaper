@@ -140,13 +140,25 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         &self.diag
     }
 
-    /// 跑一轮同步（桌面启动 / 变更后去抖 / 新设备上线 / 移动端打开 App 时调用）。
+    /// 跑一轮同步（手动点击「立即同步」或测试调用：输出完整步骤诊断日志）。
     pub async fn run_round(&self) -> SyncResult {
+        self.run_round_inner(true).await
+    }
+
+    /// 跑一轮静默自动同步（冷启动 / 本地变更防抖 / 切回前台 / WiFi 恢复 / 低频兜底）：
+    /// 正常无变更或 `NoPeer` 时零日志输出，仅在有实际笔记/附件传输、自愈修复或警告/错误时落日志。
+    pub async fn run_round_quiet(&self) -> SyncResult {
+        self.run_round_inner(false).await
+    }
+
+    async fn run_round_inner(&self, verbose: bool) -> SyncResult {
         // 阶段 4（并发锁前置）：抢不到锁 → 跳过，绝不排队或并发跑两轮。
         let _lock = match self.round_lock.try_lock() {
             Ok(g) => g,
             Err(_) => {
-                self.diag.log(SyncPhase::Lock, "info", "上一轮未结束，跳过本次触发");
+                if verbose {
+                    self.diag.log(SyncPhase::Lock, "info", "上一轮未结束，跳过本次触发");
+                }
                 return SyncResult::Skipped {
                     reason: "上一轮同步仍在进行".into(),
                 };
@@ -155,11 +167,15 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
 
         // 同步总开关：关闭后完全不联网、不广播、不监听。
         if !self.settings().enabled {
-            self.diag.log(SyncPhase::Idle, "info", "同步总开关关闭，本轮不联网");
+            if verbose {
+                self.diag.log(SyncPhase::Idle, "info", "同步总开关关闭，本轮不联网");
+            }
             return SyncResult::Disabled;
         }
 
-        self.diag.log(SyncPhase::SelfHeal, "info", "开始一轮同步");
+        if verbose {
+            self.diag.log(SyncPhase::SelfHeal, "info", "开始一轮同步");
+        }
 
         // ---------- 阶段 1：同步前自愈 ----------
         let mut local = match self.data.load_state().await {
@@ -180,12 +196,14 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 "warn",
                 format!("自愈修复 {} 处: {}", fixes.len(), fixes.join("; ")),
             );
-        } else {
+        } else if verbose {
             self.diag.log(SyncPhase::SelfHeal, "info", "本机状态健康，无需修复");
         }
 
         // ---------- 阶段 2：连接与交换 ----------
-        self.diag.log(SyncPhase::Connect, "info", "开始发现对端");
+        if verbose {
+            self.diag.log(SyncPhase::Connect, "info", "开始发现对端");
+        }
         let peers = match tokio::time::timeout(STAGE_TIMEOUT, self.transport.discover()).await {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => return self.fail(SyncPhase::Connect, &e),
@@ -201,7 +219,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             .filter(|p| p.device_id != local_id && !p.device_id.is_empty())
             .collect();
         if non_self_peers.is_empty() {
-            self.diag.log(SyncPhase::Connect, "info", "未发现对端，本轮结束（离线可用）");
+            if verbose {
+                self.diag.log(SyncPhase::Connect, "info", "未发现对端，本轮结束（离线可用）");
+            }
             return SyncResult::NoPeer;
         }
         let mut candidate_peers: Vec<Peer> = if let Some(pairings) = &self.pairings {
@@ -217,11 +237,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         candidate_peers.retain(|p| seen_peer_ids.insert(p.device_id.clone()));
 
         if candidate_peers.is_empty() {
-            self.diag.log(
-                SyncPhase::Connect,
-                "info",
-                "发现局域网设备但均未配对，已拦截（请在设置中用 6 位配对码完成首次配对）",
-            );
+            if verbose {
+                self.diag.log(
+                    SyncPhase::Connect,
+                    "info",
+                    "发现局域网设备但均未配对，已拦截（请在设置中用 6 位配对码完成首次配对）",
+                );
+            }
             return SyncResult::NotTrusted {
                 reason: "发现局域网设备但尚未配对，请在设置中使用 6 位配对码完成首次配对".into(),
             };
@@ -230,11 +252,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         // 单对端保持原有精确返回语义（兼容全部单测与双设备场景）。
         if candidate_peers.len() == 1 {
             let peer = &candidate_peers[0];
-            self.diag.log(
-                SyncPhase::Connect,
-                "info",
-                format!("发现已配对设备 {} ({})", peer.device_id, peer.addr()),
-            );
+            if verbose {
+                self.diag.log(
+                    SyncPhase::Connect,
+                    "info",
+                    format!("发现已配对设备 {} ({})", peer.device_id, peer.addr()),
+                );
+            }
             let mut channel = match tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 self.transport.connect(peer),
@@ -247,7 +271,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "连接对端超时"))
                 }
             };
-            return self.run_protocol_initiator(&mut *channel, peer, local).await;
+            return self
+                .run_protocol_initiator(&mut *channel, peer, local, verbose)
+                .await;
         }
 
         // v1.5.5 多设备网格同步：局域网存在 2 台以上在线已配对设备时，依次与每台对端同步，
@@ -280,17 +306,19 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 reloaded
             };
 
-            self.diag.log(
-                SyncPhase::Connect,
-                "info",
-                format!(
-                    "发现已配对设备 ({}/{}) {} ({})",
-                    idx + 1,
-                    candidate_peers.len(),
-                    peer.device_id,
-                    peer.addr()
-                ),
-            );
+            if verbose {
+                self.diag.log(
+                    SyncPhase::Connect,
+                    "info",
+                    format!(
+                        "发现已配对设备 ({}/{}) {} ({})",
+                        idx + 1,
+                        candidate_peers.len(),
+                        peer.device_id,
+                        peer.addr()
+                    ),
+                );
+            }
             let mut channel = match tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 self.transport.connect(peer),
@@ -310,7 +338,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     continue;
                 }
             };
-            match self.run_protocol_initiator(&mut *channel, peer, round_local).await {
+            match self
+                .run_protocol_initiator(&mut *channel, peer, round_local, verbose)
+                .await
+            {
                 SyncResult::Completed {
                     pushed,
                     pulled,
@@ -375,7 +406,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 return self.fail(SyncPhase::SelfHeal, &e);
             }
         }
-        self.run_protocol_initiator(channel, peer, local).await
+        self.run_protocol_initiator(channel, peer, local, true)
+            .await
     }
 
     async fn run_protocol_initiator(
@@ -383,6 +415,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         channel: &mut dyn crate::transport::channel::Channel,
         peer: &Peer,
         local: SyncState,
+        verbose: bool,
     ) -> SyncResult {
         let local_id = local.device_id.clone();
 
@@ -517,17 +550,21 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 )
             }
         };
-        self.diag.log(
-            SyncPhase::Merge,
-            "info",
-            format!(
-                "diff: push={} pull={} merge={} 一致={}",
-                diff.to_push.len(),
-                diff.to_pull.len(),
-                diff.needs_merge.len(),
-                diff.in_sync.len()
-            ),
-        );
+        let has_note_diff =
+            !diff.to_push.is_empty() || !diff.to_pull.is_empty() || !diff.needs_merge.is_empty();
+        if verbose || has_note_diff {
+            self.diag.log(
+                SyncPhase::Merge,
+                "info",
+                format!(
+                    "diff: push={} pull={} merge={} 一致={}",
+                    diff.to_push.len(),
+                    diff.to_pull.len(),
+                    diff.needs_merge.len(),
+                    diff.in_sync.len()
+                ),
+            );
+        }
 
         // ---------- 阶段 3b：媒体附件清单交换与字节补齐 ----------
         // 放在正文合并之后、写保护之前：附件清单不进状态表，落盘也不改
@@ -609,7 +646,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 .await;
             return SyncResult::Aborted { reason };
         }
-        self.diag.log(SyncPhase::WriteGuard, "info", "写保护复核通过");
+        if verbose {
+            self.diag.log(SyncPhase::WriteGuard, "info", "写保护复核通过");
+        }
 
         // ---------- 阶段 6：合并落盘与收尾 ----------
         let (merged, conflicts) = match self
@@ -620,6 +659,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 &local_id,
                 &remote,
                 current_local,
+                verbose,
             )
             .await
         {
@@ -631,27 +671,30 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             .await;
         let _ = channel.close().await;
 
-        self.diag.log(
-            SyncPhase::Commit,
-            "info",
-            format!(
-                "本轮完成: push={} pull={} merge={} conflict={} 附件拉={} 附件推={}",
-                my_payloads.len(),
-                remote_notes.len(),
-                merged,
-                conflicts,
-                attachments_pulled,
-                attachments_pushed
-            ),
-        );
-        SyncResult::Completed {
+        let result = SyncResult::Completed {
             pushed: my_payloads.len(),
             pulled: remote_notes.len(),
             merged,
             conflicts,
             attachments_pulled,
             attachments_pushed,
+        };
+        if verbose || result.has_effective_changes() {
+            self.diag.log(
+                SyncPhase::Commit,
+                "info",
+                format!(
+                    "本轮完成: push={} pull={} merge={} conflict={} 附件拉={} 附件推={}",
+                    my_payloads.len(),
+                    remote_notes.len(),
+                    merged,
+                    conflicts,
+                    attachments_pulled,
+                    attachments_pushed
+                ),
+            );
         }
+        result
     }
 
     /// 合并对端笔记并落盘（主动/被动端共用，v1.2.9 确定性收敛版）。
@@ -665,6 +708,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
     /// v1.2.8 的三个致命点已全部移除：两端各自用相反参数跑 merge_blocks、
     /// 每轮把本端合并结果写进 save_base 污染共同祖先、每轮 apply_local_change
     /// 无条件 rev+1 且写本机 device_id 导致必然分叉。
+    #[allow(clippy::too_many_arguments)]
     async fn commit_merge(
         &self,
         incoming: &[NotePayload],
@@ -673,6 +717,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         local_id: &str,
         remote_state: &SyncState,
         current_local: SyncState,
+        verbose: bool,
     ) -> Result<(usize, usize), SyncResult> {
         // 写前 CAS：另一条（主动/被动）会话可能已经改过状态表。
         let latest = match self.data.load_state().await {
@@ -939,16 +984,18 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             }
         }
 
-        self.diag.log(
-            SyncPhase::Commit,
-            "info",
-            format!(
-                "收敛裁决: 处理={} 合并={} 冲突={}",
-                ids.len(),
-                merged,
-                conflicts
-            ),
-        );
+        if verbose || !ids.is_empty() {
+            self.diag.log(
+                SyncPhase::Commit,
+                "info",
+                format!(
+                    "收敛裁决: 处理={} 合并={} 冲突={}",
+                    ids.len(),
+                    merged,
+                    conflicts
+                ),
+            );
+        }
 
         let my_clock = new_state.watermarks.get(local_id).copied().unwrap_or(0) + 1;
         crate::data::tombstone::advance_watermark(&mut new_state, local_id, my_clock);
@@ -1251,6 +1298,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                         &local_id,
                         &remote,
                         now,
+                        false,
                     )
                     .await
                 {
@@ -1258,21 +1306,26 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     Err(r) => return r,
                 };
                 let _ = channel.close().await;
-                self.diag.log(
-                    SyncPhase::Commit,
-                    "info",
-                    format!(
-                        "被动端完成: 合并={merged} 冲突={conflicts} 附件拉={attachments_pulled} 附件推={attachments_pushed}"
-                    ),
-                );
-                SyncResult::Completed {
+                let result = SyncResult::Completed {
                     pushed: reply_notes.len(),
                     pulled: incoming_notes.len(),
                     merged,
                     conflicts,
                     attachments_pulled,
                     attachments_pushed,
+                };
+                if result.has_effective_changes() {
+                    self.diag.log(
+                        SyncPhase::Commit,
+                        "info",
+                        format!(
+                            "被动端完成: 推={} 拉={} 合并={merged} 冲突={conflicts} 附件拉={attachments_pulled} 附件推={attachments_pushed}",
+                            reply_notes.len(),
+                            incoming_notes.len(),
+                        ),
+                    );
                 }
+                result
             }
             Envelope::Abort { reason } => SyncResult::Aborted { reason },
             other => self.fail(SyncPhase::Commit, &SyncError::new("protocol", format!("期望 CommitDone/Abort: {other:?}"))),
@@ -1955,5 +2008,59 @@ mod tests {
         ];
         let chosen = select_peer(peers, "dev-a").unwrap();
         assert_eq!(chosen.device_id, "dev-b");
+    }
+
+    #[tokio::test]
+    async fn quiet_round_writes_zero_diag_logs_on_no_peer_and_disabled() {
+        struct EmptyTransport;
+        #[async_trait]
+        impl Discovery for EmptyTransport {
+            async fn discover(&self) -> Result<Vec<Peer>, TransportError> {
+                Ok(Vec::new())
+            }
+        }
+        #[async_trait]
+        impl Connector for EmptyTransport {
+            async fn connect(&self, _peer: &Peer) -> Result<Box<dyn Channel>, TransportError> {
+                Err(TransportError::new("mock", "no peer"))
+            }
+            fn local_device_id(&self) -> &str {
+                "dev-a"
+            }
+        }
+
+        let local = crate::data::model::SyncState::new("dev-a".into());
+        let store = Arc::new(MockStore::new(vec![local.clone(), local]));
+        let diag = DiagLog::new(None);
+        let settings = Arc::new(RwLock::new(SyncSettings::default()));
+        let engine = SyncEngine::new(
+            store,
+            Arc::new(EmptyTransport),
+            None,
+            diag.clone(),
+            settings,
+            "dev-a",
+        );
+
+        assert_eq!(engine.run_round_quiet().await, SyncResult::NoPeer);
+        assert!(
+            diag.recent(20).is_empty(),
+            "静默轮次遇到 NoPeer 不应刷诊断日志"
+        );
+
+        engine.set_enabled(false);
+        assert_eq!(engine.run_round_quiet().await, SyncResult::Disabled);
+        assert!(
+            diag.recent(20).is_empty(),
+            "静默轮次在总开关关闭时不应刷诊断日志"
+        );
+
+        // 手动详细轮次（run_round）仍保留诊断日志，方便用户排障
+        engine.set_enabled(true);
+        assert_eq!(engine.run_round().await, SyncResult::NoPeer);
+        assert!(
+            !diag.recent(20).is_empty(),
+            "手动触发 run_round 应输出完整诊断日志"
+        );
     }
 }

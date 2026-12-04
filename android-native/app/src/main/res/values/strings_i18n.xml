@@ -526,6 +526,10 @@
     <string name="tr_sync_enable_hint">关闭后不广播、不监听、不连接；仅本机使用</string>
     <string name="tr_sync_enabled">同步已开启</string>
     <string name="tr_sync_export_report">生成诊断报告（反馈问题时发这段文本）</string>
+    <string name="tr_sync_fallback_five_min">每 5 分钟</string>
+    <string name="tr_sync_fallback_hint">默认纯事件驱动（编辑即推、切回前台/WiFi 重连补同步，省电且静默）；仅单向防火墙阻断推送时开启 5 分钟兜底。</string>
+    <string name="tr_sync_fallback_off">关闭（推荐）</string>
+    <string name="tr_sync_fallback_poll">低频兜底同步</string>
     <string name="tr_sync_firewall_hint">另一端已打开却一直搜不到？Windows 防火墙可能拦截了局域网入站。请以管理员权限放行 UDP 17320 / TCP 17321，或改用安装包（安装时自动放行）。</string>
     <string name="tr_sync_hide_logs">收起诊断日志</string>
     <string name="tr_sync_last_sync">最近同步</string>

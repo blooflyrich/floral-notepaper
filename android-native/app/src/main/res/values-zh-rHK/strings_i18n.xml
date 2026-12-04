@@ -526,6 +526,10 @@
     <string name="tr_sync_enable_hint">關閉後不廣播、不監聽、不連線；僅本機使用</string>
     <string name="tr_sync_enabled">同步已開啟</string>
     <string name="tr_sync_export_report">產生診斷報告（回饋問題時傳這段文字）</string>
+    <string name="tr_sync_fallback_five_min">每 5 分鐘</string>
+    <string name="tr_sync_fallback_hint">預設純事件驅動（編輯即推、切回前台／Wi-Fi 重連補同步，慳電且靜默）；僅單向防火牆阻斷推送時開啟 5 分鐘兜底。</string>
+    <string name="tr_sync_fallback_off">關閉（推薦）</string>
+    <string name="tr_sync_fallback_poll">低頻兜底同步</string>
     <string name="tr_sync_firewall_hint">另一端已開啟卻一直搜不到？Windows 防火牆可能攔截了區域網路入站。請以管理員權限放行 UDP 17320 / TCP 17321，或改用安裝包（安裝時自動放行）。</string>
     <string name="tr_sync_hide_logs">收起診斷日志</string>
     <string name="tr_sync_last_sync">最近同步</string>

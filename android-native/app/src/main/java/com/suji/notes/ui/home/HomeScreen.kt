@@ -84,15 +84,20 @@ fun HomeScreen(
         keyboardController?.hide()
     }
 
-    fun dismissPopups() {
-        clearInputFocus()
+    fun closePopupsOnly() {
         syncPopoverOpen = false; createMenuOpen = false; longPressNote = null
     }
 
-    LaunchedEffect(session.route, vaultState.inVaultView) { dismissPopups() }
-    LaunchedEffect(dismissSignal) { if (dismissSignal > 0) dismissPopups() }
+    fun dismissPopups() {
+        clearInputFocus()
+        closePopupsOnly()
+    }
+
+    // 底层常驻首页仅收起自身弹层，严禁在子页（如新建笔记编辑页）激活期间抢调用全局 clearFocus/hide 杀掉前台键盘
+    LaunchedEffect(session.route, vaultState.inVaultView) { closePopupsOnly() }
+    LaunchedEffect(dismissSignal) { if (dismissSignal > 0) closePopupsOnly() }
     LaunchedEffect(gridState.isScrollInProgress, listState.isScrollInProgress) {
-        if (gridState.isScrollInProgress || listState.isScrollInProgress) clearInputFocus()
+        if ((gridState.isScrollInProgress || listState.isScrollInProgress) && searchFocused) clearInputFocus()
     }
     if (vaultState.inVaultView && vaultState.vaultUnlocked) {
         BackHandler { actions.onLockVault() }

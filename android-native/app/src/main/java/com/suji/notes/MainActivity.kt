@@ -24,6 +24,7 @@ import androidx.core.view.WindowCompat
 import com.suji.notes.core.ProvideSujiLocale
 import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.core.SujiLocaleManager
+import com.suji.notes.core.WifiRecoveryMonitor
 import com.suji.notes.ui.design.LocalSujiBackground
 import com.suji.notes.ui.navigation.SujiAppShell
 import com.suji.notes.ui.state.AppSessionViewModel
@@ -42,6 +43,7 @@ import java.lang.ref.WeakReference
 class MainActivity : AppCompatActivity() {
 
     private val vm: AppSessionViewModel by viewModels()
+    private val wifiRecoveryMonitor by lazy { WifiRecoveryMonitor(applicationContext) { vm.onWifiRecovered() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         FloatingBubbleService.setAppInForeground(true)
@@ -112,6 +114,7 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         FloatingBubbleService.setAppInForeground(true)
         FloatingBubbleService.setBubbleVisible(false)
+        wifiRecoveryMonitor.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -132,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         }
         vm.onOverlayPermissionMaybeGranted()
         vm.appearance.refreshMonetWallpaperIfAuto()
+        vm.onAppResumed()
         drainPendingQuickNotes()
     }
 
@@ -148,6 +152,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        wifiRecoveryMonitor.stop()
         vm.lockVaultIfNeeded()
         syncSystemApplicationNightMode()
         runCatching { SujiLocaleManager.applyAppLocales(vm.session.value.locale) }

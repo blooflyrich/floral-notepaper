@@ -246,6 +246,25 @@ internal fun SyncTriggerAndDebounceBlock(
             syncHolder.setSyncDebounce(snapped)
         }
     )
+
+    val fallbackSecs = syncState.settings.fallbackPollSecs
+    val fallbackOffLabel = sujiString(R.string.tr_sync_fallback_off)
+    val fallback5mLabel = sujiString(R.string.tr_sync_fallback_five_min)
+    SettingLabelRow(
+        label = sujiString(R.string.tr_sync_fallback_poll),
+        trailing = if (fallbackSecs > 0L) fallback5mLabel else fallbackOffLabel
+    )
+    SujiSegmentedBar(
+        options = listOf("0" to fallbackOffLabel, "300" to fallback5mLabel),
+        selected = if (fallbackSecs > 0L) "300" else "0",
+        onSelect = { id -> id.toLongOrNull()?.let(syncHolder::setFallbackPollSecs) }
+    )
+    Text(
+        text = sujiString(R.string.tr_sync_fallback_hint),
+        fontSize = 10.5.sp,
+        lineHeight = 15.sp,
+        color = colors.inkGhost
+    )
 }
 
 /**

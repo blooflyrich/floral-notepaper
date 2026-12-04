@@ -84,6 +84,8 @@ object SujiBridge {
     external fun nativeSyncGetSettings(): String
     external fun nativeSyncSetEnabled(enabled: Boolean): String
     external fun nativeSyncSetDebounce(ms: Long): String
+    external fun nativeSyncSetFallbackPoll(secs: Long): String
+    external fun nativeSyncNotifyResume(reason: String): String
     external fun nativeSyncTrigger(): String
     external fun nativeSyncGeneratePairCode(): String
     external fun nativeSyncPair(code: String): String

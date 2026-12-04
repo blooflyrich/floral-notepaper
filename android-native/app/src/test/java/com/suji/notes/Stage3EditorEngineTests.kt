@@ -22,8 +22,10 @@ import com.suji.notes.ui.editor.computePreviewFocusScrollY
 import com.suji.notes.ui.editor.computeStickyHandleY
 import com.suji.notes.ui.editor.computeStickyToolbarY
 import com.suji.notes.ui.editor.locatePreviewBlockForCursor
+import com.suji.notes.ui.state.SujiRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -316,5 +318,19 @@ class Stage3EditorEngineTests {
         // 中段块落位到视口约 28% 黄金阅读区（1200 - 1000 * 0.28 = 920）
         val midAnchor = com.suji.notes.ui.editor.PreviewCursorAnchor(blockIndex = 3, intraFraction = 0f, atEnd = false)
         assertEquals(920, computePreviewFocusScrollY(1200, 1320, midAnchor, viewportHeight = 1000, maxScroll = 2400))
+    }
+
+    @Test
+    fun editorRouteNavigationKeyStaysStableWhenUnsavedDraftMaterializes() {
+        val draft = SujiRoute.Editor(noteId = "", draftKind = "markdown", sessionKey = 42L)
+        val materialized = draft.copy(noteId = "note-uuid-001")
+        val nextSession = SujiRoute.Editor(noteId = "note-uuid-002", sessionKey = 43L)
+
+        // 草稿落盘原地回填 noteId 时，navigationKey 必须保持不变，杜绝根导航壳误清焦收起键盘
+        assertTrue(draft.isUnsavedDraft)
+        assertFalse(materialized.isUnsavedDraft)
+        assertEquals(draft.navigationKey, materialized.navigationKey)
+        assertNotEquals(draft.navigationKey, nextSession.navigationKey)
+        assertNotEquals(draft.navigationKey, SujiRoute.Home.navigationKey)
     }
 }

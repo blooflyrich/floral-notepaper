@@ -104,11 +104,13 @@ fun SujiAppShell(
             overlayHazeActive = false
         }
     }
-    LaunchedEffect(session.route) {
+    val routeNavKey = session.route.navigationKey
+    LaunchedEffect(routeNavKey) {
         focusManager.clearFocus(force = true)
-        if (session.route == SujiRoute.Home) {
+        if (session.route !is SujiRoute.Editor) {
             keyboardController?.hide()
-        } else {
+        }
+        if (session.route != SujiRoute.Home) {
             homeDismissSignal++
         }
     }

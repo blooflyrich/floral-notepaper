@@ -418,6 +418,16 @@ class SujiRepository(private val appContext: Context) {
         decodeEnvelope(SujiBridge.nativeSyncSetDebounce(ms), Boolean.serializer())
     }
 
+    suspend fun setSyncFallbackPollSecs(secs: Long): Result<Long> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(SujiBridge.nativeSyncSetFallbackPoll(secs), Long.serializer())
+    }
+
+    suspend fun notifySyncResume(reason: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (!initialized) return@withContext Result.success(false)
+        decodeEnvelope(SujiBridge.nativeSyncNotifyResume(reason), Boolean.serializer())
+    }
+
     suspend fun triggerSync(): Result<ParsedSyncResult> = withContext(Dispatchers.IO) {
         ensureInitialized()
         val raw = SujiBridge.nativeSyncTrigger()

@@ -526,6 +526,10 @@
     <string name="tr_sync_enable_hint">Off = no broadcast, no listening, no connection; local only</string>
     <string name="tr_sync_enabled">Sync enabled</string>
     <string name="tr_sync_export_report">Generate diagnostics report (send this text when reporting issues)</string>
+    <string name="tr_sync_fallback_five_min">Every 5 min</string>
+    <string name="tr_sync_fallback_hint">Event-driven by default (push on edit, catch up on resume/Wi-Fi, quiet &amp; battery-friendly). Enable 5-min fallback only if a one-way firewall blocks pushes.</string>
+    <string name="tr_sync_fallback_off">Off (Recommended)</string>
+    <string name="tr_sync_fallback_poll">Low-frequency fallback</string>
     <string name="tr_sync_firewall_hint">Other device is open but not found? Windows Firewall may be blocking inbound LAN traffic. Allow inbound UDP 17320 / TCP 17321 as administrator, or use the installer (it adds the rules automatically).</string>
     <string name="tr_sync_hide_logs">Hide diagnostics</string>
     <string name="tr_sync_last_sync">Last sync</string>

@@ -827,6 +827,27 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeSyncSetDebounce
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeSyncSetFallbackPoll(
+    mut env: JNIEnv,
+    _cls: JClass,
+    secs: jlong,
+) -> jstring {
+    let res = with_sync(|_, sr| sr.update_fallback_poll_secs(secs.max(0) as u64));
+    str_result_json(&mut env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeSyncNotifyResume(
+    mut env: JNIEnv,
+    _cls: JClass,
+    reason_j: JString,
+) -> jstring {
+    let reason = get_string(&mut env, &reason_j).unwrap_or_else(|_| "foreground".into());
+    let res = with_sync(|_, sr| Ok(sr.notify_foreground_or_network_resume(&reason)));
+    str_result_json(&mut env, res)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeSyncTrigger(
     mut env: JNIEnv,
     _cls: JClass,
@@ -1005,6 +1026,14 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeDiagnosticsRepo
             let s = sr.get_settings();
             extra.push_str(&format!("同步开关: {}\n", s.enabled));
             extra.push_str(&format!("去抖(ms): {}\n", s.debounce_ms));
+            extra.push_str(&format!(
+                "低频兜底: {}\n",
+                if s.fallback_poll_secs == 0 {
+                    "关闭（纯事件驱动）".to_string()
+                } else {
+                    format!("每 {} 秒", s.fallback_poll_secs)
+                }
+            ));
             extra.push_str(&format!("已自动连接: {}\n", sr.is_paired()));
             extra.push_str(&format!("设备名称: {}\n", sr.device_name()));
             extra.push_str(&format!("设备 ID: {}\n", sr.device_id()));

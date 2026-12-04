@@ -100,6 +100,24 @@ class SyncStateHolder(
         }
     }
 
+    fun setFallbackPollSecs(secs: Long) {
+        scope.launch {
+            repo.setSyncFallbackPollSecs(secs.coerceAtLeast(0L))
+                .onSuccess { normalized ->
+                    _state.update { it.copy(settings = it.settings.copy(fallbackPollSecs = normalized)) }
+                }
+                .onFailure { onToast("更新低频兜底设置失败：${it.message}") }
+        }
+    }
+
+    fun onForegroundResumed() {
+        scope.launch { repo.notifySyncResume("foreground") }
+    }
+
+    fun onWifiRecovered() {
+        scope.launch { repo.notifySyncResume("wifi_recovered") }
+    }
+
     fun triggerSyncNow() {
         scope.launch {
             _state.update { it.copy(syncing = true) }

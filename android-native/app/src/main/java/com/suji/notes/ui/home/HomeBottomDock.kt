@@ -104,9 +104,9 @@ fun HomeBottomDock(
     val colors = LocalSujiColors.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    fun clearSearchFocus() {
+    fun clearSearchFocus(hideKeyboard: Boolean = true) {
         focusManager.clearFocus(force = true)
-        keyboardController?.hide()
+        if (hideKeyboard) keyboardController?.hide()
     }
     val categoryLabel = when {
         activeCategory.isBlank() -> "分类"
@@ -188,7 +188,8 @@ fun HomeBottomDock(
 
                 BottomDockCreateSplitButton(
                     createMenuOpen = createMenuOpen,
-                    onCreateDefault = { clearSearchFocus(); onCreateDefault() },
+                    // 新建笔记即将切入编辑态，仅清搜索焦点、不发送异步 hideSoftInput 避免与编辑器输入法竞态
+                    onCreateDefault = { clearSearchFocus(hideKeyboard = false); onCreateDefault() },
                     onToggleMenu = { clearSearchFocus(); onToggleCreateMenu(!createMenuOpen) }
                 )
             }
