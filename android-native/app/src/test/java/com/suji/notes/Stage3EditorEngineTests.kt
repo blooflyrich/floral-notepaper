@@ -2,6 +2,7 @@ package com.suji.notes
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.suji.notes.ui.editor.EditorImageAspectCache
 import com.suji.notes.ui.editor.EditorMediaIo
 import com.suji.notes.ui.editor.InlineFormat
 import com.suji.notes.ui.editor.InlineSpan
@@ -254,5 +255,12 @@ class Stage3EditorEngineTests {
         assertEquals(440, scrollTarget)
         // 光标已在可见区内时返回 null 不抖动
         assertNull(computeCursorVisibleScrollTarget(200f, 240f, 0f, 420f, 1800f, 60f))
+
+        // 本地图片宽高比预热路径提取：兼容普通路径、尖括号含空格路径与 HTML img，过滤网络图与 data URI
+        val extracted = EditorImageAspectCache.extractLocalImageRefs(
+            "![](images/n1/a.jpg)\n![](<images/n1/b c.png>)\n![](https://example.com/x.png)\n" +
+                "<img data-floral-src=\"images/n1/d.webp\" src=\"data:image/png;base64,AA\" />"
+        )
+        assertEquals(listOf("images/n1/a.jpg", "images/n1/b c.png", "images/n1/d.webp"), extracted)
     }
 }

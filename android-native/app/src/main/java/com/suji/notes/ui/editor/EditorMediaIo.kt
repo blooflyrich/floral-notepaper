@@ -4,12 +4,15 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import com.suji.notes.FloatingBubbleService
 import com.suji.notes.FloatingBubbleStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.InputStream
 
 /**
@@ -130,5 +133,88 @@ object EditorMediaIo {
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()
         else -> null
+    }
+}
+
+/**
+ * 编辑器图片真实宽高比内存缓存（零全图解码）：
+ * - 在 `EditorSessionController.loadInitial()` IO 阶段用 `inJustDecodeBounds` + `ExifInterface` 预读正文内本地图片真实宽高比；
+ * - 保证 `ResizableNoteImageBlock` 第 0 帧即以最终画廊比例与真实高度排版，彻底消灭首图从 82% 缩到 42%~66% 的 1 帧闪烁残影。
+ */
+object EditorImageAspectCache {
+
+    private const val MAX_ENTRIES = 256
+    private const val MAX_PREWARM_PER_NOTE = 32
+    private val MD_IMG_RE = Regex("""!\[[^\]]*]\(\s*(?:<([^>]+)>|([^)\s]+))""")
+    private val HTML_IMG_TAG_RE = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val HTML_IMG_SRC_RE = Regex("""(?:data-floral-src|src)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    private val lock = Any()
+    private val map = object : LinkedHashMap<String, Float>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Float>?): Boolean = size > MAX_ENTRIES
+    }
+
+    fun get(key: String): Float? = synchronized(lock) { map[key] }
+
+    fun put(key: String, aspect: Float) {
+        if (!aspect.isFinite() || aspect !in 0.01f..100f) return
+        synchronized(lock) { map[key] = aspect }
+    }
+
+    internal fun extractLocalImageRefs(content: String): List<String> {
+        if (content.isBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        fun accept(raw: String) {
+            val s = raw.trim()
+            if (s.isEmpty() || s.startsWith("http://", true) || s.startsWith("https://", true) || s.startsWith("data:", true)) return
+            if (seen.size < MAX_PREWARM_PER_NOTE) seen.add(s)
+        }
+        MD_IMG_RE.findAll(content).forEach { m ->
+            accept(m.groupValues[1].ifEmpty { m.groupValues[2] })
+        }
+        HTML_IMG_TAG_RE.findAll(content).forEach { tag ->
+            HTML_IMG_SRC_RE.find(tag.value)?.let { m -> accept(m.groupValues[1]) }
+        }
+        return seen.toList()
+    }
+
+    suspend fun prewarmFromContent(content: String, resolveMediaFile: (String) -> File) {
+        val refs = extractLocalImageRefs(content)
+        if (refs.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            for (ref in refs) {
+                warmFileSync(resolveMediaFile(ref))
+            }
+        }
+    }
+
+    suspend fun warmFile(file: File) {
+        withContext(Dispatchers.IO) { warmFileSync(file) }
+    }
+
+    private fun warmFileSync(file: File) {
+        val key = file.absolutePath
+        if (get(key) != null || !file.isFile) return
+        runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(key, opts)
+            var w = opts.outWidth
+            var h = opts.outHeight
+            if (w <= 0 || h <= 0) return@runCatching
+            val ext = file.extension.lowercase()
+            if (ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "heic" || ext == "heif") {
+                val orient = runCatching {
+                    ExifInterface(key).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                if (orient == ExifInterface.ORIENTATION_ROTATE_90 ||
+                    orient == ExifInterface.ORIENTATION_ROTATE_270 ||
+                    orient == ExifInterface.ORIENTATION_TRANSPOSE ||
+                    orient == ExifInterface.ORIENTATION_TRANSVERSE
+                ) {
+                    val tmp = w; w = h; h = tmp
+                }
+            }
+            put(key, w.toFloat() / h.toFloat())
+        }
     }
 }

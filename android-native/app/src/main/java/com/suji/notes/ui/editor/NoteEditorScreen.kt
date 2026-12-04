@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -22,10 +24,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.design.PaperBackgroundLayer
@@ -33,6 +38,7 @@ import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.HomeDerivedData
 import com.suji.notes.ui.state.SujiRoute
+import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
@@ -93,8 +99,9 @@ fun NoteEditorScreen(
     val flags = remember(route.sessionKey) { EditorOverlayFlags() }
 
     val controller = remember(route.sessionKey) {
+        val initialMeta = if (route.noteId.isNotBlank()) allNotes.firstOrNull { it.id == route.noteId } else null
         EditorSessionController(
-            route, session.config.defaultViewMode, session.freshDraftNoteId, vm.repo, vm.viewModelScope,
+            route, initialMeta, session.config.defaultViewMode, session.freshDraftNoteId, vm.repo, vm.viewModelScope,
             vm::bindMaterializedDraftId, vm::scheduleReloadNotes, vm::requestSetNotePrivacy, vm::showToast
         )
     }
@@ -233,8 +240,15 @@ private fun NoteEditorMainCanvas(
     onCloseToHome: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val bodyLiftPx = with(density) { 8.dp.toPx() }
+    val bodyReveal by animateFloatAsState(
+        targetValue = if (controller.isLoading) 0f else 1f,
+        animationSpec = tween(220, easing = SujiTokens.EaseSilky),
+        label = "editorBodyReveal"
+    )
 
     Box(modifier = Modifier.fillMaxSize().hazeSource(dockHaze)) {
         PaperBackgroundLayer(bgHazeState = bgHaze)
@@ -270,8 +284,8 @@ private fun NoteEditorMainCanvas(
                     flags.moreMenu = next
                 }
             )
-            // 1:1 v3.2.2：标题、元信息、隐私胶囊与印签条固定在顶栏下方，输入法弹出或长文滚动不顶出屏幕
-            if (!controller.isLoading && !controller.noteNotFound) {
+            // 1:1 v3.2.2：标题、元信息、隐私胶囊与印签条首帧即随页展开且固定在顶栏下方，输入法弹出或长文滚动不顶出屏幕
+            if (!controller.noteNotFound) {
                 EditorMetaHeader(
                     title = controller.title,
                     updatedAt = controller.updatedAt,
@@ -309,7 +323,15 @@ private fun NoteEditorMainCanvas(
                     }
                 )
             }
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = bodyReveal
+                        translationY = (1f - bodyReveal) * bodyLiftPx
+                    }
+            ) {
                 EditorImagePasteScope(
                     enabled = !flags.tagEditing && (controller.isPlain || controller.markdownMode == MarkdownViewMode.EDIT),
                     onImageBytesPasted = controller::insertImageBytes,

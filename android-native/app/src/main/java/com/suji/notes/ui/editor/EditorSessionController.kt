@@ -24,6 +24,7 @@ enum class MarkdownViewMode { EDIT, PREVIEW }
 @Stable
 class EditorSessionController(
     private val route: SujiRoute.Editor,
+    initialMeta: NoteMetadata?,
     private val defaultViewMode: String,
     private val freshDraftNoteId: String?,
     private val repo: SujiRepository,
@@ -37,21 +38,26 @@ class EditorSessionController(
         private set
     var noteId by mutableStateOf(route.noteId)
         private set
-    var isPlain by mutableStateOf(route.draftKind == "plain")
+    var isPlain by mutableStateOf(initialMeta?.isPlain ?: (route.draftKind == "plain"))
         private set
-    var title by mutableStateOf("")
+    var title by mutableStateOf(initialMeta?.title.orEmpty())
         private set
-    var category by mutableStateOf(route.draftCategory)
+    var category by mutableStateOf(initialMeta?.category ?: route.draftCategory)
         private set
-    var updatedAt by mutableStateOf("")
+    var updatedAt by mutableStateOf(initialMeta?.updatedAt.orEmpty())
         private set
-    var pinned by mutableStateOf(false)
+    var pinned by mutableStateOf(initialMeta?.pinned ?: false)
         private set
-    var tags by mutableStateOf<List<String>>(emptyList())
+    var tags by mutableStateOf<List<String>>(initialMeta?.tags ?: emptyList())
         private set
-    var privacy by mutableStateOf(if (route.draftInVault) "vault" else "")
+    var privacy by mutableStateOf(initialMeta?.privacy ?: if (route.draftInVault) "vault" else "")
         private set
-    var markdownMode by mutableStateOf(if (route.isUnsavedDraft) MarkdownViewMode.EDIT else MarkdownViewMode.PREVIEW)
+    var markdownMode by mutableStateOf(
+        when {
+            route.isUnsavedDraft || defaultViewMode == "edit" || route.noteId == freshDraftNoteId -> MarkdownViewMode.EDIT
+            else -> MarkdownViewMode.PREVIEW
+        }
+    )
         private set
     var markdownValue by mutableStateOf(TextFieldValue(""))
         private set
@@ -157,6 +163,7 @@ class EditorSessionController(
                     MarkdownViewMode.PREVIEW
                 }
             }
+            EditorImageAspectCache.prewarmFromContent(loaded.content, repo::resolveMediaFile)
             persistence.seedSavedBaseline(loaded.title, loaded.content, loaded.category)
             saveState = EditorSaveState.SAVED
             historyTick++
@@ -363,6 +370,7 @@ class EditorSessionController(
             val id = persistence.ensureMaterialized() ?: return@launch
             repo.saveImageBytes(id, extension, bytes)
                 .onSuccess { relPath ->
+                    EditorImageAspectCache.warmFile(repo.resolveMediaFile(relPath))
                     if (isPlain) {
                         val (updated, focusId) = PlainBlockOps.insertBlockAfter(plainBlocks, activePlainBlockId, PlainBlock.Image(src = relPath))
                         updatePlainBlocks(updated)

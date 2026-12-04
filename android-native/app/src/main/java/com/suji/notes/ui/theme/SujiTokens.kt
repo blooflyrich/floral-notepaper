@@ -36,7 +36,10 @@ object SujiTokens {
     val SwitchThumbSize = 18.dp
 
     val EaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    /** 宣纸柔和阻尼缓出曲线（起势轻快、尾段绵长丝滑，用于笔记展开与呼吸 reveal） */
+    val EaseSilky = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
     const val RouteAnimDurationMs = 230
+    const val EditorCloseDurationMs = 230
     const val SwipeCloseDurationMs = 185
     const val SwipeSnapBackDurationMs = 200
 }

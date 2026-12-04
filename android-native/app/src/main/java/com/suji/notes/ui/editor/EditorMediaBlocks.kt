@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
@@ -70,6 +72,7 @@ import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** 正文滚动容器在 Root 坐标系下的实时可视边界与滚动像素读取器（仅在 Placement 阶段订阅，0 重组 120fps 吸顶/吸底）。 */
@@ -149,7 +152,9 @@ fun ResizableNoteImageBlock(
     val model: Any = remember(src) {
         if (src.startsWith("http://", true) || src.startsWith("https://", true)) src else resolveMediaFile(src)
     }
-    var intrinsicAspect by remember(src) { mutableStateOf<Float?>(null) }
+    val cacheKey = remember(model, src) { (model as? File)?.absolutePath ?: src }
+    var intrinsicAspect by remember(cacheKey) { mutableStateOf(EditorImageAspectCache.get(cacheKey)) }
+    var loadFailed by remember(cacheKey) { mutableStateOf(false) }
     var draggingPct by remember(src, widthPercent) { mutableStateOf<Int?>(null) }
     val imageCoordsRef = remember(src) { mutableStateOf<LayoutCoordinates?>(null) }
     val latestCommit by rememberUpdatedState(onCommitWidth)
@@ -168,6 +173,9 @@ fun ResizableNoteImageBlock(
         val handleSizePx = with(density) { 30.dp.toPx() }
         val marginPx = with(density) { 10.dp.toPx() }
         val rightInsetPx = ((containerPx * (1f - fraction)) * 0.5f + with(density) { 8.dp.toPx() }).roundToInt()
+        val knownAspect = intrinsicAspect?.takeIf { it.isFinite() && it in 0.01f..100f }
+        // 若未命中预热缓存且无固定百分比，首帧先隐形待拿到真实宽高比后以最终宽比直出，杜绝 82%->42% 的 1 帧闪烁残影
+        val awaitingAdaptiveAspect = widthPercent == null && knownAspect == null && !loadFailed
 
         // 全宽外层容器确保图片缩到 20% 时顶部反色操作条依然完整无裁切，且支持超长图视口吸顶/吸底
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -175,8 +183,9 @@ fun ResizableNoteImageBlock(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth(fraction)
+                    .then(if (knownAspect != null) Modifier.aspectRatio(knownAspect) else Modifier)
                     .onGloballyPositioned { imageCoordsRef.value = it }
-                    .alpha(if (dimmed && !selected) 0.45f else 1f)
+                    .alpha(if (awaitingAdaptiveAspect) 0f else if (dimmed && !selected) 0.45f else 1f)
                     .clip(frameShape)
                     .background(colors.paperWarm.copy(alpha = 0.45f))
                     .border(
@@ -189,12 +198,19 @@ fun ResizableNoteImageBlock(
                 AsyncImage(
                     model = model,
                     contentDescription = alt.ifBlank { "笔记图片" },
-                    contentScale = ContentScale.FillWidth,
+                    contentScale = if (knownAspect != null) ContentScale.Crop else ContentScale.FillWidth,
                     onSuccess = { state ->
                         val s = state.painter.intrinsicSize
-                        if (s.width > 0f && s.height > 0f) intrinsicAspect = s.width / s.height
+                        if (s.width > 0f && s.height > 0f) {
+                            val nextAspect = s.width / s.height
+                            EditorImageAspectCache.put(cacheKey, nextAspect)
+                            if (intrinsicAspect == null || abs(nextAspect - intrinsicAspect!!) > 0.02f) {
+                                intrinsicAspect = nextAspect
+                            }
+                        }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    onError = { loadFailed = true },
+                    modifier = if (knownAspect != null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
                 )
             }
 
