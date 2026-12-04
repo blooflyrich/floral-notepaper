@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +52,8 @@ fun SujiSwipeBackContainer(
     val onLockState by rememberUpdatedState(onSwipeLock)
 
     val offsetX = remember { Animatable(0f) }
+    val dragOffsetPx = remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
 
     val thresholdPx = with(density) { 56.dp.toPx() }
@@ -91,6 +94,8 @@ fun SujiSwipeBackContainer(
                                             (abs(totalDx) >= flickMinPx && vel >= flickVelPxPerMs)
                                         scope.launch {
                                             val w = size.width.toFloat().coerceAtLeast(1f)
+                                            offsetX.snapTo(dragOffsetPx.floatValue)
+                                            dragging = false
                                             if (shouldClose) {
                                                 closing = true
                                                 val dir = if (totalDx < 0f) -1f else 1f
@@ -120,6 +125,8 @@ fun SujiSwipeBackContainer(
                                 if (active.size > 1) {
                                     if (locked == 1) {
                                         scope.launch {
+                                            offsetX.snapTo(dragOffsetPx.floatValue)
+                                            dragging = false
                                             offsetX.animateTo(0f, tween(160, easing = SujiTokens.EaseOut))
                                             onProgressState(0f)
                                         }
@@ -137,6 +144,7 @@ fun SujiSwipeBackContainer(
                                     if (hypot(dx, dy) < lockSlopPx) continue
                                     if (abs(dx) >= abs(dy) * 1.25f) {
                                         locked = 1
+                                        dragging = true
                                         onLockState?.invoke()
                                     } else {
                                         locked = 2
@@ -148,8 +156,8 @@ fun SujiSwipeBackContainer(
                                     lastX = change.position.x
                                     change.consume()
                                     val w = size.width.toFloat().coerceAtLeast(1f)
+                                    dragOffsetPx.floatValue = dx
                                     onProgressState((abs(dx) / w).coerceIn(0f, 1f))
-                                    scope.launch { offsetX.snapTo(dx) }
                                 }
                             }
                         }
@@ -159,15 +167,12 @@ fun SujiSwipeBackContainer(
                 }
             )
     ) {
-        // 内层纯 GPU 图层位移：零重组、零坐标反馈抖动
+        // 内层纯 GPU 图层位移：零重组、零逐帧协程分配、保持 alpha = 1f 避免全屏离屏 saveLayer
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val w = size.width.coerceAtLeast(1f)
-                    val p = (abs(offsetX.value) / w).coerceIn(0f, 1f)
-                    translationX = offsetX.value
-                    alpha = 1f - 0.06f * p
+                    translationX = if (dragging) dragOffsetPx.floatValue else offsetX.value
                 },
             content = content
         )

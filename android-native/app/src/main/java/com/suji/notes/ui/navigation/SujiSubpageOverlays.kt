@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.IntOffset
@@ -66,8 +65,7 @@ internal fun SujiSubpageOverlays(
     vaultOpen: Boolean,
     swipeBlocked: Boolean = false,
     vm: AppSessionViewModel,
-    swipeProgress: MutableFloatState,
-    subpageDepth: () -> Float
+    swipeProgress: MutableFloatState
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -81,21 +79,22 @@ internal fun SujiSubpageOverlays(
         editorClosedBySwipe = false
     }
 
+    // 纯 GPU 缩放 + 轻盈微浮升 + 速敛淡入（145ms 结束半透明合成，移除逐帧全屏圆角蒙版重建以稳守 120Hz）
     val editorEnter = remember {
-        scaleIn(initialScale = 0.935f, animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f)) +
+        scaleIn(initialScale = 0.955f, animationSpec = spring(dampingRatio = 0.90f, stiffness = 400f)) +
             slideIn(
-                initialOffset = { IntOffset((it.width * 0.04f).roundToInt(), (it.height * 0.03f).roundToInt()) },
-                animationSpec = spring(dampingRatio = 0.92f, stiffness = 340f)
+                initialOffset = { IntOffset((it.width * 0.03f).roundToInt(), (it.height * 0.02f).roundToInt()) },
+                animationSpec = spring(dampingRatio = 0.94f, stiffness = 420f)
             ) +
-            fadeIn(tween(210, easing = SujiTokens.EaseSilky))
+            fadeIn(tween(145, easing = SujiTokens.EaseSilky))
     }
     val editorExit = remember {
-        scaleOut(targetScale = 0.95f, animationSpec = tween(SujiTokens.EditorCloseDurationMs, easing = SujiTokens.EaseSilky)) +
+        scaleOut(targetScale = 0.965f, animationSpec = tween(195, easing = SujiTokens.EaseSilky)) +
             slideOut(
-                targetOffset = { IntOffset((it.width * 0.04f).roundToInt(), (it.height * 0.022f).roundToInt()) },
-                animationSpec = tween(SujiTokens.EditorCloseDurationMs, easing = SujiTokens.EaseSilky)
+                targetOffset = { IntOffset((it.width * 0.03f).roundToInt(), (it.height * 0.018f).roundToInt()) },
+                animationSpec = tween(195, easing = SujiTokens.EaseSilky)
             ) +
-            fadeOut(tween(185, easing = SujiTokens.EaseOut))
+            fadeOut(tween(150, easing = SujiTokens.EaseOut))
     }
 
     SwipeableSubpageOverlay(
@@ -144,18 +143,10 @@ internal fun SujiSubpageOverlays(
                 derivedHome = derivedHome,
                 vm = vm,
                 dismissOverlaysSignal = editorDismissSignal,
+                isExiting = session.route !is SujiRoute.Editor,
                 onRegisterFlush = { pendingEditorFlush[0] = it },
                 onCloseToHome = { vm.navigateHome(skipEmptyDraftDiscard = true) },
-                onOpenSettings = { vm.navigateTo(SujiRoute.Settings) },
-                modifier = Modifier.graphicsLayer {
-                    val cornerDp = (22f * (1f - subpageDepth())).coerceAtLeast(0f)
-                    if (cornerDp > 0.5f) {
-                        shape = RoundedCornerShape(cornerDp * density)
-                        clip = true
-                    } else {
-                        clip = false
-                    }
-                }
+                onOpenSettings = { vm.navigateTo(SujiRoute.Settings) }
             )
         }
     }

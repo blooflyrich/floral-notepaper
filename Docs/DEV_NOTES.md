@@ -328,3 +328,9 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
 31. **全屏叠层防触摸穿透与禁用态按钮必消费铁律（Stage 4B 真机踩坑）**：
     - Compose 中 `Modifier.background(...)` **不会**拦截触摸事件，`Modifier.clickable(enabled = false)` 在禁用态也**不会**消费点击；若全屏叠层（如 `ImageAnnotatorOverlay`、`ImageLightboxOverlay`）未在根容器挂载无涟漪 `.clickable(MutableInteractionSource(), null) {}` 屏蔽层，用户连续点击「撤回」在 `canUndo` 翻为 `false` 的第二下会直接**穿透**到底层 `EditorTopBar` 正下方的「悬浮球」胶囊，触发 `moveTaskToBack(true)` 将整个 App 切回桌面！
     - 凡全屏或半透明模态叠层一律在根容器显式消费全部未处理点击，且叠层顶栏内可禁用图标槽（如 `StudioIconPill`）须保持点击消费、在回调内部判断 `if (enabled) onClick()`；同时切换 `workingBitmap`（旋转/原地恢复原图）须延迟 `~64ms` 再 `recycle()` 旧位图，严防 Compose 当前帧读到已回收位图。
+32. **全屏转场 120Hz 零掉帧铁律（进出笔记性能踩坑）**：
+    - **严禁在进出全屏子页的 `graphicsLayer` 中逐帧重建 `RoundedCornerShape(...)` + `clip = true`**（会迫使 HWUI 每帧重建整屏圆角裁切蒙版并与内部 `hazeSource`/`hazeEffect` 叠加离屏重绘）；进出转场应仅用纯 GPU 缩放/位移/速敛淡入（`fadeIn ≤ 150ms`）；
+    - **严禁在全屏 `SujiSwipeBackContainer` 拖动中设置 `alpha < 1f`**（即使 `0.94f` 也会触发全屏 18MB RGBA8888 离屏 `saveLayer`），且拖动期必须用同步 `mutableFloatStateOf` 更新位移而非每次 `ACTION_MOVE` `scope.launch { snapTo }`；
+    - 重复底纹（如 `PaperTextureOverlay`）必须在 `drawWithCache` 中预烘焙为极小 `ImageBitmap` + `TileMode.Repeated` `ShaderBrush`（把每帧 ~200 次 `drawLine` 压成 2 次 `drawRect`）；无消费者的 `hazeSource`（如编辑页 `bgHaze`、未录音时的根级 `overlayHaze`）必须关闭或按需挂载；
+    - 常驻底层 `HomeScreen` 的 `session` 参数须屏蔽 `route` / `toastMessage` / `freshDraftNoteId` 并保持 **严格 `===` 引用稳定**（兼容 Kotlin 2.1 Strong Skipping 对含 `List` 数据类的引用比较），防止开/关子页与弹 Toast 时触发整页瀑布流重组；
+    - 长文 Markdown/HTML 解析必须前置到 `Dispatchers.Default` 后台线程、`SharedPreferences` 异步读取、`wordCount` 以 `derivedStateOf` 缓存，超长预览首开先渲染首屏 24 块（`165ms` 后或用户开滚/切预览定位时全量展开），底部实时雾面胶囊错峰 `150ms` 浮现避开进场首帧模糊争抢；编辑切预览定位须采用单调推进的**块级锚点映射**（而非易被长图拉偏的字符百分比）并在 IME 收起后再静默微调一次（`onConsumePreviewFocus` 须在高亮动画 `finally` 中调用防 `LaunchedEffect` 提前自取消）。

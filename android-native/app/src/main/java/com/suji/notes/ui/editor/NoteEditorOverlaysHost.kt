@@ -74,6 +74,7 @@ import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.delay
 
 /**
  * 编辑器独立滚动正文区（标题与印签头部固定在顶栏下方不随正文顶出）：
@@ -176,8 +177,12 @@ internal fun NoteEditorScrollBody(
                 } else {
                     MarkdownPreviewBody(
                         markdown = controller.markdownValue.text,
+                        preparsedBlocks = controller.preparsedPreview,
                         renderHtml = session.config.renderHtmlMarkdown,
                         fontSizeSp = session.fontSizeSp,
+                        scrollState = bodyScroll,
+                        previewFocusRequest = controller.previewFocusRequest,
+                        onConsumePreviewFocus = controller::consumePreviewFocusRequest,
                         selectedImageKey = selectedImageKey,
                         dockHaze = dockHaze,
                         resolveMediaFile = vm.repo::resolveMediaFile,
@@ -205,30 +210,14 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     vm: AppSessionViewModel,
     bodyScroll: ScrollState,
     dockHaze: HazeState,
-    tagBarEditing: Boolean,
-    hasSelectedImage: Boolean,
-    slashItems: List<SlashCommandItem>,
-    slashUsage: Map<String, SlashUsageEntry>,
-    moreMenuOpen: Boolean,
-    privacySheetOpen: Boolean,
-    moveCategoryOpen: Boolean,
-    insertLinkOpen: Boolean,
-    onDismissMore: () -> Unit,
-    onDismissPrivacy: () -> Unit,
-    onDismissMoveCategory: () -> Unit,
-    onDismissInsertLink: () -> Unit,
-    onDismissSlash: () -> Unit,
-    onSelectSlash: (SlashCommandItem) -> Unit,
-    onOpenMoveCategory: () -> Unit,
-    onOpenInsertLink: () -> Unit,
-    onOpenPoster: () -> Unit,
-    onRecordVoice: () -> Unit,
-    onEnterEditAtEnd: () -> Unit,
-    onPickImage: () -> Unit,
-    onPasteImage: () -> Unit,
-    onImeDone: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onDeleteNote: () -> Unit
+    tagBarEditing: Boolean, hasSelectedImage: Boolean, isExiting: Boolean = false,
+    slashItems: List<SlashCommandItem>, slashUsage: Map<String, SlashUsageEntry>,
+    moreMenuOpen: Boolean, privacySheetOpen: Boolean, moveCategoryOpen: Boolean, insertLinkOpen: Boolean,
+    onDismissMore: () -> Unit, onDismissPrivacy: () -> Unit, onDismissMoveCategory: () -> Unit,
+    onDismissInsertLink: () -> Unit, onDismissSlash: () -> Unit, onSelectSlash: (SlashCommandItem) -> Unit,
+    onOpenMoveCategory: () -> Unit, onOpenInsertLink: () -> Unit, onOpenPoster: () -> Unit,
+    onRecordVoice: () -> Unit, onEnterEditAtEnd: () -> Unit, onPickImage: () -> Unit,
+    onPasteImage: () -> Unit, onImeDone: () -> Unit, onOpenSettings: () -> Unit, onDeleteNote: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -237,7 +226,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     ) {
         PreviewRightHandFloatingCapsule(
             scrollState = bodyScroll,
-            forceHidden = hasSelectedImage,
+            forceHidden = hasSelectedImage || isExiting,
             pinned = controller.pinned,
             dockHaze = dockHaze,
             onMoveCategory = onOpenMoveCategory,
@@ -356,12 +345,24 @@ fun PreviewRightHandFloatingCapsule(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    var mountSettled by remember { mutableStateOf(false) }
     var scrollHidden by remember(scrollState) { mutableStateOf(false) }
     var lastScroll by remember(scrollState) { mutableIntStateOf(scrollState.value) }
     val latestForceHidden by rememberUpdatedState(forceHidden)
 
+    // 错峰 150ms 浮现：避开开页进场首段 GPU 高斯模糊争抢，同时跳过编辑切预览的瞬时滚动跳变
+    LaunchedEffect(Unit) {
+        delay(150L)
+        lastScroll = scrollState.value
+        mountSettled = true
+    }
+
     LaunchedEffect(scrollState) {
         snapshotFlow { scrollState.value to scrollState.maxValue }.collect { (cur, maxVal) ->
+            if (!mountSettled) {
+                lastScroll = cur
+                return@collect
+            }
             val delta = cur - lastScroll
             val nearBottom = maxVal > 0 && cur >= (maxVal - 24).coerceAtLeast(0)
             if (!latestForceHidden) {
@@ -375,7 +376,7 @@ fun PreviewRightHandFloatingCapsule(
         }
     }
 
-    val hidden = forceHidden || scrollHidden
+    val hidden = !mountSettled || forceHidden || scrollHidden
     val translateY by animateDpAsState(if (hidden) 84.dp else 0.dp, tween(220, easing = SujiTokens.EaseOut), label = "previewCapsuleY")
     val alpha by animateFloatAsState(if (hidden) 0f else 1f, tween(200), label = "previewCapsuleAlpha")
 

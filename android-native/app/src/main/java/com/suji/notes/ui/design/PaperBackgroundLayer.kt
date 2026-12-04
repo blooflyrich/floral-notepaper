@@ -1,8 +1,10 @@
 package com.suji.notes.ui.design
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint as AndroidPaint
 import android.os.Build
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -42,6 +45,7 @@ import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * 全局自定义背景图视觉规格（1:1 对齐 `v3.2.2 BackgroundLayer.tsx` 与 `AppConfig` 字段）。
@@ -144,7 +148,7 @@ private fun CustomBackgroundImageLayer(
     val request = remember(file.absolutePath, file.lastModified()) {
         ImageRequest.Builder(context)
             .data(file)
-            .crossfade(160)
+            .crossfade(false)
             .build()
     }
     AsyncImage(
@@ -193,34 +197,60 @@ fun PaperTextureOverlay(
         Color.White.copy(alpha = if (isRich) 0.42f else 0.30f)
     }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(sheenColor, Color.Transparent),
-                center = Offset(w * 0.5f, 0f),
-                radius = (w * 0.72f).coerceAtLeast(1f)
-            )
-        )
-
-        val laidStep = (if (isRich) 5.dp else 6.dp).toPx().coerceAtLeast(5f)
-        val laidStroke = 0.75.dp.toPx().coerceAtLeast(1f)
-        var y = laidStep
-        while (y < h) {
-            drawLine(color = laidColor, start = Offset(0f, y), end = Offset(w, y), strokeWidth = laidStroke)
-            y += laidStep
-        }
-
-        if (isRich) {
-            val chainStep = 42.dp.toPx().coerceAtLeast(48f)
-            val chainStroke = 0.85.dp.toPx().coerceAtLeast(1f)
-            var x = chainStep * 0.65f
-            while (x < w) {
-                drawLine(color = chainColor, start = Offset(x, 0f), end = Offset(x, h), strokeWidth = chainStroke)
-                x += chainStep
+    // 用 drawWithCache 预烘焙极小可平铺纹理瓦片（约 1~8 KB），将每帧 ~200 次 drawLine 压缩为 2 次 GPU drawRect
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val sheenBrush = Brush.radialGradient(
+                    colors = listOf(sheenColor, Color.Transparent),
+                    center = Offset(w * 0.5f, 0f),
+                    radius = (w * 0.72f).coerceAtLeast(1f)
+                )
+                val laidStepPx = (if (isRich) 5.dp else 6.dp).toPx().roundToInt().coerceAtLeast(5)
+                val chainStepPx = if (isRich) 42.dp.toPx().roundToInt().coerceAtLeast(48) else 16
+                val tileBmp = buildPaperTileBitmap(
+                    widthPx = chainStepPx,
+                    heightPx = laidStepPx,
+                    laidStrokePx = 0.75.dp.toPx().coerceAtLeast(1f),
+                    laidColorArgb = laidColor.toArgb(),
+                    drawChain = isRich,
+                    chainStrokePx = 0.85.dp.toPx().coerceAtLeast(1f),
+                    chainColorArgb = chainColor.toArgb()
+                )
+                val tileBrush = ShaderBrush(ImageShader(tileBmp, TileMode.Repeated, TileMode.Repeated))
+                onDrawBehind {
+                    drawRect(brush = sheenBrush)
+                    drawRect(brush = tileBrush)
+                }
             }
-        }
+    )
+}
+
+private fun buildPaperTileBitmap(
+    widthPx: Int,
+    heightPx: Int,
+    laidStrokePx: Float,
+    laidColorArgb: Int,
+    drawChain: Boolean,
+    chainStrokePx: Float,
+    chainColorArgb: Int
+): ImageBitmap {
+    val bmp = Bitmap.createBitmap(widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bmp)
+    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.STROKE
+        color = laidColorArgb
+        strokeWidth = laidStrokePx
     }
+    val lineY = (heightPx - laidStrokePx * 0.5f).coerceAtLeast(0f)
+    canvas.drawLine(0f, lineY, widthPx.toFloat(), lineY, paint)
+    if (drawChain) {
+        paint.color = chainColorArgb
+        paint.strokeWidth = chainStrokePx
+        val lineX = widthPx * 0.65f
+        canvas.drawLine(lineX, 0f, lineX, heightPx.toFloat(), paint)
+    }
+    return bmp.asImageBitmap()
 }

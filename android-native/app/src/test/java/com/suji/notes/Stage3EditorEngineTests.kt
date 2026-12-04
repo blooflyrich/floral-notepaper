@@ -14,11 +14,14 @@ import com.suji.notes.ui.editor.PlainBlockOps
 import com.suji.notes.ui.editor.PlainHtmlCodec
 import com.suji.notes.ui.editor.SlashCommandEngine
 import com.suji.notes.ui.editor.SlashCommandScope
+import com.suji.notes.ui.editor.SujiMarkdownParser
 import com.suji.notes.ui.editor.TextBlockKind
 import com.suji.notes.ui.editor.computeCursorVisibleScrollTarget
 import com.suji.notes.ui.editor.computeEditorialAdaptiveFraction
+import com.suji.notes.ui.editor.computePreviewFocusScrollY
 import com.suji.notes.ui.editor.computeStickyHandleY
 import com.suji.notes.ui.editor.computeStickyToolbarY
+import com.suji.notes.ui.editor.locatePreviewBlockForCursor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -262,5 +265,56 @@ class Stage3EditorEngineTests {
                 "<img data-floral-src=\"images/n1/d.webp\" src=\"data:image/png;base64,AA\" />"
         )
         assertEquals(listOf("images/n1/a.jpg", "images/n1/b c.png", "images/n1/d.webp"), extracted)
+    }
+
+    @Test
+    fun editCursorMapsAccuratelyToPreviewBlockWithDuplicatesImagesAndTrailingBlanks() {
+        val md = """
+            # 第一章 总览
+
+            - [ ] 重复待办项
+
+            ![](<images/n1/tall screenshot.png>)
+
+            - [ ] 重复待办项
+
+            ```kotlin
+            val alpha = 1
+            val beta = 2
+            ```
+
+            最后一段较长正文第一句，第二句在这里，第三句收尾。
+
+            
+        """.trimIndent()
+        val blocks = SujiMarkdownParser.parse(md, renderHtml = false)
+        assertTrue("expected >= 6 top-level blocks, got ${blocks.size}", blocks.size >= 6)
+
+        // 开头光标定位到第 0 块
+        val head = locatePreviewBlockForCursor(md, blocks, 0)
+        assertEquals(0, head.blockIndex)
+        assertFalse(head.atEnd)
+
+        // 两条完全相同的待办项：光标分别落在第一条与第二条，应映射到不同块索引
+        val firstTodoPos = md.indexOf("重复待办项")
+        val secondTodoPos = md.indexOf("重复待办项", startIndex = firstTodoPos + 5)
+        val firstTodoAnchor = locatePreviewBlockForCursor(md, blocks, firstTodoPos + 2)
+        val secondTodoAnchor = locatePreviewBlockForCursor(md, blocks, secondTodoPos + 2)
+        assertTrue(secondTodoAnchor.blockIndex > firstTodoAnchor.blockIndex)
+
+        // 光标落在代码块内时，映射到代码块并带块内比例
+        val codePos = md.indexOf("val beta")
+        val codeAnchor = locatePreviewBlockForCursor(md, blocks, codePos)
+        assertTrue(blocks[codeAnchor.blockIndex] is com.suji.notes.ui.editor.MdBlock.CodeBlock)
+        assertTrue(codeAnchor.intraFraction > 0.2f)
+
+        // 光标落在文末空白行时，直接标记 atEnd 并滚至 maxScroll
+        val endAnchor = locatePreviewBlockForCursor(md, blocks, md.length)
+        assertTrue(endAnchor.atEnd)
+        assertEquals(2400, computePreviewFocusScrollY(1800, 2100, endAnchor, viewportHeight = 1000, maxScroll = 2400))
+
+        // 中段块落位到视口约 28% 黄金阅读区（1200 - 1000 * 0.28 = 920）
+        val midAnchor = com.suji.notes.ui.editor.PreviewCursorAnchor(blockIndex = 3, intraFraction = 0f, atEnd = false)
+        assertEquals(920, computePreviewFocusScrollY(1200, 1320, midAnchor, viewportHeight = 1000, maxScroll = 2400))
     }
 }

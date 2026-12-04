@@ -1,5 +1,7 @@
 package com.suji.notes.ui.editor
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,15 +17,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -39,7 +50,9 @@ import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** 计算光标进入可见区所需的滚动目标：仅当光标越出当前可视视口（含呼吸边距）时返回新滚动像素。 */
@@ -175,10 +188,14 @@ fun MarkdownSourcePane(
  * Markdown 实时预览正文（支持 JLaTeXMath 块/行内公式、代码块常驻复制、图片拖拽百分比缩放、嵌套待办勾选与语音条）。
  */
 @Composable
-fun MarkdownPreviewBody(
+internal fun MarkdownPreviewBody(
     markdown: String,
+    preparsedBlocks: PreparsedMarkdownBlocks?,
     renderHtml: Boolean,
     fontSizeSp: Int,
+    scrollState: ScrollState,
+    previewFocusRequest: PreviewFocusRequest?,
+    onConsumePreviewFocus: (Int) -> Unit,
     selectedImageKey: String?,
     dockHaze: HazeState,
     resolveMediaFile: (String) -> File,
@@ -190,9 +207,75 @@ fun MarkdownPreviewBody(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
-    val blocks = remember(markdown, renderHtml) {
-        val effectiveHtml = renderHtml || HTML_HINT_RE.containsMatchIn(markdown)
-        SujiMarkdownParser.parse(markdown, renderHtml = effectiveHtml)
+    val density = LocalDensity.current
+    val viewportBoundsState = LocalEditorViewportBounds.current
+    val topPadPx = with(density) { 12.dp.toPx().roundToInt() }
+    val effectiveHtml = remember(markdown, renderHtml) { shouldRenderHtmlMarkdown(markdown, renderHtml) }
+    val blocks = remember(markdown, effectiveHtml, preparsedBlocks) {
+        if (preparsedBlocks != null && preparsedBlocks.markdown == markdown && preparsedBlocks.effectiveHtml == effectiveHtml) {
+            preparsedBlocks.blocks
+        } else {
+            SujiMarkdownParser.parse(markdown, renderHtml = effectiveHtml)
+        }
+    }
+
+    // 超长笔记首开先渲染前 24 块（约 2~3 屏），避开进场动画首帧卡顿；有光标定位或用户开滚立即全量展开
+    var initialBatchDone by remember {
+        mutableStateOf(blocks.size <= 24 || previewFocusRequest != null || scrollState.value > 0)
+    }
+    LaunchedEffect(Unit) {
+        if (!initialBatchDone) {
+            delay(165L)
+            initialBatchDone = true
+        }
+    }
+    LaunchedEffect(scrollState, initialBatchDone) {
+        if (!initialBatchDone) {
+            snapshotFlow { scrollState.isScrollInProgress || scrollState.value > 0 }
+                .collect { moved -> if (moved) initialBatchDone = true }
+        }
+    }
+    val displayCount = if (initialBatchDone || previewFocusRequest != null) blocks.size else minOf(blocks.size, 24)
+    val blockRects = remember(blocks) { arrayOfNulls<IntRange>(blocks.size) }
+    var highlightBlockIdx by remember { mutableIntStateOf(-1) }
+    val highlightAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(previewFocusRequest?.signal) {
+        val req = previewFocusRequest ?: return@LaunchedEffect
+        initialBatchDone = true
+        if (blocks.isEmpty()) {
+            onConsumePreviewFocus(req.signal)
+            return@LaunchedEffect
+        }
+        val anchor = locatePreviewBlockForCursor(markdown, blocks, req.cursorOffset)
+        withFrameNanos { }
+        fun computeTarget(): Int {
+            val range = blockRects.getOrNull(anchor.blockIndex)
+            val vpH = viewportBoundsState.value?.height?.roundToInt() ?: 0
+            return when {
+                range != null -> computePreviewFocusScrollY(range.first, range.last, anchor, vpH, scrollState.maxValue)
+                anchor.atEnd -> scrollState.maxValue
+                else -> ((anchor.blockIndex.toFloat() / blocks.size.coerceAtLeast(1)) * scrollState.maxValue).roundToInt()
+            }
+        }
+        scrollState.scrollTo(computeTarget())
+        val initialVpH = viewportBoundsState.value?.height?.roundToInt() ?: 0
+        highlightBlockIdx = anchor.blockIndex
+        highlightAlpha.snapTo(0.15f)
+        val adjustJob = launch {
+            delay(260L)
+            val settledVpH = viewportBoundsState.value?.height?.roundToInt() ?: 0
+            if (!scrollState.isScrollInProgress && abs(settledVpH - initialVpH) > 24) {
+                runCatching { scrollState.animateScrollTo(computeTarget(), tween(160, easing = SujiTokens.EaseSilky)) }
+            }
+        }
+        try {
+            highlightAlpha.animateTo(0f, tween(680, easing = SujiTokens.EaseSilky))
+        } finally {
+            adjustJob.cancel()
+            highlightBlockIdx = -1
+            onConsumePreviewFocus(req.signal)
+        }
     }
 
     Column(
@@ -213,26 +296,44 @@ fun MarkdownPreviewBody(
         }
 
         var afterCheckedTask = false
-        blocks.forEach { block ->
+        for (index in 0 until displayCount) {
+            val block = blocks[index]
             val dimCompletedMedia = afterCheckedTask && (block is MdBlock.ImageBlock || block is MdBlock.AudioBlock)
             when (block) {
                 is MdBlock.ListEntry -> afterCheckedTask = block.isTask && block.checked
                 is MdBlock.ImageBlock, is MdBlock.AudioBlock -> Unit
                 else -> afterCheckedTask = false
             }
-            RenderMdBlock(
-                block = block,
-                markdown = markdown,
-                fontSizeSp = fontSizeSp,
-                dimMedia = dimCompletedMedia,
-                selectedImageKey = selectedImageKey,
-                dockHaze = dockHaze,
-                resolveMediaFile = resolveMediaFile,
-                onSelectImageKey = onSelectImageKey,
-                onMutateMarkdown = onMutateMarkdown,
-                onPreviewImageFullscreen = onPreviewImageFullscreen,
-                onAnnotateImage = onAnnotateImage
-            )
+            val glowMod = if (highlightBlockIdx == index) {
+                val glowColor = colors.accent
+                Modifier.drawBehind {
+                    val a = highlightAlpha.value
+                    if (a > 0.002f) {
+                        val px = 6.dp.toPx()
+                        val py = 3.dp.toPx()
+                        drawRoundRect(
+                            color = glowColor.copy(alpha = a),
+                            topLeft = Offset(-px, -py),
+                            size = Size(size.width + px * 2f, size.height + py * 2f),
+                            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                        )
+                    }
+                }
+            } else Modifier
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onPlaced { coords ->
+                        val top = topPadPx + coords.positionInParent().y.roundToInt()
+                        blockRects[index] = top..(top + coords.size.height)
+                    }
+                    .then(glowMod)
+            ) {
+                RenderMdBlock(
+                    block, markdown, fontSizeSp, dimCompletedMedia, selectedImageKey, dockHaze,
+                    resolveMediaFile, onSelectImageKey, onMutateMarkdown, onPreviewImageFullscreen, onAnnotateImage
+                )
+            }
         }
     }
 }
@@ -343,8 +444,3 @@ private fun RenderMdBlock(
         }
     }
 }
-
-private val HTML_HINT_RE = Regex(
-    """<\s*(?:div|span|table|br|p|center|font|u|mark|img|audio|source|section|blockquote|h[1-6])\b""",
-    RegexOption.IGNORE_CASE
-)

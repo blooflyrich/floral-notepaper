@@ -38,6 +38,8 @@ import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private class EditorOverlayFlags {
     var moreMenu by mutableStateOf(false)
@@ -77,6 +79,7 @@ fun NoteEditorScreen(
     derivedHome: HomeDerivedData,
     vm: AppSessionViewModel,
     dismissOverlaysSignal: Int,
+    isExiting: Boolean = false,
     onRegisterFlush: (() -> Unit) -> Unit,
     onCloseToHome: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -86,7 +89,6 @@ fun NoteEditorScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val uiScope = rememberCoroutineScope()
-    val bgHaze = remember { HazeState() }
     val dockHaze = remember { HazeState() }
     val bodyScroll = rememberScrollState()
     val mdFocusRequester = remember { FocusRequester() }
@@ -99,8 +101,10 @@ fun NoteEditorScreen(
             vm::bindMaterializedDraftId, vm::scheduleReloadNotes, vm::requestSetNotePrivacy, vm::showToast
         )
     }
-    var slashUsage by remember(route.sessionKey, controller.isPlain) {
-        mutableStateOf(SlashUsageStore.load(context, if (controller.isPlain) SlashCommandScope.PLAIN else SlashCommandScope.MARKDOWN))
+    var slashUsage by remember(route.sessionKey, controller.isPlain) { mutableStateOf<Map<String, SlashUsageEntry>>(emptyMap()) }
+    LaunchedEffect(route.sessionKey, controller.isPlain) {
+        val scope = if (controller.isPlain) SlashCommandScope.PLAIN else SlashCommandScope.MARKDOWN
+        slashUsage = withContext(Dispatchers.IO) { SlashUsageStore.load(context, scope) }
     }
 
     fun clearAndDismiss(clearInput: Boolean = false) {
@@ -114,7 +118,7 @@ fun NoteEditorScreen(
         onCloseToHome()
     }
 
-    LaunchedEffect(route.sessionKey) { controller.loadInitial() }
+    LaunchedEffect(route.sessionKey) { controller.loadInitial(session.config.renderHtmlMarkdown) }
     LaunchedEffect(controller.noteId, allNotes) {
         if (controller.noteId.isNotBlank()) controller.syncExternalMetadata(allNotes.firstOrNull { it.id == controller.noteId })
     }
@@ -146,7 +150,6 @@ fun NoteEditorScreen(
             flags = flags,
             bodyScroll = bodyScroll,
             mdFocusRequester = mdFocusRequester,
-            bgHaze = bgHaze,
             dockHaze = dockHaze,
             dismissSignal = dismissOverlaysSignal,
             onPasteClipboardImage = media.pasteImage,
@@ -165,6 +168,7 @@ fun NoteEditorScreen(
             dockHaze = dockHaze,
             tagBarEditing = flags.tagEditing,
             hasSelectedImage = flags.selectedImageKey != null,
+            isExiting = isExiting,
             slashItems = slashItems,
             slashUsage = slashUsage,
             moreMenuOpen = flags.moreMenu,
@@ -211,7 +215,6 @@ private fun NoteEditorMainCanvas(
     flags: EditorOverlayFlags,
     bodyScroll: ScrollState,
     mdFocusRequester: FocusRequester,
-    bgHaze: HazeState,
     dockHaze: HazeState,
     dismissSignal: Int,
     onPasteClipboardImage: () -> Unit,
@@ -225,15 +228,16 @@ private fun NoteEditorMainCanvas(
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val bodyLiftPx = with(density) { 8.dp.toPx() }
-    val bodyReveal by animateFloatAsState(
+    val bodyLiftPx = with(density) { 7.dp.toPx() }
+    val bodyRevealState = animateFloatAsState(
         targetValue = if (controller.isLoading) 0f else 1f,
-        animationSpec = tween(220, easing = SujiTokens.EaseSilky),
+        animationSpec = tween(190, easing = SujiTokens.EaseSilky),
         label = "editorBodyReveal"
     )
 
     Box(modifier = Modifier.fillMaxSize().hazeSource(dockHaze)) {
-        PaperBackgroundLayer(bgHazeState = bgHaze)
+        // 编辑页内无任何卡片玻璃读取 bgHaze，传 null 省去整屏冗余离屏图层
+        PaperBackgroundLayer(bgHazeState = null)
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             EditorTopBar(
                 isPlain = controller.isPlain,
@@ -311,8 +315,9 @@ private fun NoteEditorMainCanvas(
                     .weight(1f)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        alpha = bodyReveal
-                        translationY = (1f - bodyReveal) * bodyLiftPx
+                        val r = bodyRevealState.value
+                        alpha = r
+                        translationY = (1f - r) * bodyLiftPx
                     }
             ) {
                 EditorImagePasteScope(

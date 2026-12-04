@@ -1,6 +1,7 @@
 package com.suji.notes.ui.editor
 
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -12,7 +13,9 @@ import com.suji.notes.core.SujiRepository
 import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class MarkdownViewMode { EDIT, PREVIEW }
@@ -68,6 +71,10 @@ class EditorSessionController(
         private set
     var focusAtEndSignal by mutableIntStateOf(0)
         private set
+    var previewFocusRequest by mutableStateOf<PreviewFocusRequest?>(null)
+        private set
+    internal var preparsedPreview by mutableStateOf<PreparsedMarkdownBlocks?>(null)
+        private set
     var focusPlainBlockRequest by mutableStateOf<Pair<String, Int>?>(null)
         private set
     var activePlainBlockId by mutableStateOf<String?>(plainBlocks.firstOrNull()?.id)
@@ -80,81 +87,46 @@ class EditorSessionController(
     private val mdHistory = MarkdownTextHistory()
     private val plainHistory = PlainBlockHistory()
     private var historyTick by mutableIntStateOf(0)
+    private var previewFocusSeq = 0
 
     private val persistence = EditorDraftPersistence(
-        sessionKey = route.sessionKey,
-        freshDraftNoteId = freshDraftNoteId,
-        repo = repo,
-        scope = persistScope,
+        sessionKey = route.sessionKey, freshDraftNoteId = freshDraftNoteId, repo = repo, scope = persistScope,
         readSnapshot = {
-            EditorDraftSnapshot(
-                noteId = noteId,
-                title = title,
-                content = currentContent,
-                category = category,
-                kind = if (isPlain) "plain" else "markdown",
-                tags = tags,
-                pinned = pinned,
-                privacy = privacy
-            )
+            EditorDraftSnapshot(noteId, title, currentContent, category, if (isPlain) "plain" else "markdown", tags, pinned, privacy)
         },
         onStateUpdate = { saveState = it },
-        onMaterialized = { id, at, key ->
-            noteId = id
-            updatedAt = at
-            onBindMaterializedId(id, key)
-        },
-        onUpdatedAt = { updatedAt = it },
-        onNotesChanged = onNotesChanged,
-        onToast = onToast
+        onMaterialized = { id, at, key -> noteId = id; updatedAt = at; onBindMaterializedId(id, key) },
+        onUpdatedAt = { updatedAt = it }, onNotesChanged = onNotesChanged, onToast = onToast
     )
 
-    val canUndo: Boolean
-        get() {
-            historyTick
-            return if (isPlain) plainHistory.canUndo else mdHistory.canUndo
-        }
+    val canUndo: Boolean get() { historyTick; return if (isPlain) plainHistory.canUndo else mdHistory.canUndo }
+    val canRedo: Boolean get() { historyTick; return if (isPlain) plainHistory.canRedo else mdHistory.canRedo }
+    val currentContent: String get() = if (isPlain) PlainHtmlCodec.blocksToStoredHtml(plainBlocks) else markdownValue.text
+    val wordCount: Int by derivedStateOf { MarkdownEditHelpers.countWords(title, currentContent, isPlain) }
 
-    val canRedo: Boolean
-        get() {
-            historyTick
-            return if (isPlain) plainHistory.canRedo else mdHistory.canRedo
-        }
-
-    val currentContent: String
-        get() = if (isPlain) PlainHtmlCodec.blocksToStoredHtml(plainBlocks) else markdownValue.text
-
-    val wordCount: Int
-        get() = MarkdownEditHelpers.countWords(title, currentContent, isPlain)
-
-    fun loadInitial() {
+    fun loadInitial(renderHtmlMarkdown: Boolean = false) {
         if (route.isUnsavedDraft) {
-            isLoading = false
-            markdownMode = MarkdownViewMode.EDIT
-            focusAtEndSignal++
+            isLoading = false; markdownMode = MarkdownViewMode.EDIT; focusAtEndSignal++
             return
         }
         persistScope.launch {
             val loaded = repo.getNote(route.noteId).getOrNull()
-            if (loaded == null) {
-                isLoading = false
-                noteNotFound = true
-                return@launch
-            }
-            noteId = loaded.id
-            isPlain = loaded.isPlain
-            title = loaded.title
-            category = loaded.category
-            updatedAt = loaded.updatedAt
-            pinned = loaded.pinned
-            tags = loaded.tags
-            privacy = loaded.privacy
-            if (loaded.isPlain) {
-                val parsed = PlainHtmlCodec.parseHtmlToBlocks(loaded.content)
-                plainBlocks = parsed
-                activePlainBlockId = parsed.firstOrNull { it is PlainBlock.Text }?.id
+            if (loaded == null) { isLoading = false; noteNotFound = true; return@launch }
+            val preParsedPlain = if (loaded.isPlain) withContext(Dispatchers.Default) { PlainHtmlCodec.parseHtmlToBlocks(loaded.content) } else null
+            val preParsedMd = if (!loaded.isPlain) {
+                val effHtml = shouldRenderHtmlMarkdown(loaded.content, renderHtmlMarkdown)
+                val blks = withContext(Dispatchers.Default) { SujiMarkdownParser.parse(loaded.content, renderHtml = effHtml) }
+                PreparsedMarkdownBlocks(loaded.content, effHtml, blks)
+            } else null
+            EditorImageAspectCache.prewarmFromContent(loaded.content, repo::resolveMediaFile)
+            noteId = loaded.id; isPlain = loaded.isPlain; title = loaded.title; category = loaded.category
+            updatedAt = loaded.updatedAt; pinned = loaded.pinned; tags = loaded.tags; privacy = loaded.privacy
+            if (preParsedPlain != null) {
+                plainBlocks = preParsedPlain
+                activePlainBlockId = preParsedPlain.firstOrNull { it is PlainBlock.Text }?.id
                 plainHistory.clear()
             } else {
+                preparsedPreview = preParsedMd
                 markdownValue = TextFieldValue(loaded.content, TextRange(loaded.content.length))
                 mdHistory.reset()
                 val blankNote = loaded.title.isBlank() && loaded.content.isBlank()
@@ -164,7 +136,6 @@ class EditorSessionController(
                     MarkdownViewMode.PREVIEW
                 }
             }
-            EditorImageAspectCache.prewarmFromContent(loaded.content, repo::resolveMediaFile)
             persistence.seedSavedBaseline(loaded.title, loaded.content, loaded.category)
             saveState = EditorSaveState.SAVED
             historyTick++
@@ -222,13 +193,21 @@ class EditorSessionController(
     fun switchMarkdownMode(mode: MarkdownViewMode, focusAtEnd: Boolean = false) {
         if (isPlain) return
         if (mode == MarkdownViewMode.PREVIEW && markdownMode == MarkdownViewMode.EDIT) {
+            val cursor = markdownValue.selection.end.coerceIn(0, markdownValue.text.length)
+            previewFocusRequest = PreviewFocusRequest(signal = ++previewFocusSeq, cursorOffset = cursor)
             persistence.saveNow(manual = false)
+        } else if (mode == MarkdownViewMode.EDIT) {
+            previewFocusRequest = null
         }
         markdownMode = mode
         if (mode == MarkdownViewMode.EDIT && focusAtEnd) {
             markdownValue = markdownValue.copy(selection = TextRange(markdownValue.text.length), composition = null)
             focusAtEndSignal++
         }
+    }
+
+    fun consumePreviewFocusRequest(signal: Int) {
+        if (previewFocusRequest?.signal == signal) previewFocusRequest = null
     }
 
     fun updatePlainBlocks(next: List<PlainBlock>, recordUndo: Boolean = true) {

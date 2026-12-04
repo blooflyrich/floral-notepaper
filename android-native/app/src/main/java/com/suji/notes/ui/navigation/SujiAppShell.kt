@@ -19,8 +19,10 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -78,9 +80,9 @@ fun SujiAppShell(
     val subpageDepth = rememberDepthAnimatable(
         active = hasSubpage,
         swipeProgress = swipeProgress,
-        openDamping = 0.88f,
-        openStiffness = 330f,
-        closeDurationMs = SujiTokens.EditorCloseDurationMs
+        openDamping = 0.90f,
+        openStiffness = 400f,
+        closeDurationMs = 195
     )
     val vaultDepth = rememberDepthAnimatable(
         active = vaultOpen,
@@ -90,19 +92,42 @@ fun SujiAppShell(
         closeDurationMs = 200
     )
     val depthScrimVisible by remember { derivedStateOf { subpageDepth.value > 0.005f } }
+    var homeDismissSignal by remember { mutableIntStateOf(0) }
+    // 根级 overlayHaze 仅在全局录音灵动条显示及退场窗口期挂载，平时免除整屏额外离屏图层开销
+    var overlayHazeActive by remember { mutableStateOf(false) }
 
+    LaunchedEffect(mediaState.voiceRecordingOpen) {
+        if (mediaState.voiceRecordingOpen) {
+            overlayHazeActive = true
+        } else if (overlayHazeActive) {
+            delay(280L)
+            overlayHazeActive = false
+        }
+    }
     LaunchedEffect(session.route) {
         focusManager.clearFocus(force = true)
         if (session.route == SujiRoute.Home) {
             keyboardController?.hide()
+        } else {
+            homeDismissSignal++
         }
     }
+
+    // 屏蔽 route / toastMessage / freshDraftNoteId 变化并保持严格 === 引用稳定，避免退回首页或弹 Toast 时 HomeScreen 整树重组
+    val stableHomeSessionRef = remember { arrayOfNulls<AppSessionState>(1) }
+    val normalizedHomeSession = session.copy(route = SujiRoute.Home, toastMessage = null, freshDraftNoteId = null)
+    val stableHomeSession = stableHomeSessionRef[0]?.takeIf { it == normalizedHomeSession }
+        ?: normalizedHomeSession.also { stableHomeSessionRef[0] = it }
 
     Box(modifier = modifier.fillMaxSize().background(colors.paper)) {
         val posterLoadFailedMsg = sujiString(R.string.tr_poster_render_failed)
         val homeActions = rememberHomeActions(vm, filterQuery.listLayout, posterLoadFailedMsg)
 
-        Box(modifier = Modifier.fillMaxSize().hazeSource(overlayHaze)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (overlayHazeActive) Modifier.hazeSource(overlayHaze) else Modifier)
+        ) {
             // 1. 底层常驻普通公开首页（平滑景深呼吸缩放，左/右滑落锁或返回实时 1:1 透出，零硬跳零重组）
             val publicVaultState = remember { VaultUiState() }
             val publicFilter = remember(vaultOpen, filterQuery) {
@@ -116,19 +141,20 @@ fun SujiAppShell(
                         val vDepth = (vaultDepth.value * (1f - vaultSwipeProgress.floatValue)).coerceIn(0f, 1f)
                         val depth = maxOf(subDepth, vDepth)
                         if (depth > 0.0005f) {
-                            val s = 1f - 0.034f * depth
+                            val s = 1f - 0.030f * depth
                             scaleX = s
                             scaleY = s
                         }
                     }
             ) {
                 HomeScreen(
-                    session = session,
+                    session = stableHomeSession,
                     filterQuery = publicFilter,
                     derivedHome = publicDerived,
                     syncState = syncState,
                     vaultState = publicVaultState,
-                    actions = homeActions
+                    actions = homeActions,
+                    dismissSignal = homeDismissSignal
                 )
             }
 
@@ -137,7 +163,7 @@ fun SujiAppShell(
                 vaultOpen = vaultOpen,
                 subpageDepth = { (subpageDepth.value * (1f - swipeProgress.floatValue)).coerceIn(0f, 1f) },
                 hasSubpage = hasSubpage || mediaState.hasBlockingOverlay,
-                session = session,
+                session = stableHomeSession,
                 filterQuery = filterQuery,
                 derivedHome = derivedHome,
                 syncState = syncState,
@@ -169,8 +195,7 @@ fun SujiAppShell(
                 vaultOpen = vaultOpen,
                 swipeBlocked = mediaState.hasBlockingOverlay,
                 vm = vm,
-                swipeProgress = swipeProgress,
-                subpageDepth = { subpageDepth.value }
+                swipeProgress = swipeProgress
             )
         }
 
