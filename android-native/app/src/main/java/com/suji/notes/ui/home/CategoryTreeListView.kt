@@ -116,8 +116,8 @@ fun CategoryTreeListView(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(
                 items = rows,
@@ -343,7 +343,8 @@ private fun NoteListRowCard(
             hazeState = bgHaze,
             shape = RoundedCornerShape(13.dp),
             prismTint = CoverMetaCache.resolveCardPrismTint(note, null, colors.accentHex, colors.isDark),
-            elevation = 3.dp,
+            elevation = 4.dp,
+            blurRadius = 13.dp,
             modifier = wrapModifier
         ) { inner() }
     } else {

@@ -50,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -109,9 +110,9 @@ fun WaterfallNoteWall(
             columns = StaggeredGridCells.Fixed(2),
             state = gridState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 92.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalItemSpacing = 9.dp
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 92.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalItemSpacing = 10.dp
         ) {
             items(
                 items = notes,
@@ -256,7 +257,11 @@ private fun WaterfallNoteCard(
                         }
                     )
                 }
-                HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.30f), thickness = 0.5.dp)
+                HorizontalDivider(
+                    color = if (colors.liquidGlass) Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.55f)
+                    else colors.paperDeep.copy(alpha = 0.30f),
+                    thickness = 0.5.dp
+                )
             }
 
             WaterfallCardBody(
@@ -277,7 +282,8 @@ private fun WaterfallNoteCard(
             shape = RoundedCornerShape(SujiTokens.CardRadiusGlass),
             prismTint = prismColor,
             enablePrism = true,
-            elevation = 5.dp,
+            elevation = 6.dp,
+            blurRadius = 13.dp,
             modifier = cardModifier
         ) { cardInner() }
     } else {

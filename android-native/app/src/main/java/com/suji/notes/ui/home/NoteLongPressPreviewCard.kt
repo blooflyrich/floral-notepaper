@@ -72,12 +72,18 @@ internal fun FocusedMiniNotePreviewCard(
         NoteDisplayUtils.displayPreview(note.preview).ifEmpty { if (note.hasAudio) "语音记录" else blankLabel }
     }
     val visibleTags = remember(note.tags) { note.tags.take(2) }
+    val prismTint = remember(note.id, note.isMasked, note.tags, coverRef, colors.accentHex, colors.isDark) {
+        val rawRgb = if (coverRef != null) CoverMetaCache.getRawRgb(coverRef) else null
+        CoverMetaCache.resolveCardPrismTint(note, rawRgb, colors.accentHex, colors.isDark)
+    }
 
     SujiGlassSurface(
         hazeState = dockHaze,
         shape = RoundedCornerShape(SujiTokens.CardRadiusGlass),
-        enablePrism = false,
-        elevation = 12.dp,
+        prismTint = prismTint,
+        enablePrism = true,
+        elevation = 9.dp,
+        blurRadius = 16.dp,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
