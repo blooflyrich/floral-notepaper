@@ -174,11 +174,12 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
     - 凡引入可变字体（`.ttf` 含 `fvar`），必须在 `FontFamily` 中通过 `FontVariation.weight(...)` 显式注册 `400/500/600/700`；
     - 凡高度紧凑的胶囊（`SujiPill`）、微标签、列表元信息行、单行输入框及菜单项，必须显式设置 `PlatformTextStyle(includeFontPadding = false)` 与 `LineHeightStyle(Alignment.Center, Trim.Both)`，严禁依赖 Android 默认字高留白；
     - 横向列表卡片严禁让日期等单个元信息独占第三行拉厚卡片，有图与无图卡片应保持统一紧凑高度（~56–60dp）。
-14. **液态玻璃分型、光学绘制顺序与三层悬空影铁律**：
+14. **液态玻璃分型、光学透纸与 120fps 零卡顿铁律**：
     - 严禁在局部高度 `drawRect` 中绘制大半径径向渐变造成色带硬切；
-    - 内容卡片使用全画布无缝棱镜玻璃（`enablePrism = true`，`blurRadius = 8.dp`，`HazeTint = Transparent`），底部交互舱、圆形按钮、浮窗、2A 菜单及编辑页浮层一律使用纯净雾面玻璃（`enablePrism = false`），且未激活子按钮不叠画冗余内嵌边框；
-    - 卡片玻璃基底（`156°` 通透白到折射色渐变、中段白度 ≤ `14%` 避免乳白实心感）与双色底部折射池（右下 `refract` + 左下 `prismCool` + 右上微暖 `prismWarm`）必须全部绘制在 **`drawContent()` 之前**，绝不在图片与文字之上蒙白雾；`drawContent()` 之后仅沿轮廓绘制上/左厚玻璃内倒角、极柔和底部内水光与 **360° 亮白菲涅尔外棱边（含底边反光）**；
-    - 卡片悬空立体感禁止仅靠浅色单层 `Modifier.shadow`，须在 API 28+ 通过缓存 `BlurMaskFilter` 的 `drawBehind` 并先 `clipOutPath` **挖空卡片内部**（防阴影色渗进透明玻璃体发闷），再在卡外叠加「悬空大柔影 + 彩色透射焦散底影 + 贴边接触影」三层硬件加速投影（零逐帧分配）。
+    - 宣纸底纹上的滚动列表/瀑布流卡片（`enablePrism = true, blurRadius = 0.dp`）严禁对每张卡片开启大半径 `hazeEffect`（高半径高斯模糊不仅会把 6dp 周期宣纸细纹 100% 抹平显得像实心卡片，还会触发每帧 10+ 次 GPU 离屏模糊导致 120Hz 滑动掉帧），应直接走高通透晶体叠加层让宣纸纹路自然透出；仅底部交互舱、浮窗、2A 浮卡/菜单及编辑页浮层开启 `dockHaze` 实时背景模糊（且浮层类 `enablePrism = false`）；
+    - 卡片玻璃所有 `Brush` 与 `Outline` 必须放入 **`Modifier.drawWithCache`** 缓存，杜绝每帧绘制分配；基底（`156°` 通透渐变、中段白度 ≤ `12%`）与双色底部折射池绘制在 `drawContent()` 之前，上/左厚玻璃内倒角与 **360° 亮白菲涅尔外棱边（含底边反光）** 绘制在 `drawContent()` 之后；
+    - 滚动列表卡片严禁在 `drawBehind` 中叠加多路 `BlurMaskFilter` + `clipOutPath`（会引发 120Hz 掉帧），统一使用 HWUI 硬件解析 `Modifier.shadow(clip = false)` 配合高权重 `ambientColor`（折射彩晕）与 `spotColor`（悬空影）；
+    - 在 `LazyRow` 等水平无限宽容器内，子项绝对禁止用 `Modifier.weight(1f, fill = false)`，否则在 `Constraints.Infinity` 下会被压成 `0px` 导致文字消失，须改用 `Modifier.widthIn(max = ...)`。
 15. **草稿纯内存延迟落盘与封面按序预热铁律**：
     - 任何「新建笔记」入口必须进入纯内存草稿态（`noteId = ""`），仅在用户产生实质输入时首次落盘，严禁点击即写空文件污染列表或触发同步标题回填；
     - 预览封面必须基于正文真实出现顺序判定，且相关文件扫描必须在 IO 线程预热进缓存，严禁在 UI 组合阶段同步读盘。
