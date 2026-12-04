@@ -230,27 +230,31 @@ fun ResizableNoteImageBlock(
                 )
             }
 
-            if (selected) {
+            AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(tween(130)) + scaleIn(tween(150, easing = SujiTokens.EaseOut), initialScale = 0.86f),
+                exit = fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.86f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset {
+                        readScrollValue()
+                        val coords = imageCoordsRef.value?.takeIf { it.isAttached }
+                        val vp = viewportBoundsState.value
+                        val y = if (coords != null) {
+                            val imgTop = coords.positionInRoot().y
+                            val imgHeight = coords.size.height.toFloat()
+                            val minTop = (toolbarHeightPx + marginPx * 1.5f).coerceAtMost((imgHeight - handleSizePx).coerceAtLeast(0f))
+                            computeStickyHandleY(imgTop, imgHeight, vp?.bottom?.minus(navBottomPx), handleSizePx, minTop, marginPx)
+                        } else marginPx.roundToInt()
+                        IntOffset(-rightInsetPx, y)
+                    }
+            ) {
                 ImageResizeDragHandle(
                     containerPx = containerPx,
                     effectivePct = effectivePct,
                     draggingPct = draggingPct,
                     onDraggingPctChange = { draggingPct = it },
-                    onCommit = latestCommit,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset {
-                            readScrollValue()
-                            val coords = imageCoordsRef.value?.takeIf { it.isAttached }
-                            val vp = viewportBoundsState.value
-                            val y = if (coords != null) {
-                                val imgTop = coords.positionInRoot().y
-                                val imgHeight = coords.size.height.toFloat()
-                                val minTop = (toolbarHeightPx + marginPx * 1.5f).coerceAtMost((imgHeight - handleSizePx).coerceAtLeast(0f))
-                                computeStickyHandleY(imgTop, imgHeight, vp?.bottom?.minus(navBottomPx), handleSizePx, minTop, marginPx)
-                            } else marginPx.roundToInt()
-                            IntOffset(-rightInsetPx, y)
-                        }
+                    onCommit = latestCommit
                 )
             }
         }

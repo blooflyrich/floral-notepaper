@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -220,10 +221,11 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     val context = LocalContext.current
 
     if (!controller.isLoading && !controller.noteNotFound && !controller.isPlain &&
-        controller.markdownMode == MarkdownViewMode.PREVIEW && !hasSelectedImage
+        controller.markdownMode == MarkdownViewMode.PREVIEW
     ) {
         PreviewRightHandFloatingCapsule(
             scrollState = bodyScroll,
+            forceHidden = hasSelectedImage,
             pinned = controller.pinned,
             dockHaze = dockHaze,
             onMoveCategory = onOpenMoveCategory,
@@ -332,6 +334,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
 @Composable
 fun PreviewRightHandFloatingCapsule(
     scrollState: ScrollState,
+    forceHidden: Boolean,
     pinned: Boolean,
     dockHaze: HazeState,
     onMoveCategory: () -> Unit,
@@ -342,22 +345,30 @@ fun PreviewRightHandFloatingCapsule(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
-    var hidden by remember { mutableStateOf(false) }
-    var lastScroll by remember { mutableIntStateOf(0) }
+    var scrollHidden by remember(scrollState) { mutableStateOf(false) }
+    var lastScroll by remember(scrollState) { mutableIntStateOf(scrollState.value) }
+    val latestForceHidden by rememberUpdatedState(forceHidden)
 
     LaunchedEffect(scrollState) {
         snapshotFlow { scrollState.value to scrollState.maxValue }.collect { (cur, maxVal) ->
             val delta = cur - lastScroll
             val nearBottom = maxVal > 0 && cur >= (maxVal - 24).coerceAtLeast(0)
-            if (cur <= 12 || nearBottom) hidden = false
-            else if (delta > 18) hidden = true
-            else if (delta < -4) hidden = false
+            if (!latestForceHidden) {
+                if (cur <= 12 || nearBottom) scrollHidden = false
+                else if (delta > 18) scrollHidden = true
+                else if (delta < -4) scrollHidden = false
+            } else if (delta > 18) {
+                scrollHidden = true
+            }
             lastScroll = cur
         }
     }
 
+    val hidden = forceHidden || scrollHidden
     val translateY by animateDpAsState(if (hidden) 84.dp else 0.dp, tween(220, easing = SujiTokens.EaseOut), label = "previewCapsuleY")
     val alpha by animateFloatAsState(if (hidden) 0f else 1f, tween(200), label = "previewCapsuleAlpha")
+
+    if (alpha <= 0.005f) return
 
     Box(modifier = modifier.navigationBarsPadding().padding(bottom = 16.dp).offset(y = translateY).alpha(alpha)) {
         SujiGlassSurface(hazeState = dockHaze, shape = RoundedCornerShape(50), enablePrism = false, elevation = 9.dp) {
