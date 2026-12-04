@@ -1,6 +1,12 @@
 package com.suji.notes.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -47,6 +53,7 @@ import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.MonetEngine
+import com.suji.notes.ui.theme.SujiTokens
 import kotlin.math.roundToInt
 
 /**
@@ -129,29 +136,44 @@ internal fun MonetGalleryStudio(session: AppSessionState, vm: AppSessionViewMode
         )
 
         HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.6.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { studioOpen = !studioOpen }
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("自由调色 · 细调色相与浓淡", fontSize = 11.sp, color = colors.inkFaint)
-            Icon(
-                imageVector = if (studioOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = colors.inkGhost,
-                modifier = Modifier.size(16.dp)
+        // 与 AnimatedVisibility 共处零间距 Column，将顶距放入展开内容内部，彻底消除收起尾帧 10dp 底边突变
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val arrowRotation by animateFloatAsState(
+                targetValue = if (studioOpen) 180f else 0f,
+                animationSpec = tween(200, easing = SujiTokens.EaseSilky),
+                label = "monetStudioArrow"
             )
-        }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { studioOpen = !studioOpen }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("自由调色 · 细调色相与浓淡", fontSize = 11.sp, color = colors.inkFaint)
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = colors.inkGhost,
+                    modifier = Modifier.size(16.dp).rotate(arrowRotation)
+                )
+            }
 
-        AnimatedVisibility(visible = studioOpen) {
-            MonetFreeColorSliders(
-                seedHex = session.monetSeedHex,
-                onCommitSeed = vm.appearance::setManualMonetSeed
-            )
+            AnimatedVisibility(
+                visible = studioOpen,
+                enter = expandVertically(tween(220, easing = SujiTokens.EaseSilky), expandFrom = Alignment.Top) +
+                    fadeIn(tween(180, easing = SujiTokens.EaseOut)),
+                exit = shrinkVertically(tween(200, easing = SujiTokens.EaseSilky), shrinkTowards = Alignment.Top) +
+                    fadeOut(tween(120, easing = SujiTokens.EaseOut))
+            ) {
+                MonetFreeColorSliders(
+                    seedHex = session.monetSeedHex,
+                    onCommitSeed = vm.appearance::setManualMonetSeed,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
         }
     }
 }
@@ -205,7 +227,8 @@ private fun MonetMineralBeadGrid(
 @Composable
 private fun MonetFreeColorSliders(
     seedHex: String,
-    onCommitSeed: (String) -> Unit
+    onCommitSeed: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
     var hexDraft by remember(seedHex) { mutableStateOf(seedHex.uppercase()) }
@@ -216,7 +239,7 @@ private fun MonetFreeColorSliders(
 
     LaunchedEffect(seedHex) { hexDraft = seedHex.uppercase() }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val hueBrush = remember {
             Brush.horizontalGradient(
                 listOf(

@@ -1,6 +1,11 @@
 package com.suji.notes.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +51,7 @@ import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.state.SyncStateHolder
 import com.suji.notes.ui.state.SyncUiState
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.SujiTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -257,83 +263,95 @@ internal fun SyncDiagnosticsBlock(
     var showLogs by remember { mutableStateOf(false) }
     var diagReport by remember { mutableStateOf<String?>(null) }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        SujiPill(
-            text = if (showLogs) sujiString(R.string.tr_sync_hide_logs) else sujiString(R.string.tr_sync_show_logs),
-            height = 27.dp,
-            onClick = { showLogs = !showLogs }
-        )
-        SujiPill(
-            text = "生成并复制诊断报告",
-            height = 27.dp,
-            tinted = true,
-            onClick = {
-                scope.launch {
-                    val report = runCatching { repo.getDiagnosticsReport() }.getOrElse { "读取失败：${it.message}" }
-                    diagReport = report
-                    if (SettingsSystemHelper.copyToClipboard(context, "Suji Diagnostics", report)) {
-                        onToast("诊断报告已复制到剪贴板")
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SujiPill(
+                text = if (showLogs) sujiString(R.string.tr_sync_hide_logs) else sujiString(R.string.tr_sync_show_logs),
+                height = 27.dp,
+                onClick = { showLogs = !showLogs }
+            )
+            SujiPill(
+                text = "生成并复制诊断报告",
+                height = 27.dp,
+                tinted = true,
+                onClick = {
+                    scope.launch {
+                        val report = runCatching { repo.getDiagnosticsReport() }.getOrElse { "读取失败：${it.message}" }
+                        diagReport = report
+                        if (SettingsSystemHelper.copyToClipboard(context, "Suji Diagnostics", report)) {
+                            onToast("诊断报告已复制到剪贴板")
+                        }
                     }
                 }
-            }
-        )
-    }
+            )
+        }
 
-    AnimatedVisibility(visible = showLogs) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 180.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(colors.paper.copy(alpha = 0.72f))
-                .border(0.6.dp, colors.paperDeep.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(9.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+        AnimatedVisibility(
+            visible = showLogs,
+            enter = expandVertically(tween(220, easing = SujiTokens.EaseSilky), expandFrom = Alignment.Top) + fadeIn(tween(170)),
+            exit = shrinkVertically(tween(200, easing = SujiTokens.EaseSilky), shrinkTowards = Alignment.Top) + fadeOut(tween(120))
         ) {
-            if (syncState.recentLogs.isEmpty()) {
-                Text(sujiString(R.string.tr_sync_no_logs), fontSize = 10.5.sp, color = colors.inkGhost)
-            } else {
-                syncState.recentLogs.takeLast(40).forEach { entry ->
-                    val lvlColor = when (entry.level) {
-                        "error" -> colors.danger
-                        "warn" -> Color(0xFFD9942A)
-                        else -> colors.inkSoft
+            Column(
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.paper.copy(alpha = 0.72f))
+                    .border(0.6.dp, colors.paperDeep.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (syncState.recentLogs.isEmpty()) {
+                    Text(sujiString(R.string.tr_sync_no_logs), fontSize = 10.5.sp, color = colors.inkGhost)
+                } else {
+                    syncState.recentLogs.takeLast(40).forEach { entry ->
+                        val lvlColor = when (entry.level) {
+                            "error" -> colors.danger
+                            "warn" -> Color(0xFFD9942A)
+                            else -> colors.inkSoft
+                        }
+                        Text(
+                            text = "${entry.at.takeLast(12)} [${entry.phase}] ${entry.message}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.5.sp,
+                            color = lvlColor
+                        )
                     }
-                    Text(
-                        text = "${entry.at.takeLast(12)} [${entry.phase}] ${entry.message}",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.5.sp,
-                        lineHeight = 13.5.sp,
-                        color = lvlColor
-                    )
                 }
             }
         }
-    }
 
-    AnimatedVisibility(visible = diagReport != null) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 150.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(colors.paper.copy(alpha = 0.72f))
-                .border(0.6.dp, colors.paperDeep.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(9.dp)
+        AnimatedVisibility(
+            visible = diagReport != null,
+            enter = expandVertically(tween(220, easing = SujiTokens.EaseSilky), expandFrom = Alignment.Top) + fadeIn(tween(170)),
+            exit = shrinkVertically(tween(200, easing = SujiTokens.EaseSilky), shrinkTowards = Alignment.Top) + fadeOut(tween(120))
         ) {
-            Text(
-                text = diagReport.orEmpty(),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
-                lineHeight = 13.5.sp,
-                color = colors.inkSoft
-            )
+            Column(
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 150.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.paper.copy(alpha = 0.72f))
+                    .border(0.6.dp, colors.paperDeep.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(9.dp)
+            ) {
+                Text(
+                    text = diagReport.orEmpty(),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    lineHeight = 13.5.sp,
+                    color = colors.inkSoft
+                )
+            }
         }
     }
 }

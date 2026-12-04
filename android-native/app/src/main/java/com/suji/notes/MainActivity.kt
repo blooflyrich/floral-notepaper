@@ -23,6 +23,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.suji.notes.core.ProvideSujiLocale
 import com.suji.notes.core.QuickNoteIngestor
+import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.ui.design.LocalSujiBackground
 import com.suji.notes.ui.navigation.SujiAppShell
 import com.suji.notes.ui.state.AppSessionViewModel
@@ -123,8 +124,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         FloatingBubbleService.setAppInForeground(true)
         FloatingBubbleService.setBubbleVisible(false)
-        // 若已开启悬浮球且有悬浮窗权限，在前台静默保活服务（showBubble=false 绝不前台闪球），
-        // 避免切后台时在 Android 12+ 触发 ForegroundServiceStartNotAllowedException
+        // 1:1 v3.2.2：再次打开/回到素记时复位「拖删临时隐藏」标记，并在前台静默拉活服务（showBubble=false 绝不前台闪球），
+        // 下次切出素记自动恢复悬浮球，同时避免 Android 12+ 后台启动前台服务受限
+        FloatingBubbleStore.setTemporarilyDismissed(this, false)
         if (FloatingBubbleStore.isEnabled(this) && FloatingBubbleService.canDrawOverlays(this)) {
             FloatingBubbleService.start(this, showBubble = false)
         }
@@ -148,6 +150,7 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         vm.lockVaultIfNeeded()
         syncSystemApplicationNightMode()
+        runCatching { SujiLocaleManager.applyAppLocales(vm.session.value.locale) }
     }
 
     override fun onDestroy() {

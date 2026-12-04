@@ -295,3 +295,7 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
     - 接入任何既有 JNI 接口前必须同步核对 `suji-android/src/lib.rs` 与 `suji-core` 的真实返回 Rust 类型（`Vec<T>` / `usize` / `bool` / tagged enum），严禁凭 Kotlin 方法签名或记忆臆断 `KSerializer`。
 27. **隐私过滤视图批量清空边界铁律**：
     - 在存在权限/暗匣过滤的列表（如回收站）执行「全部清空」等破坏性操作时，若当前视图隐藏了受保护条目（`!vaultOpen && rawCount > visibleCount`），严禁调用无差别全库清空接口，必须显式传入当前可见条目 ID 列表执行精准批量删除。
+28. **折叠动效 `spacedBy` 禁区与前台零系统级重载铁律**：
+    - 严禁将 `AnimatedVisibility(expandVertically/shrinkVertically)` 直接作为 `Column(verticalArrangement = Arrangement.spacedBy(...))` 的子节点（退场缩至 `0.dp` 期间仍占槽位保留 `spacedBy` 间距，最后一帧卸载瞬间造成底边硬跳）；必须把触发行与 `AnimatedVisibility` 放入独立的零间距 `Column`，并将 `padding(top = ...)` 写进 `AnimatedVisibility` 内容体内部随裁切框一起平滑归零；
+    - 严禁在前台 Compose 组合期（如 `LaunchedEffect`）直接调用 `AppCompatDelegate.setApplicationLocales(...)`（且 `AndroidManifest.xml` 须同时声明 `locale|layoutDirection`），否则将触发 Activity 重建或系统级配置重载爆闪；前台切语统一仅靠 `LocalSujiResources` 0ms 瞬切，系统级语言与 `UiModeManager.setApplicationNightMode` 均延迟至 `MainActivity.onStop()` 退后台时静默同步；
+    - 悬浮球拖至底部删除靶区仅写入 `temporarilyDismissed = true` 临时隐藏，`MainActivity.onResume()` 必须同步复位 `FloatingBubbleStore.setTemporarilyDismissed(this, false)` 并前台静默拉活服务（`showBubble = false`），确保下次打开并退出素记时自动恢复浮现。

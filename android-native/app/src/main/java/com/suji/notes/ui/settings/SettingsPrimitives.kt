@@ -385,8 +385,10 @@ fun SettingsExpandableBox(
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(tween(190, easing = SujiTokens.EaseOut)) + fadeIn(tween(150)),
-            exit = shrinkVertically(tween(170, easing = SujiTokens.EaseOut)) + fadeOut(tween(130))
+            enter = expandVertically(tween(220, easing = SujiTokens.EaseSilky), expandFrom = Alignment.Top) +
+                fadeIn(tween(170, easing = SujiTokens.EaseOut)),
+            exit = shrinkVertically(tween(200, easing = SujiTokens.EaseSilky), shrinkTowards = Alignment.Top) +
+                fadeOut(tween(120, easing = SujiTokens.EaseOut))
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(start = 11.dp, end = 11.dp, bottom = 11.dp),

@@ -75,16 +75,8 @@ private val ABOUT_TIPS = listOf(
     "编辑正文键入 / 可唤起高频斜杠快捷命令，并按个人使用频次自动置顶。"
 )
 
-private val UPSTREAM_CONTRIBUTORS = listOf(
-    "Achilng", "u-00a0", "xingwangzhe", "gzxx307", "AMagicPear", "zhengqingquan",
-    "Red198f", "mirainya", "sinclair720", "Fann9", "MagicstMagoo", "MirrorChyanDesu",
-    "hanxing-go", "SiskonEmilia", "Lunara-afk", "Kricium", "Gardenia-i", "HwFee",
-    "NoRainLand", "OctoBored", "RaidenAZ", "SenNingPro", "Serendisand",
-    "atrilee0705-netizen", "kukusuyi", "3plus10i", "yltx"
-)
-
 /**
- * 素记 v4 正式关于页（东方牌记品牌卡 + 应用内检查更新 + QQ 群 1093040272 一键复制 + 开源仓库链接 + 技术栈与上游致谢 + 底部小技巧）。
+ * 素记 v4 正式关于页（东方牌记品牌卡 + 应用内检查更新 + QQ 群 1093040272 一键复制 + 开源仓库链接 + 极简技术栈与上游致谢 + 底部小技巧）。
  */
 @Composable
 fun AboutScreen(
@@ -382,31 +374,32 @@ private fun AboutTechAndContributorsCard(onToast: (String) -> Unit) {
         }
 
         HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.6.dp)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(sujiString(R.string.tr_about_contributors), fontSize = 11.5.sp, color = colors.inkFaint)
-            Text(
-                text = "Achilng/floral-notepaper",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                color = colors.accent,
-                modifier = Modifier.clickable {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
                     SettingsSystemHelper.openExternalUrl(context, SettingsSystemHelper.UPSTREAM_REPO_URL, onToast)
                 }
-            )
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            UPSTREAM_CONTRIBUTORS.forEach { login ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(colors.paper.copy(alpha = 0.78f))
-                        .border(0.6.dp, colors.paperDeep.copy(alpha = 0.45f), RoundedCornerShape(50))
-                        .clickable { SettingsSystemHelper.openExternalUrl(context, "https://github.com/$login", onToast) }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text("@$login", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = colors.inkFaint)
-                }
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = sujiString(R.string.tr_about_contributors),
+                    fontSize = 11.5.sp,
+                    color = colors.inkSoft
+                )
+                Text(
+                    text = "基于 Achilng/floral-notepaper 演进 · MIT",
+                    fontSize = 10.sp,
+                    color = colors.inkGhost,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = colors.accent, modifier = Modifier.size(14.dp))
         }
     }
 }
