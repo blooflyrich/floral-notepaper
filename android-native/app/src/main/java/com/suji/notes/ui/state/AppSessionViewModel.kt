@@ -15,6 +15,7 @@ import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.core.SujiBridge
 import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.core.SujiRepository
+import com.suji.notes.ui.design.SujiBackgroundSpec
 import com.suji.notes.ui.home.CoverMetaCache
 import com.suji.notes.ui.theme.MonetEngine
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,8 @@ data class AppSessionState(
     val fontChoice: FontChoice = FontChoice.HARMONY,
     val fontSizeSp: Int = 14,
     val defaultNoteKind: String = "markdown",
+    val readingWidth: String = "comfortable",
+    val background: SujiBackgroundSpec = SujiBackgroundSpec(),
     val floatingBubbleEnabled: Boolean = false,
     val showVaultTopbarButton: Boolean = false,
     val freshDraftNoteId: String? = null,
@@ -100,6 +103,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     private var reloadJob: Job? = null
     private var searchJob: Job? = null
     private var pendingShortcutAction: String? = null
+    private var pendingEnableOverlay: Boolean = false
     private var editorSessionSeq: Long = 0L
 
     init {
@@ -121,6 +125,17 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             fontChoice = repo.getFontChoice(),
             fontSizeSp = repo.getFontSizeSp(),
             defaultNoteKind = repo.getDefaultNoteKind(),
+            readingWidth = repo.getReadingWidth(),
+            background = SujiBackgroundSpec(
+                imagePath = repo.getBackgroundImagePath(),
+                displayName = repo.getBackgroundImageName(),
+                fit = repo.getBackgroundFit(),
+                dim = repo.getBackgroundDim(),
+                blur = repo.getBackgroundBlur(),
+                scale = repo.getBackgroundScale(),
+                positionX = repo.getBackgroundPositionX(),
+                positionY = repo.getBackgroundPositionY()
+            ),
             floatingBubbleEnabled = repo.getFloatingBubbleEnabled(),
             showVaultTopbarButton = repo.getShowVaultTopbarButton()
         )
@@ -140,35 +155,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
             _allNotes.value = notes
             _session.update { s ->
-                val resolvedLocale = config?.locale?.let(SujiLocaleManager::normalizeTag) ?: s.locale
-                val resolvedPaper = config?.paperTheme?.takeIf { it.isNotBlank() } ?: s.paperThemeId
-                val resolvedTheme = config?.theme?.takeIf { it.isNotBlank() } ?: s.themeMode
-                val resolvedTexture = config?.paperTexture?.takeIf { it.isNotBlank() } ?: s.paperTexture
-                val resolvedGlass = config?.liquidGlassCards ?: s.liquidGlassCards
-                val resolvedFontSize = config?.fontSize ?: s.fontSizeSp
-                val resolvedDefaultKind = config?.defaultNoteKind?.takeIf { it.isNotBlank() } ?: s.defaultNoteKind
-                val resolvedVaultBtn = config?.showVaultTopbarButton ?: s.showVaultTopbarButton
-
-                repo.setLocale(resolvedLocale)
-                repo.setPaperThemeId(resolvedPaper)
-                repo.setThemeMode(resolvedTheme)
-                repo.setPaperTexture(resolvedTexture)
-                repo.setLiquidGlassCards(resolvedGlass)
-                repo.setFontSizeSp(resolvedFontSize)
-                repo.setDefaultNoteKind(resolvedDefaultKind)
-                repo.setShowVaultTopbarButton(resolvedVaultBtn)
-
-                s.copy(
+                appearance.reconcileFromConfig(config, s).copy(
                     isReady = true,
-                    config = config ?: s.config,
-                    locale = resolvedLocale,
-                    paperThemeId = resolvedPaper,
-                    themeMode = resolvedTheme,
-                    paperTexture = resolvedTexture,
-                    liquidGlassCards = resolvedGlass,
-                    fontSizeSp = resolvedFontSize,
-                    defaultNoteKind = resolvedDefaultKind,
-                    showVaultTopbarButton = resolvedVaultBtn,
                     categories = categories,
                     noteCountTotal = notes.size,
                     coreBootMillis = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
@@ -257,7 +245,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun requestQuickVoice() = showToast("语音速记条将在 Stage 4 完整上线")
+    fun requestQuickVoice() = showToast("语音速记条将在 Stage 4B 完整上线")
 
     fun updateSearchQuery(query: String) {
         homeFilter.updateSearchQuery(query)
@@ -405,7 +393,11 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun toggleFloatingBubble(enabled: Boolean): Boolean {
         val app = getApplication<Application>()
-        if (enabled && !FloatingBubbleService.canDrawOverlays(app)) return false
+        if (enabled && !FloatingBubbleService.canDrawOverlays(app)) {
+            pendingEnableOverlay = true
+            return false
+        }
+        pendingEnableOverlay = false
         FloatingBubbleStore.setTemporarilyDismissed(app, false)
         setFloatingBubbleEnabledState(enabled)
         if (enabled) {
@@ -417,6 +409,15 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             showToast("悬浮球已关闭")
         }
         return true
+    }
+
+    fun onOverlayPermissionMaybeGranted() {
+        if (!pendingEnableOverlay) return
+        val app = getApplication<Application>()
+        if (FloatingBubbleService.canDrawOverlays(app)) {
+            pendingEnableOverlay = false
+            toggleFloatingBubble(true)
+        }
     }
 
     private fun persistConfig(transform: (AppConfig) -> AppConfig) {

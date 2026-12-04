@@ -158,6 +158,7 @@ fun SujiAppShell(
             allNotes = allNotes,
             filterQuery = filterQuery,
             derivedHome = derivedHome,
+            vaultOpen = vaultOpen,
             vm = vm,
             swipeProgress = swipeProgress,
             subpageDepth = { subpageDepth.value }

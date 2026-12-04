@@ -1,10 +1,8 @@
 package com.suji.notes.ui.design
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -30,89 +28,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.hazeSource
 import kotlin.math.max
 import kotlin.math.min
-
-/**
- * 1:1 复刻 `v3.2.2` 手工宣纸底纹层（独立于内容层，作为兄弟 `bgHazeState` 的实时采样源）：
- * 液态玻璃卡片直接透出背后的宣纸竹帘细纹，杜绝父子自引用模糊失灵。
- */
-@Composable
-fun PaperBackgroundLayer(
-    bgHazeState: HazeState? = null,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalSujiColors.current
-    val baseMod = modifier
-        .fillMaxSize()
-        .background(colors.paper)
-        .let { if (bgHazeState != null) it.hazeSource(bgHazeState) else it }
-
-    Box(modifier = baseMod) {
-        PaperTextureOverlay(
-            texture = colors.paperTexture,
-            isDark = colors.isDark
-        )
-    }
-}
-
-@Composable
-fun PaperTextureOverlay(
-    texture: String,
-    isDark: Boolean,
-    modifier: Modifier = Modifier
-) {
-    if (texture == "off") return
-    val colors = LocalSujiColors.current
-    val isRich = texture == "rich"
-
-    val laidAlpha = when {
-        isRich && isDark -> 0.055f
-        isRich -> 0.48f
-        isDark -> 0.028f
-        else -> 0.28f
-    }
-    val laidColor = if (isDark) colors.ink.copy(alpha = laidAlpha) else colors.paperDeep.copy(alpha = laidAlpha)
-    val chainAlpha = if (isDark) 0.042f else 0.34f
-    val chainColor = if (isDark) colors.ink.copy(alpha = chainAlpha) else colors.paperDeep.copy(alpha = chainAlpha)
-    val sheenColor = if (isDark) {
-        Color.White.copy(alpha = if (isRich) 0.045f else 0.03f)
-    } else {
-        Color.White.copy(alpha = if (isRich) 0.42f else 0.30f)
-    }
-
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(sheenColor, Color.Transparent),
-                center = Offset(w * 0.5f, 0f),
-                radius = (w * 0.72f).coerceAtLeast(1f)
-            )
-        )
-
-        val laidStep = (if (isRich) 5.dp else 6.dp).toPx().coerceAtLeast(5f)
-        val laidStroke = 0.75.dp.toPx().coerceAtLeast(1f)
-        var y = laidStep
-        while (y < h) {
-            drawLine(color = laidColor, start = Offset(0f, y), end = Offset(w, y), strokeWidth = laidStroke)
-            y += laidStep
-        }
-
-        if (isRich) {
-            val chainStep = 42.dp.toPx().coerceAtLeast(48f)
-            val chainStroke = 0.85.dp.toPx().coerceAtLeast(1f)
-            var x = chainStep * 0.65f
-            while (x < w) {
-                drawLine(color = chainColor, start = Offset(x, 0f), end = Offset(x, h), strokeWidth = chainStroke)
-                x += chainStep
-            }
-        }
-    }
-}
 
 private class ShadowRingSpec(
     val topLeft: Offset,

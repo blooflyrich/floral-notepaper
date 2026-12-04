@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -124,10 +125,14 @@ internal fun NoteEditorScrollBody(
             LocalEditorViewportBounds provides viewportBounds,
             LocalEditorScrollValue provides { bodyScroll.value }
         ) {
+            val isFullWidth = session.readingWidth == "full"
+            val hPad = if (isFullWidth) 12.dp else SujiTokens.EditorHorizontalPadding
+            val paneMod = if (isFullWidth) Modifier.fillMaxWidth() else Modifier.widthIn(max = 700.dp).fillMaxWidth()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(bodyScroll)
+                    .verticalScroll(bodyScroll),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (controller.noteNotFound) {
                     Text("该笔记不存在或已被移除", fontSize = 14.sp, color = colors.inkGhost, modifier = Modifier.padding(20.dp))
@@ -150,8 +155,10 @@ internal fun NoteEditorScrollBody(
                         onRequestFocus = controller::requestPlainFocus,
                         onSelectImageId = onSelectImageKey,
                         onPreviewImageFullscreen = onPreviewImageFullscreen,
-                        onAnnotateImage = { vm.showToast("图片涂鸦标注将在 Stage 4 完整上线") },
-                        onSlashTriggerChange = onPlainSlashTrigger
+                        onAnnotateImage = { vm.showToast("图片涂鸦标注将在 Stage 4B 完整上线") },
+                        onSlashTriggerChange = onPlainSlashTrigger,
+                        horizontalPadding = hPad,
+                        modifier = paneMod
                     )
                 } else if (controller.markdownMode == MarkdownViewMode.EDIT) {
                     MarkdownSourcePane(
@@ -161,7 +168,9 @@ internal fun NoteEditorScrollBody(
                         focusAtEndSignal = controller.focusAtEndSignal,
                         scrollState = bodyScroll,
                         onValueChange = { controller.onMarkdownChange(it) },
-                        onSlashTriggerChange = onMdSlashTrigger
+                        onSlashTriggerChange = onMdSlashTrigger,
+                        horizontalPadding = hPad,
+                        modifier = paneMod
                     )
                 } else {
                     MarkdownPreviewBody(
@@ -174,7 +183,9 @@ internal fun NoteEditorScrollBody(
                         onSelectImageKey = onSelectImageKey,
                         onMutateMarkdown = controller::onPreviewContentMutated,
                         onPreviewImageFullscreen = onPreviewImageFullscreen,
-                        onAnnotateImage = { vm.showToast("图片涂鸦标注将在 Stage 4 完整上线") }
+                        onAnnotateImage = { vm.showToast("图片涂鸦标注将在 Stage 4B 完整上线") },
+                        horizontalPadding = hPad,
+                        modifier = paneMod
                     )
                 }
             }
@@ -277,7 +288,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
         saveState = controller.saveState,
         onDismiss = onDismissMore,
         onSaveNow = { controller.saveNowAsync(manual = true) },
-        onOpenPoster = { vm.showToast("宣纸长图海报将在 Stage 4 完整上线") },
+        onOpenPoster = { vm.showToast("宣纸长图海报将在 Stage 4B 完整上线") },
         onExportMarkdown = {
             if (controller.noteId.isNotBlank()) {
                 controller.saveNowAsync(manual = false)

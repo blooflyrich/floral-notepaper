@@ -316,6 +316,7 @@ private fun NoteEditorMainCanvas(
                         flags.tagEditing = editing
                         if (editing) { flags.moreMenu = false; flags.privacySheet = false }
                     },
+                    readingWidth = session.readingWidth,
                     modifier = Modifier.pointerInput(flags.selectedImageKey) {
                         if (flags.selectedImageKey != null) {
                             detectTapGestures { flags.selectedImageKey = null }

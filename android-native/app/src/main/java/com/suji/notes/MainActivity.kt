@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,6 +23,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.suji.notes.core.ProvideSujiLocale
 import com.suji.notes.core.QuickNoteIngestor
+import com.suji.notes.ui.design.LocalSujiBackground
 import com.suji.notes.ui.navigation.SujiAppShell
 import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.SujiRoute
@@ -97,7 +99,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    SujiAppShell(vm = vm)
+                    CompositionLocalProvider(LocalSujiBackground provides session.background) {
+                        SujiAppShell(vm = vm)
+                    }
                 }
             }
         }
@@ -124,6 +128,7 @@ class MainActivity : AppCompatActivity() {
         if (FloatingBubbleStore.isEnabled(this) && FloatingBubbleService.canDrawOverlays(this)) {
             FloatingBubbleService.start(this, showBubble = false)
         }
+        vm.onOverlayPermissionMaybeGranted()
         vm.appearance.refreshMonetWallpaperIfAuto()
         drainPendingQuickNotes()
     }

@@ -37,9 +37,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.core.NoteMetadata
+import com.suji.notes.ui.about.AboutScreen
 import com.suji.notes.ui.design.SujiSwipeBackContainer
 import com.suji.notes.ui.editor.NoteEditorScreen
 import com.suji.notes.ui.home.CategoryBrowserScreen
+import com.suji.notes.ui.settings.SettingsScreen
 import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.HomeDerivedData
@@ -47,12 +49,13 @@ import com.suji.notes.ui.state.HomeFilterQuery
 import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
+import com.suji.notes.ui.trash.TrashScreen
 import kotlin.math.roundToInt
 
 /**
- * 顶层全屏子页路由叠层（分类浏览 / 双引擎编辑器 / 设置与回收站沙盒）：
+ * 顶层全屏子页路由叠层（分类浏览 / 双引擎编辑器 / 正式设置页 / 回收站 / 关于页）：
  * - 笔记打开采用专属柔润共享展开曲线（微幅弹性放大 + 宣纸轻盈浮升 + 卡片 22dp 圆角向全屏舒展）；
- * - 侧滑关闭时切 `ExitTransition.None`，避免离屏页缩放回拉边缘残影。
+ * - 所有全屏子页侧滑关闭一律切 `ExitTransition.None`（严守 DEV_NOTES 第 25 条），杜绝离屏退场倒拉残影。
  */
 @Composable
 internal fun SujiSubpageOverlays(
@@ -60,6 +63,7 @@ internal fun SujiSubpageOverlays(
     allNotes: List<NoteMetadata>,
     filterQuery: HomeFilterQuery,
     derivedHome: HomeDerivedData,
+    vaultOpen: Boolean,
     vm: AppSessionViewModel,
     swipeProgress: MutableFloatState,
     subpageDepth: () -> Float
@@ -76,14 +80,6 @@ internal fun SujiSubpageOverlays(
         editorClosedBySwipe = false
     }
 
-    val slideEnter = remember {
-        slideInHorizontally(tween(SujiTokens.RouteAnimDurationMs, easing = SujiTokens.EaseOut)) { it / 3 } +
-            fadeIn(tween(180, easing = SujiTokens.EaseOut))
-    }
-    val slideExit = remember {
-        slideOutHorizontally(tween(200, easing = SujiTokens.EaseOut)) { it / 3 } +
-            fadeOut(tween(160, easing = SujiTokens.EaseOut))
-    }
     val editorEnter = remember {
         scaleIn(initialScale = 0.935f, animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f)) +
             slideIn(
@@ -101,21 +97,22 @@ internal fun SujiSubpageOverlays(
             fadeOut(tween(185, easing = SujiTokens.EaseOut))
     }
 
-    AnimatedVisibility(visible = session.route == SujiRoute.CategoryBrowser, enter = slideEnter, exit = slideExit) {
-        BackHandler { vm.navigateHome() }
-        SujiSwipeBackContainer(enabled = true, onProgressChange = { swipeProgress.floatValue = it }, onClose = vm::navigateHome) {
-            CategoryBrowserScreen(
-                scopedNotes = derivedHome.scopedNotes,
-                categories = session.categories,
-                activeCategory = filterQuery.selectedCategory,
-                onSelectCategory = vm.homeFilter::selectCategory,
-                onCreateNoteInCategory = { cat -> vm.createNewNote(categoryOverride = cat) },
-                onCreateCategory = { vm.noteActions.createCategory(it) },
-                onRenameCategory = vm::renameCategory,
-                onDeleteCategory = vm::deleteCategory,
-                onClose = vm::navigateHome
-            )
-        }
+    SwipeableSubpageOverlay(
+        visible = session.route == SujiRoute.CategoryBrowser,
+        swipeProgress = swipeProgress,
+        onClose = vm::navigateHome
+    ) {
+        CategoryBrowserScreen(
+            scopedNotes = derivedHome.scopedNotes,
+            categories = session.categories,
+            activeCategory = filterQuery.selectedCategory,
+            onSelectCategory = vm.homeFilter::selectCategory,
+            onCreateNoteInCategory = { cat -> vm.createNewNote(categoryOverride = cat) },
+            onCreateCategory = { vm.noteActions.createCategory(it) },
+            onRenameCategory = vm::renameCategory,
+            onDeleteCategory = vm::deleteCategory,
+            onClose = vm::navigateHome
+        )
     }
 
     AnimatedVisibility(
@@ -128,7 +125,6 @@ internal fun SujiSubpageOverlays(
             enabled = true,
             onProgressChange = { swipeProgress.floatValue = it },
             onSwipeLock = {
-                // 1:1 v3.1.2：锁定横滑第 1 帧立刻失焦收键盘并收起印签/隐私/斜杠/菜单全部浮层
                 editorDismissSignal++
                 focusManager.clearFocus(force = true)
                 keyboardController?.hide()
@@ -162,12 +158,85 @@ internal fun SujiSubpageOverlays(
         }
     }
 
-    val isSandboxRoute = session.route == SujiRoute.Settings || session.route == SujiRoute.Trash || session.route == SujiRoute.About
-    AnimatedVisibility(visible = isSandboxRoute, enter = slideEnter, exit = slideExit) {
-        BackHandler { vm.navigateHome() }
-        SujiSwipeBackContainer(enabled = true, onProgressChange = { swipeProgress.floatValue = it }, onClose = vm::navigateHome) {
-            Stage2SubpageSandbox(route = session.route, session = session, vm = vm, onBack = vm::navigateHome)
-        }
+    SwipeableSubpageOverlay(
+        visible = session.route == SujiRoute.Settings,
+        swipeProgress = swipeProgress,
+        onClose = vm::navigateHome
+    ) {
+        SettingsScreen(
+            session = session,
+            allNotes = allNotes,
+            vm = vm,
+            onBack = vm::navigateHome
+        )
+    }
+
+    SwipeableSubpageOverlay(
+        visible = session.route == SujiRoute.Trash,
+        swipeProgress = swipeProgress,
+        onClose = vm::navigateHome
+    ) {
+        TrashScreen(
+            vaultOpen = vaultOpen,
+            repo = vm.repo,
+            onNotesChanged = vm::scheduleReloadNotes,
+            onToast = vm::showToast,
+            onBack = vm::navigateHome
+        )
+    }
+
+    SwipeableSubpageOverlay(
+        visible = session.route == SujiRoute.About,
+        swipeProgress = swipeProgress,
+        onClose = vm::navigateHome
+    ) {
+        AboutScreen(
+            onToast = vm::showToast,
+            onBack = vm::navigateHome
+        )
+    }
+}
+
+@Composable
+private fun SwipeableSubpageOverlay(
+    visible: Boolean,
+    swipeProgress: MutableFloatState,
+    onClose: () -> Unit,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var closedBySwipe by remember { mutableStateOf(false) }
+    if (visible) closedBySwipe = false
+
+    val slideEnter = remember {
+        slideInHorizontally(tween(SujiTokens.RouteAnimDurationMs, easing = SujiTokens.EaseOut)) { it / 3 } +
+            fadeIn(tween(180, easing = SujiTokens.EaseOut))
+    }
+    val slideExit = remember {
+        slideOutHorizontally(tween(200, easing = SujiTokens.EaseOut)) { it / 3 } +
+            fadeOut(tween(160, easing = SujiTokens.EaseOut))
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideEnter,
+        exit = if (closedBySwipe) ExitTransition.None else slideExit
+    ) {
+        BackHandler(onBack = onClose)
+        SujiSwipeBackContainer(
+            enabled = true,
+            onProgressChange = { swipeProgress.floatValue = it },
+            onSwipeLock = {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            },
+            onClose = {
+                closedBySwipe = true
+                onClose()
+            },
+            content = content
+        )
     }
 }
 

@@ -271,3 +271,27 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
     - 编辑器固定头（标题/元数据/印签）须独立于 `verticalScroll` 之外防顶出屏；`.imePadding()` 与键盘伴随工具栏高度避让须写在滚动容器外层裁齐视口；源码与块编辑器须基于 `onTextLayout` 精确光标 `Rect` 监听 `imeBottomPx` / 视口高 / `maxValue` / 选区主动推滚（留 ≥ 32dp 呼吸留白，严禁将 `scrollState.value` 写入 `LaunchedEffect` 键避免键盘态抢滚）；编辑输入框须通过 `InterceptPlatformTextInput` + `InputConnectionCompat` + `OnReceiveContentListener` + 文件头魔数嗅探承接系统与输入法剪贴板贴图。
 25. **丝滑转场零硬跳与侧滑离屏退场铁律**：
     - 打开/关闭全屏子页时，底层页面景深缩放与暗幕必须由 `Animatable` + `derivedStateOf` + `graphicsLayer`/`drawBehind` 驱动（0 重组、严禁 0ms 硬跳，侧滑关闭须 `snapTo` 当前视觉深度无缝交接）；笔记打开须第 0 帧用内存 `NoteMetadata` 预填标题与印签避免空纸闪现；凡 `SujiSwipeBackContainer` 经手势滑出屏外关闭的路由，退场动画必须切 `ExitTransition.None`，严禁对已离屏内容叠加 `scaleOut` 导致边缘倒拉入屏。
+
+---
+
+## 2026-12-04 · Stage 4A 模块化设置页、暗匣安全回收站与关于页复盘
+
+### 一、关键排障与架构加固记录
+
+1. **修复 `SujiRepository.cleanUnusedImages` 的 JNI 返回值反序列化错配**：
+   - _现象与根因_：Rust `suji-core` `clean_unused_images(&note_id, &content)` 及 `suji-android` JNI 桥实际返回 `Result<Vec<String>, AppError>`（JSON `{"ok":["a.png", ...]}`），但 Kotlin 侧原先误用 `Int.serializer()` 解码，导致调用清理未使用图片必报反序列化失败。
+   - _修复_：改为 `ListSerializer(String.serializer())` 并 `.map { it.size }`，同时在设置页「全库清理未使用图片」中仅遍历活跃笔记目录逐篇调用 Rust 清理，绝不误删回收站或待同步附件。
+2. **回收站未解锁暗匣「零泄露 + 防误清」双保险**：
+   - _问题_：未解锁暗匣时前端已过滤掉 `note.isVault` 笔记，但如果此时用户点「清空回收站」并直接调用 `nativeNotesTrashEmpty()`，Rust 侧会把底层隐藏的已删暗匣笔记一并永久清空。
+   - _修复_：抽离 `TrashPrivacyFilter` 纯逻辑并在 `Stage4ASettingsTrashAboutTests` 锁死：未解锁时既彻底隐藏暗匣已删笔记与防窥正文摘要，又在检测到 `rawCount > visibleCount` 时自动改走 `purgeNotesBatch(visibleIds)`，仅清除用户可见项，绝不静默销毁隐藏的暗匣笔记。
+3. **设置页横向滑块与 `SujiSwipeBackContainer` 零冲突**：
+   - _方案_：`SujiSwipeBackContainer` 在外层 `PointerEventPass.Main`（子→父冒泡阶段）检测 `change.isConsumed`；自定义 `SettingsLinearTrackSlider`（同时服务字号/缩进/防抖/背景图 5 项滑块与莫奈色相/浓淡光谱条）在 `Main` 通道第一时间消费 `down` 与拖动事件，手指拖动任意滑块绝不误触滑返退出设置页。
+4. **独立 `PaperBackgroundLayer.kt` 与 `Stage1VerificationPages.kt` 退场**：
+   - 将宣纸底纹与自定义背景图（`cover` / `contain` / `repeat`、遮罩、缩放、横纵定位、Android 12+ GPU 实时模糊）抽离至独立 `PaperBackgroundLayer.kt` 并经 `LocalSujiBackground` 全局注入，同步将 `SujiGlassSurface.kt` 压回 331 行；彻底删除临时验机沙盒 `Stage1VerificationPages.kt`，全 `ui/` 正式模块 100% 守住单文件 ≤ 450 行与单 `@Composable` ≤ 150 行红线。
+
+### 二、新增硬性工程约束规则（第 26–27 条）
+
+26. **JNI 契约双端逐行核对铁律**：
+    - 接入任何既有 JNI 接口前必须同步核对 `suji-android/src/lib.rs` 与 `suji-core` 的真实返回 Rust 类型（`Vec<T>` / `usize` / `bool` / tagged enum），严禁凭 Kotlin 方法签名或记忆臆断 `KSerializer`。
+27. **隐私过滤视图批量清空边界铁律**：
+    - 在存在权限/暗匣过滤的列表（如回收站）执行「全部清空」等破坏性操作时，若当前视图隐藏了受保护条目（`!vaultOpen && rawCount > visibleCount`），严禁调用无差别全库清空接口，必须显式传入当前可见条目 ID 列表执行精准批量删除。

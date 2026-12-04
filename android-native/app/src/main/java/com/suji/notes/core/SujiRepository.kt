@@ -142,6 +142,41 @@ class SujiRepository(private val appContext: Context) {
     fun getShowVaultTopbarButton(): Boolean = prefs.getBoolean("show_vault_topbar_button", false)
     fun setShowVaultTopbarButton(show: Boolean) { prefs.edit().putBoolean("show_vault_topbar_button", show).apply() }
 
+    fun getReadingWidth(): String = if (prefs.getString("reading_width", "comfortable") == "full") "full" else "comfortable"
+    fun setReadingWidth(width: String) {
+        prefs.edit().putString("reading_width", if (width == "full") "full" else "comfortable").apply()
+    }
+
+    fun getBackgroundImagePath(): String = prefs.getString("bg_image_path", "") ?: ""
+    fun getBackgroundImageName(): String = prefs.getString("bg_image_name", "") ?: ""
+    fun getBackgroundFit(): String = prefs.getString("bg_fit", "cover") ?: "cover"
+    fun getBackgroundDim(): Float = prefs.getFloat("bg_dim", 0.25f).coerceIn(0f, 1f)
+    fun getBackgroundBlur(): Float = prefs.getFloat("bg_blur", 0f).coerceIn(0f, 20f)
+    fun getBackgroundScale(): Float = prefs.getFloat("bg_scale", 1f).coerceIn(0.5f, 2f)
+    fun getBackgroundPositionX(): Float = prefs.getFloat("bg_pos_x", 50f).coerceIn(0f, 100f)
+    fun getBackgroundPositionY(): Float = prefs.getFloat("bg_pos_y", 50f).coerceIn(0f, 100f)
+    fun saveBackgroundPrefs(
+        path: String,
+        displayName: String,
+        fit: String,
+        dim: Float,
+        blur: Float,
+        scale: Float,
+        posX: Float,
+        posY: Float
+    ) {
+        prefs.edit()
+            .putString("bg_image_path", path)
+            .putString("bg_image_name", displayName)
+            .putString("bg_fit", fit)
+            .putFloat("bg_dim", dim.coerceIn(0f, 1f))
+            .putFloat("bg_blur", blur.coerceIn(0f, 20f))
+            .putFloat("bg_scale", scale.coerceIn(0.5f, 2f))
+            .putFloat("bg_pos_x", posX.coerceIn(0f, 100f))
+            .putFloat("bg_pos_y", posY.coerceIn(0f, 100f))
+            .apply()
+    }
+
     fun getLocale(): String = SujiLocaleManager.normalizeTag(prefs.getString("locale", SujiLocaleManager.ZH_CN))
     fun setLocale(tag: String) {
         prefs.edit().putString("locale", SujiLocaleManager.normalizeTag(tag)).apply()
@@ -315,7 +350,10 @@ class SujiRepository(private val appContext: Context) {
     suspend fun cleanUnusedImages(noteId: String, content: String): Result<Int> =
         withContext(Dispatchers.IO) {
             ensureInitialized()
-            decodeEnvelope(SujiBridge.nativeImagesCleanUnused(noteId, content), Int.serializer())
+            decodeEnvelope(
+                SujiBridge.nativeImagesCleanUnused(noteId, content),
+                ListSerializer(String.serializer())
+            ).map { it.size }
         }
 
     suspend fun saveAudioBytes(noteId: String, extension: String, bytes: ByteArray): Result<String> =

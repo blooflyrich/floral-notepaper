@@ -29,6 +29,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
@@ -77,6 +78,7 @@ fun MarkdownSourcePane(
     scrollState: ScrollState,
     onValueChange: (TextFieldValue) -> Unit,
     onSlashTriggerChange: (SlashTrigger?) -> Unit,
+    horizontalPadding: Dp = SujiTokens.EditorHorizontalPadding,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
@@ -151,7 +153,7 @@ fun MarkdownSourcePane(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 240.dp)
-            .padding(horizontal = SujiTokens.EditorHorizontalPadding)
+            .padding(horizontal = horizontalPadding)
             .padding(top = 12.dp, bottom = 44.dp)
             .focusRequester(focusRequester)
             .onFocusChanged { isFocused = it.isFocused },
@@ -184,6 +186,7 @@ fun MarkdownPreviewBody(
     onMutateMarkdown: (String) -> Unit,
     onPreviewImageFullscreen: (String) -> Unit,
     onAnnotateImage: (String) -> Unit,
+    horizontalPadding: Dp = SujiTokens.EditorHorizontalPadding,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
@@ -195,7 +198,7 @@ fun MarkdownPreviewBody(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = SujiTokens.EditorHorizontalPadding)
+            .padding(horizontal = horizontalPadding)
             .padding(top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {

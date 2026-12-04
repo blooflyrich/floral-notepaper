@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -82,18 +83,25 @@ fun EditorMetaHeader(
     onChangeTags: (List<String>) -> Unit,
     onClickTag: (String) -> Unit,
     onTagEditingChanged: (Boolean) -> Unit = {},
+    readingWidth: String = "comfortable",
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val isFullWidth = readingWidth == "full"
+    val hPad = if (isFullWidth) 12.dp else SujiTokens.EditorHorizontalPadding
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = SujiTokens.EditorHorizontalPadding)
-            .padding(top = 10.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Column(
+            modifier = Modifier
+                .then(if (isFullWidth) Modifier.fillMaxWidth() else Modifier.widthIn(max = 700.dp).fillMaxWidth())
+                .padding(horizontal = hPad)
+                .padding(top = 10.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
         val titleStyle = TextStyle(
             fontFamily = fontFamily,
             fontSize = 21.sp,
@@ -191,12 +199,15 @@ fun EditorMetaHeader(
             onClickTag = onClickTag,
             onEditingChanged = onTagEditingChanged
         )
+        }
+        HorizontalDivider(
+            color = colors.paperDeep.copy(alpha = 0.35f),
+            thickness = 0.6.dp,
+            modifier = Modifier
+                .then(if (isFullWidth) Modifier.fillMaxWidth() else Modifier.widthIn(max = 700.dp).fillMaxWidth())
+                .padding(horizontal = hPad)
+        )
     }
-    HorizontalDivider(
-        color = colors.paperDeep.copy(alpha = 0.35f),
-        thickness = 0.6.dp,
-        modifier = Modifier.padding(horizontal = SujiTokens.EditorHorizontalPadding)
-    )
 }
 
 @Composable

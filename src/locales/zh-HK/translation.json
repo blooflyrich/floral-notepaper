@@ -1,12 +1,20 @@
 {
   "about": {
     "closeTitle": "關閉關於",
-    "contributors": "貢獻者",
+    "communityGroup": "用戶交流群",
+    "communityCopied": "已複製 ✓",
+    "communityCopy": "複製群號",
+    "communityCopiedToast": "已複製交流群號 {{groupId}}",
+    "contributors": "上游致謝與貢獻者",
+    "description": "純本地、無帳號、無雲端的 Windows & Android 雙端筆記與便箋。資料完全儲存在你的本地裝置中，區域網路內端到端加密同步。",
     "feedback": "反饋問題",
-    "github": "GitHub",
-    "license": "許可證",
+    "github": "GitHub 開源倉庫",
+    "license": "開源許可證",
+    "mobilePlatform": "Android 純原生端",
     "productName": "素記",
+    "releases": "版本發佈與更新日誌",
     "summary": "素紙輕記 · 純粹本地",
+    "techStack": "核心技術棧",
     "tipPrefix": "您知道嗎：",
     "title": "關於",
     "version": "版本：v{{version}}"
@@ -17,9 +25,12 @@
     "cancel": "取消",
     "default": "預設",
     "delete": "刪除",
+    "done": "完成",
     "externalFileCount": "{{count}} 個外部檔案",
+    "loading": "載入中…",
     "noteCount": "{{count}} 篇筆記",
     "operationFailed": "操作失敗",
+    "processing": "處理中…",
     "save": "儲存",
     "untitledNote": "無標題筆記",
     "untitledFile": "未命名檔案",
@@ -158,6 +169,26 @@
       "quickNotepad": "快捷便箋",
       "restore": "還原視窗",
       "settings": "設定"
+    },
+    "trash": {
+      "title": "回收筒",
+      "hint": "刪除的筆記會同步至另一台裝置；還原或徹底刪除同樣會同步。",
+      "empty": "回收筒是空的",
+      "batchManage": "批次管理",
+      "selectAll": "全選",
+      "unselectAll": "取消全選",
+      "selectedCount": "已選 {{count}} 項",
+      "batchRestore": "批次還原",
+      "batchPurge": "徹底刪除",
+      "emptyAll": "清空",
+      "emptyAllConfirm": "確定徹底清空目前全部 {{count}} 篇回收筒筆記？刪除後無法還原。",
+      "confirmEmptyAll": "確認清空",
+      "batchPurgeConfirm": "確定徹底刪除所選 {{count}} 篇筆記？刪除後無法還原。",
+      "purgeConfirm": "徹底刪除後無法還原",
+      "confirmPurge": "確認刪除",
+      "restore": "還原",
+      "purge": "徹底刪除",
+      "maskedPreview": "🔒 防窺內容已隱藏"
     }
   },
   "noteMenu": {
@@ -404,10 +435,11 @@
     },
     "visibilityShortcut": "顯示／隱藏視窗快捷鍵",
     "background": {
-      "label": "背景圖片",
-      "default": "預設背景",
+      "label": "自訂背景圖片",
+      "default": "預設宣紙",
+      "set": "已設定",
       "choose": "選擇",
-      "clear": "清除背景圖片",
+      "clear": "清除",
       "dim": "遮罩",
       "scale": "縮放",
       "positionX": "橫向",
@@ -418,6 +450,81 @@
         "contain": "完整",
         "repeat": "平鋪"
       }
+    },
+    "mobileBadge": "流動版",
+    "appearance": {
+      "title": "外觀與宣紙質感",
+      "subtitle": "紙色、肌理與版心即時生效"
+    },
+    "paperTheme": {
+      "label": "東方紙色",
+      "syncHint": "同步聯動懸浮球"
+    },
+    "paperTexture": {
+      "label": "宣紙肌理質感",
+      "hint": "竹簾細紋 · 溫潤紙光",
+      "off": "素淨",
+      "subtle": "輕雅簾紋",
+      "rich": "古雅宣紋"
+    },
+    "liquidGlassCards": {
+      "label": "液態玻璃卡片（Liquid Glass）",
+      "hint": "開啟後瀑布流與卡片呈通透晶體折光，關閉恢復高對比素紙卡片。"
+    },
+    "readingWidth": {
+      "label": "正文閱讀版心",
+      "hint": "大螢幕置中黃金寬 · 手機端舒展留白",
+      "comfortable": "黃金版心",
+      "full": "鋪滿視窗"
+    },
+    "writing": {
+      "title": "寫作與閱讀",
+      "subtitle": "預設類型、字體與編輯體驗"
+    },
+    "defaultNoteKind": {
+      "label": "預設新增筆記類型",
+      "hint": "點「+ 新增」預設使用",
+      "markdown": "Markdown",
+      "plain": "普通筆記"
+    },
+    "fontChoice": {
+      "label": "正文與介面字體",
+      "harmony": "鴻蒙黑體",
+      "system": "系統字體",
+      "serif": "書卷宋體"
+    },
+    "floating": {
+      "title": "懸浮速記與背景保活",
+      "subtitle": "隨記隨開，免彈窗截圖插圖",
+      "bubbleLabel": "速記懸浮球（隨記隨開隨走）",
+      "quickShotTitle": "無彈窗快捷截圖（Android 11+）",
+      "batteryTitle": "防背景殺進程（電池不受限制）",
+      "ready": "已就緒 ✓",
+      "stalled": "去重連",
+      "goOpen": "去開啟",
+      "allowed": "已放行 ✓",
+      "goSet": "去設定"
+    },
+    "vault": {
+      "title": "私密防窺與暗匣",
+      "subtitle": "防窺遮罩 + 指紋/PIN 隱身鎖",
+      "showTopbarLabel": "在頂欄顯示暗匣快捷圖示",
+      "lockTitle": "暗匣安全鎖（目前已收納 {{count}} 篇）",
+      "setPin": "設定 PIN",
+      "changePin": "修改 PIN",
+      "openVault": "開啟暗匣"
+    },
+    "storage": {
+      "title": "備份、清理與更新",
+      "subtitle": "純本地零雲端 · 全量可控",
+      "backupTitle": "一鍵全量 ZIP 備份",
+      "backupDesc": "打包全部筆記、印籤、圖片、錄音與分類為標準 ZIP 並調起系統儲存/分享。",
+      "exportBackup": "匯出備份",
+      "exporting": "打包中…",
+      "cleanTitle": "清理全庫未使用圖片",
+      "cleanDesc": "掃描全部活躍筆記附件目錄，安全清除正文已不再引用的殘留圖片。",
+      "cleanNow": "立即清理",
+      "cleaning": "掃描中…"
     }
   },
   "tile": {
@@ -439,9 +546,9 @@
     "autoHint": "同一 WiFi 下開啟兩台裝置即自動連線並同步，無需帳號、無需配對碼；筆記改動後自動同步（不經任何雲端服務）",
     "connection": "連線狀態",
     "connected": "已自動連線",
-  "searching": "正在尋找同一 WiFi 下的裝置…",
-  "firewallHint": "另一端已開啟卻一直搜不到？Windows 防火牆可能攔截了區域網路入站。請以管理員權限放行 UDP 17320 / TCP 17321，或改用安裝包（安裝時自動放行）。",
-  "connectedDevices": "已連線裝置",
+    "searching": "正在尋找同一 WiFi 下的裝置…",
+    "firewallHint": "另一端已開啟卻一直搜不到？Windows 防火牆可能攔截了區域網路入站。請以管理員權限放行 UDP 17320 / TCP 17321，或改用安裝包（安裝時自動放行）。",
+    "connectedDevices": "已連線裝置",
     "lastSync": "最近同步",
     "syncNow": "立即同步",
     "syncing": "正在同步…",

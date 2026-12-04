@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
@@ -51,6 +52,7 @@ fun PlainNoteEditorPane(
     onPreviewImageFullscreen: (String) -> Unit,
     onAnnotateImage: (String) -> Unit,
     onSlashTriggerChange: (String?, SlashTrigger?) -> Unit,
+    horizontalPadding: Dp = SujiTokens.EditorHorizontalPadding,
     modifier: Modifier = Modifier
 ) {
     val fieldValues = remember { mutableStateMapOf<String, TextFieldValue>() }
@@ -87,7 +89,7 @@ fun PlainNoteEditorPane(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = SujiTokens.EditorHorizontalPadding)
+            .padding(horizontal = horizontalPadding)
             .padding(top = 10.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
