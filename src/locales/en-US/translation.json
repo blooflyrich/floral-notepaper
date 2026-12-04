@@ -641,7 +641,26 @@
     "textDialogConfirm": "Place",
     "discardTitle": "Discard markup?",
     "discardMessage": "Unsaved strokes will be lost if you leave now.",
-    "discardConfirm": "Discard"
+    "discardConfirm": "Discard",
+    "toolSelect": "Select",
+    "toolEllipse": "Ellipse",
+    "toolStep": "Step",
+    "toolMosaic": "Mosaic",
+    "toolRotate": "Rotate",
+    "toolCrop": "Crop",
+    "deleteSelected": "Delete",
+    "continuousLock": "Lock",
+    "textBgCard": "Card BG",
+    "textEditTitle": "Edit Label",
+    "hintSelect": "Pinch zoom · Drag image or item · Double-tap text",
+    "hintDraw": "Drag to draw, auto-returns to Select",
+    "hintDrawLocked": "Continuous draw locked",
+    "hintStep": "Tap to place step badge ①②③",
+    "hintText": "Tap to add text (card BG supported)",
+    "hintMosaic": "Drag box to pixelate sensitive area",
+    "hintCrop": "Drag corners to crop, tap Save to apply",
+    "exitCrop": "Exit crop",
+    "restoredStay": "Original restored — keep editing or tap Save"
   },
   "poster": {
     "title": "Xuan Poster",
@@ -674,6 +693,9 @@
     "untitled": "Untitled Note",
     "emptyBody": "(Empty note)",
     "wordCountSuffix": "words",
-    "resetOptions": "Reset"
+    "resetOptions": "Reset",
+    "monetDay": "Day",
+    "monetNight": "Night",
+    "monetFollow": "Auto"
   }
 }

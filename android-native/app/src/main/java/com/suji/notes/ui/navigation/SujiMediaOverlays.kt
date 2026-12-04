@@ -78,6 +78,7 @@ internal fun BoxScope.SujiMediaOverlays(
         monetSeedHex = session.monetSeedHex,
         monetDark = colors.isDark,
         resolveMediaFile = vm.repo::resolveMediaFile,
+        onRefreshWallpaperMonet = vm.appearance::refreshMonetWallpaperIfAuto,
         onDismiss = vm.media::dismissPoster,
         onToast = vm::showToast
     )

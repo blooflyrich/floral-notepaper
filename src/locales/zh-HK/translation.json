@@ -622,7 +622,26 @@
     "textDialogConfirm": "放置",
     "discardTitle": "放棄目前標註？",
     "discardMessage": "目前有未儲存的塗鴉筆畫，退出後將會遺失。",
-    "discardConfirm": "放棄"
+    "discardConfirm": "放棄",
+    "toolSelect": "選擇",
+    "toolEllipse": "橢圓",
+    "toolStep": "序號",
+    "toolMosaic": "馬賽克",
+    "toolRotate": "旋轉",
+    "toolCrop": "裁剪",
+    "deleteSelected": "刪除",
+    "continuousLock": "連續",
+    "textBgCard": "底色卡片",
+    "textEditTitle": "編輯文字標註",
+    "hintSelect": "雙指縮放 · 拖圖片或標註移動 · 雙擊文字改字",
+    "hintDraw": "拖曳繪製，完成後自動回選擇模式",
+    "hintDrawLocked": "連續標註已鎖定，可連續繪製",
+    "hintStep": "點擊畫布放置遞增序號 ①②③",
+    "hintText": "點擊畫布輸入文字（支援底色卡片）",
+    "hintMosaic": "拖曳矩形區域對隱私打碼",
+    "hintCrop": "拖曳四角調整裁剪框，點儲存生效",
+    "exitCrop": "退出裁剪",
+    "restoredStay": "已恢復原圖，可繼續標註或點儲存"
   },
   "poster": {
     "title": "素記長圖",
@@ -655,6 +674,9 @@
     "untitled": "無標題筆記",
     "emptyBody": "（空白筆記）",
     "wordCountSuffix": "字",
-    "resetOptions": "恢復預設"
+    "resetOptions": "恢復預設",
+    "monetDay": "淺彩宣",
+    "monetNight": "暗墨韻",
+    "monetFollow": "跟隨"
   }
 }

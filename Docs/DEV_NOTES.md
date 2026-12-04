@@ -319,9 +319,12 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
    - 涂鸦标注严格拆为 3 文件（`ImageAnnotatorModel.kt` 396 行 / `ImageAnnotatorCanvas.kt` 369 行 / `ImageAnnotatorOverlay.kt` 365 行），通用 API 29+ `MediaStore` 直存 `Pictures/素记/` 与 `FileProvider` 分享抽至 `SujiMediaExporter.kt`（113 行）供灯箱与长图复用；
    - 通栏宣纸长图拆为 `PosterModelAndParser.kt`（348 行）、`PosterBitmapRenderer.kt`（324 行）、`PosterCanvasDecorations.kt`（236 行）、`PosterExportSheet.kt`（241 行）、`PosterSheetChrome.kt`（254 行）、`PosterCustomizePanel.kt`（159 行）；编辑器媒体回调抽至 `EditorMediaBindings.kt`（96 行），`NoteEditorScreen.kt` 收敛至 391 行；全 `ui/` 零文件超 450 行、Stage 4B 零 `@Composable` 超 150 行。
 
-### 二、新增硬性工程约束规则（第 29–30 条）
+### 二、新增硬性工程约束规则（第 29–31 条）
 
 29. **媒体标注不可变路径与真原图跟随铁律**：
     - 图片涂鸦标注保存与「恢复原图」必须通过 `saveImageBytes` 落盘为新附件路径并替换正文引用（同步预热 `EditorImageAspectCache`），严禁原地覆写旧文件；每次保存前须先尝试读取历史真原图再按新路径扁平键（无 `/`、`\` 避免 `sanitize_file_name` 跨笔记同名覆盖）转存备份，读取时兼容 PC 端 basename 回退。
 30. **根级媒体浮层层级、滑返互斥与暗匣先锁铁律**：
     - 全局录音灵动条、多图灯箱、涂鸦标注与长图海报统一挂载在 `SujiAppShell` 根 `hazeSource(overlayHaze)` **外部兄弟层**且位于 `SujiGlobalToast` **之下**（保证全屏浮层内保存/取消 Toast 仍清晰可见）；任一媒体/录音浮层激活期间必须禁用暗匣与所有子页的 `SujiSwipeBackContainer`，画布与音频进度条同时在 `PointerEventPass.Main` 消费触摸事件；暗匣态新建独立语音笔记必须先完成 `setPrivacy("vault")` 再写入音频与触发列表刷新，失败即彻底清理空壳。
+31. **全屏叠层防触摸穿透与禁用态按钮必消费铁律（Stage 4B 真机踩坑）**：
+    - Compose 中 `Modifier.background(...)` **不会**拦截触摸事件，`Modifier.clickable(enabled = false)` 在禁用态也**不会**消费点击；若全屏叠层（如 `ImageAnnotatorOverlay`、`ImageLightboxOverlay`）未在根容器挂载无涟漪 `.clickable(MutableInteractionSource(), null) {}` 屏蔽层，用户连续点击「撤回」在 `canUndo` 翻为 `false` 的第二下会直接**穿透**到底层 `EditorTopBar` 正下方的「悬浮球」胶囊，触发 `moveTaskToBack(true)` 将整个 App 切回桌面！
+    - 凡全屏或半透明模态叠层一律在根容器显式消费全部未处理点击，且叠层顶栏内可禁用图标槽（如 `StudioIconPill`）须保持点击消费、在回调内部判断 `if (enabled) onClick()`；同时切换 `workingBitmap`（旋转/原地恢复原图）须延迟 `~64ms` 再 `recycle()` 旧位图，严防 Compose 当前帧读到已回收位图。

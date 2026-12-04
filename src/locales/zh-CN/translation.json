@@ -641,7 +641,26 @@
     "textDialogConfirm": "放置",
     "discardTitle": "放弃当前标注？",
     "discardMessage": "当前有未保存的涂鸦笔画，退出后将丢失。",
-    "discardConfirm": "放弃"
+    "discardConfirm": "放弃",
+    "toolSelect": "选择",
+    "toolEllipse": "椭圆",
+    "toolStep": "序号",
+    "toolMosaic": "马赛克",
+    "toolRotate": "旋转",
+    "toolCrop": "裁剪",
+    "deleteSelected": "删除",
+    "continuousLock": "连续",
+    "textBgCard": "底色卡片",
+    "textEditTitle": "编辑文字标注",
+    "hintSelect": "双指缩放 · 拖图片或标注移动 · 双击文字改字",
+    "hintDraw": "拖拽绘制，完成后自动回选择模式",
+    "hintDrawLocked": "连续标注已锁定，可连续绘制",
+    "hintStep": "点击画布放置递增序号 ①②③",
+    "hintText": "点击画布输入文字（支持底色卡片）",
+    "hintMosaic": "拖拽矩形区域对隐私打码",
+    "hintCrop": "拖拽四角调整裁剪框，点保存生效",
+    "exitCrop": "退出裁剪",
+    "restoredStay": "已恢复原图，可继续标注或点保存"
   },
   "poster": {
     "title": "素记长图",
@@ -674,6 +693,9 @@
     "untitled": "无标题笔记",
     "emptyBody": "（空白笔记）",
     "wordCountSuffix": "字",
-    "resetOptions": "恢复默认"
+    "resetOptions": "恢复默认",
+    "monetDay": "浅彩宣",
+    "monetNight": "暗墨韵",
+    "monetFollow": "跟随"
   }
 }

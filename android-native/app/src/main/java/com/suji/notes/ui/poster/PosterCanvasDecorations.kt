@@ -39,10 +39,46 @@ internal object PosterCanvasDecorations {
         paint.color = p.paperArgb
         canvas.drawRect(0f, 0f, LOGICAL_WIDTH, totalH, paint)
 
+        // 莫奈彩宣专属双韵水彩氛围晕染（左上暖调 + 右下冷调 + 长图腰部柔光）
+        val warmWash = p.washWarmArgb
+        val coolWash = p.washCoolArgb
+        if (warmWash != null && coolWash != null) {
+            val topR = max(LOGICAL_WIDTH * 0.92f, minOf(totalH * 0.65f, 920f))
+            paint.shader = RadialGradient(
+                LOGICAL_WIDTH * 0.14f, minOf(totalH * 0.12f, 160f), topR,
+                withAlpha(warmWash, if (p.isDark) 0.24f else 0.22f),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, LOGICAL_WIDTH, totalH, paint)
+            paint.shader = RadialGradient(
+                LOGICAL_WIDTH * 0.88f, max(totalH * 0.86f, totalH - 180f), topR,
+                withAlpha(coolWash, if (p.isDark) 0.22f else 0.20f),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, LOGICAL_WIDTH, totalH, paint)
+            if (totalH > 1400f) {
+                paint.shader = RadialGradient(
+                    LOGICAL_WIDTH * 0.82f, totalH * 0.42f, LOGICAL_WIDTH * 0.85f,
+                    withAlpha(warmWash, if (p.isDark) 0.14f else 0.12f),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, LOGICAL_WIDTH, totalH, paint)
+            }
+            paint.shader = null
+        }
+
         if (showTexture) {
+            val sheenAlpha = when {
+                p.isDark -> 10
+                warmWash != null -> 34 // 莫奈彩宣克制白光，避免冲淡纸面晕染色度
+                else -> 86
+            }
             paint.shader = RadialGradient(
                 LOGICAL_WIDTH * 0.5f, 0f, max(LOGICAL_WIDTH, 680f),
-                if (p.isDark) Color.argb(10, 255, 255, 255) else Color.argb(86, 255, 255, 255),
+                Color.argb(sheenAlpha, 255, 255, 255),
                 Color.TRANSPARENT,
                 Shader.TileMode.CLAMP
             )
@@ -70,11 +106,12 @@ internal object PosterCanvasDecorations {
 
         val frameRect = RectF(FRAME_INSET, FRAME_INSET, LOGICAL_WIDTH - FRAME_INSET, totalH - FRAME_INSET)
         paint.style = Paint.Style.STROKE
-        paint.color = withAlpha(p.paperDeepArgb, if (p.isDark) 0.55f else 0.65f)
+        paint.color = if (warmWash != null) withAlpha(p.accentArgb, if (p.isDark) 0.42f else 0.34f)
+        else withAlpha(p.paperDeepArgb, if (p.isDark) 0.55f else 0.65f)
         paint.strokeWidth = 1f
         canvas.drawRoundRect(frameRect, 8f, 8f, paint)
 
-        paint.color = withAlpha(p.accentArgb, 0.44f)
+        paint.color = withAlpha(p.accentArgb, if (warmWash != null) 0.68f else 0.44f)
         paint.strokeWidth = 1.2f
         paint.strokeCap = Paint.Cap.ROUND
         val off = 12f; val len = 11f

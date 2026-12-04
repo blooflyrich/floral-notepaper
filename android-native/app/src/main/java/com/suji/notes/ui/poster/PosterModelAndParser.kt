@@ -73,25 +73,16 @@ data class PosterPalette(
     val inkSoftArgb: Int,
     val inkFaintArgb: Int,
     val accentArgb: Int,
-    val accentMistArgb: Int
+    val accentMistArgb: Int,
+    /** 仅莫奈彩宣启用：左上暖光与右下冷光双韵水彩晕染色，显著拉开与常规纯色纸张的肉眼层次。 */
+    val washWarmArgb: Int? = null,
+    val washCoolArgb: Int? = null
 )
 
 object PosterPaletteResolver {
     fun resolve(paperThemeId: String, monetSeedHex: String, monetDark: Boolean): PosterPalette {
         if (paperThemeId == "monet") {
-            val p = MonetEngine.buildPalette(monetSeedHex, monetDark)
-            return PosterPalette(
-                id = "monet",
-                isDark = monetDark,
-                paperArgb = p.paper.toArgb(),
-                paperWarmArgb = p.paperWarm.toArgb(),
-                paperDeepArgb = p.paperDeep.toArgb(),
-                inkArgb = p.ink.toArgb(),
-                inkSoftArgb = p.inkSoft.toArgb(),
-                inkFaintArgb = p.inkFaint.toArgb(),
-                accentArgb = p.accent.toArgb(),
-                accentMistArgb = p.accentMist.toArgb()
-            )
+            return buildPosterMonetPalette(monetSeedHex, monetDark)
         }
         val preset = PAPER_THEME_PRESETS.firstOrNull { it.id == paperThemeId } ?: PAPER_THEME_PRESETS.first()
         return PosterPalette(
@@ -105,6 +96,60 @@ object PosterPaletteResolver {
             inkFaintArgb = MonetEngine.hexToColor(preset.inkFaintHex).toArgb(),
             accentArgb = MonetEngine.hexToColor(preset.accentHex).toArgb(),
             accentMistArgb = MonetEngine.hexToColor(preset.accentMistHex).toArgb()
+        )
+    }
+
+    /**
+     * 专供海报长图的「莫奈彩宣 / 暗墨韵」增强色盘：
+     * - 解决主界面阅读纸 `L=96.2%, S=10~21%` 在长图缩略预览上与宣纸/霜白 ΔE 过小的问题；
+     * - 浅色降至 `L=90.6%` 并提升纸面矿物饱和度至 `24~42%`，深色提至 `L=14.6%, S=20~38%`，
+     *   叠加邻近 ±28° 双韵水彩晕染光晕，一眼可辨且依旧保持东方克制雅致。
+     */
+    private fun buildPosterMonetPalette(seedHex: String, isDark: Boolean): PosterPalette {
+        val norm = MonetEngine.normalizeHex(seedHex) ?: MonetEngine.DEFAULT_SEED_HEX
+        val (r, g, b) = MonetEngine.parseHexRgb(norm)
+        val (rawH, rawS, _) = MonetEngine.rgbToHsl(r, g, b)
+        val isAchromatic = rawS < 6f
+        val h = if (isAchromatic) (if (rawS >= 1.5f) rawH else 216f) else rawH
+        val baseS = if (isAchromatic) 16f else rawS
+        val warmH = if (isAchromatic) 36f else (h + 28f) % 360f
+        val coolH = if (isAchromatic) 216f else (h + 330f) % 360f
+
+        if (isDark) {
+            val paperS = if (isAchromatic) 12f else (baseS * 0.56f).coerceIn(22f, 38f)
+            val accentS = if (isAchromatic) 18f else (baseS * 0.90f).coerceIn(38f, 64f)
+            return PosterPalette(
+                id = "monet",
+                isDark = true,
+                paperArgb = MonetEngine.hslToColor(h, paperS, 14.6f).toArgb(),
+                paperWarmArgb = MonetEngine.hslToColor(h, (paperS + 4f).coerceAtMost(42f), 19.8f).toArgb(),
+                paperDeepArgb = MonetEngine.hslToColor(h, (paperS + 6f).coerceAtMost(46f), 29.5f).toArgb(),
+                inkArgb = MonetEngine.hslToColor(h, (paperS * 0.55f).coerceIn(6f, 16f), 93.0f).toArgb(),
+                inkSoftArgb = MonetEngine.hslToColor(h, (paperS * 0.52f).coerceIn(6f, 16f), 77.5f).toArgb(),
+                inkFaintArgb = MonetEngine.hslToColor(h, (paperS * 0.45f).coerceIn(5f, 14f), 59.0f).toArgb(),
+                accentArgb = MonetEngine.hslToColor(h, accentS, 69.0f).toArgb(),
+                accentMistArgb = MonetEngine.hslToColor(h, (paperS + 8f).coerceAtMost(46f), 23.0f).toArgb(),
+                washWarmArgb = MonetEngine.hslToColor(warmH, (accentS * 0.95f).coerceIn(22f, 64f), 46f).toArgb(),
+                washCoolArgb = MonetEngine.hslToColor(coolH, (accentS * 0.90f).coerceIn(22f, 62f), 42f).toArgb()
+            )
+        }
+
+        val paperS = if (isAchromatic) 13f else (baseS * 0.62f).coerceIn(25f, 44f)
+        val accentS = if (isAchromatic) 20f else (baseS * 0.92f).coerceIn(36f, 62f)
+        val accentL = if (!isAchromatic && h in 42f..98f) 30f else 33f
+        return PosterPalette(
+            id = "monet",
+            isDark = false,
+            paperArgb = MonetEngine.hslToColor(h, paperS, 90.6f).toArgb(),
+            paperWarmArgb = MonetEngine.hslToColor(h, (paperS + 5f).coerceAtMost(48f), 85.6f).toArgb(),
+            paperDeepArgb = MonetEngine.hslToColor(h, (paperS + 6f).coerceAtMost(50f), 75.5f).toArgb(),
+            inkArgb = MonetEngine.hslToColor(h, (paperS * 0.5f).coerceIn(8f, 20f), 12.0f).toArgb(),
+            inkSoftArgb = MonetEngine.hslToColor(h, (paperS * 0.48f).coerceIn(8f, 18f), 24.5f).toArgb(),
+            inkFaintArgb = MonetEngine.hslToColor(h, (paperS * 0.42f).coerceIn(7f, 16f), 41.0f).toArgb(),
+            accentArgb = MonetEngine.hslToColor(h, accentS, accentL).toArgb(),
+            accentMistArgb = MonetEngine.hslToColor(h, (paperS + 8f).coerceAtMost(52f), 83.2f).toArgb(),
+            washWarmArgb = MonetEngine.hslToColor(warmH, (accentS * 0.92f).coerceIn(24f, 64f), 64f).toArgb(),
+            washCoolArgb = MonetEngine.hslToColor(coolH, (accentS * 0.90f).coerceIn(24f, 62f), 60f).toArgb()
         )
     }
 
