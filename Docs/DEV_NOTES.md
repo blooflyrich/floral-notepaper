@@ -209,3 +209,65 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
 20. **滑返页面「底层常驻 + 顶层滑返」双层叠放铁律**：
     - 凡接入 `SujiSwipeBackContainer` 的视图（包括暗匣、回收站、设置、关于、分类浏览、编辑器等），**必须作为独立顶层叠放在已挂载的底层页面之上**，且底层页面须持有独立数据源（如 `publicDerived`），绝不可把唯一的根页面直接原地切数据源再套 `SujiSwipeBackContainer`（否则侧滑必露空白底色）；
     - 含隐私内容的顶层滑返层（如暗匣）退出动画须采用 `ExitTransition.None`（滑返手势已完整将其滑出屏外后再调用落锁），避免按钮落锁或切后台落锁时短暂残留私密数据。
+
+---
+
+## 2026-12-04 · Stage 3 双引擎编辑器、超长图交互与丝滑转场复盘（commits `909b63a` / `a667258` / `777df2b` / `9b2caf1` / `8b58a80`）
+
+### 一、踩过的坑（现象 → 根因 → 修复对照）
+
+#### 1. 滚动视口坐标与超长图吸顶/吸底坑
+
+- **`boundsInRoot()` 被滚动视口裁切，导致超长图吸顶纹丝不动、下滑时右下角缩放手柄逆向飞升**：
+  - _现象_：选中超长截图后，顶部反色操作条停死在图片最顶端（滑进屏幕中段后完全看不见）；向上（往开头）滑时右下角缩放手柄会跟着上来，但向下浏览时手柄反而倒着往屏幕上方飞走。
+  - _根因_：在 `verticalScroll` 子树中误用 `LayoutCoordinates.boundsInRoot()`——它返回的是**已被滚动容器裁切后的可见矩形**。当超长图顶部滑出视口后，`boundsInRoot().top` 恒被钳死等于 `viewport.top`（算出 `vp.top + margin - imgTop == margin` 恒为固定值，吸顶完全失效），而 `boundsInRoot().height` 随继续下滑不断变小，使吸底 Y 叠加图片真实上移产生双倍上冲。
+  - _修复_：改用未裁切的 **`coords.positionInRoot().y` 与 `coords.size.height.toFloat()`**，并在 `.offset { readScrollValue(); ... }` 的 Placement 阶段直接计算偏移（0 重组 120fps）；吸底计算同时扣除无键盘时的底部系统导航栏高度；为正文容器与固定标题区挂 `detectTapGestures` 支持轻点任意空白退出选中。
+
+#### 2. 首图宽跳残影与浮层销毁重建闪现坑
+
+- **打开笔记首张竖屏图出现 1 帧巨幅闪烁残影（如【bug-12.4.1】）**：
+  - _现象_：打开带竖屏首图的笔记时，首图先闪现一下宽大残影，下一帧骤缩回正常画廊比例。
+  - _根因_：`ResizableNoteImageBlock` 首帧无真实宽高比（`intrinsicAspect == null`）时按 `82%` 默认宽度布局；而首图恰好命中主页封面 Coil3 内存缓存首帧即绘出，同帧 `onSuccess` 写入竖图比例后下一帧宽度猛缩到 `42%~66%`，叠加页面滑入渐显便呈明显闪烁残影。
+  - _修复_：新增 `EditorImageAspectCache`，在 `EditorSessionController.loadInitial()` 结束加载前与插图落盘后于 IO 线程以 `BitmapFactory(inJustDecodeBounds = true)` + `ExifInterface` 方向校正零解码预热正文内全部本地图片真实宽高比（正则同时兼容 Markdown 尖括号含空格路径 `![](<a b.png>)` 与 HTML `<img>`），令首帧直接锁死最终宽比与 `aspectRatio` 高度；未命中缓存的远端图在取得真实宽高比前首帧保持 `alpha = 0f` 避免宽跳；`onSuccess` 仅在宽高比差异 `> 0.02f` 时更新避免冗余重组。
+- **点空白取消选中图片时，底部右手悬浮胶囊闪现一下再滑走**：
+  - _现象_：长文下滚已隐藏底部悬浮胶囊，点图片再点空白退出选中时，底部悬浮胶囊会闪现一帧后又立刻滑下去。
+  - _根因_：此前用 `if (... && !hasSelectedImage)` 在选中图片时把 `PreviewRightHandFloatingCapsule` 直接从组合树销毁，清空了内部 `scrollHidden` 与 `lastScroll`；退选后组件从零重建，首帧以 `hidden = false`（满不透明度）画出，下一帧 `snapshotFlow` 读到 `cur - 0 > 18` 又立刻滑走。
+  - _修复_：预览态全程常驻挂载悬浮胶囊，改为传入 `forceHidden = hasSelectedImage` 与独立 `scrollHidden` 组合驱动显隐，`lastScroll` 以当前 `scrollState.value` 初始化，并在完全隐退（`alpha <= 0.005f`）时跳过绘制省 GPU 模糊。
+
+#### 3. 编辑器输入法、长文光标遮挡与系统贴图坑
+
+- **长文末尾空行 / 中下段点击编辑被软键盘遮挡 + 标题标签被顶出屏外**：
+  - _现象_：① 软键盘弹起后，末尾空行及长文中下段点击处仍被键盘或 44dp 格式栏盖住看不见光标；② 标题与标签随正文滚走被顶出屏幕视觉失衡。
+  - _根因_：① 标题与印签放在 `verticalScroll` 内随正文滚动；② `BasicTextField` 仅在获焦瞬间（软键盘尚未动画升起、视口尚未收缩时）触发一次 `BringIntoView`，等键盘完全升起压缩视口后不再补滚。
+  - _修复_：`EditorMetaHeader` 固定在 `EditorTopBar` 下方独立于滚动体之外；`.imePadding()` 与 44dp IME 格式栏避让放在 `verticalScroll` 外层严格裁齐滚动视口；`MarkdownSourcePane` 监听 `imeBottomPx`、`viewportBounds?.height`、`scrollState.maxValue`、`value.selection`、`textLayout`（**绝不监听 `scrollState.value`**，保证键盘态可自由上下翻阅不抢滚），通过 `layout.getCursorRect(caret)` 主动推滚光标至格式栏上方 `32.dp`；普通笔记文本块同步基于 `onTextLayout` 精确光标 `Rect` 调 `BringIntoViewRequester`。
+- **Compose `BasicTextField(TextFieldValue)` 默认吞掉输入法剪贴板贴图**：
+  - _现象_：点击输入法剪贴板里的图片无法直接粘贴进笔记。
+  - _根因_：Compose 1.8 `BasicTextField(TextFieldValue)` 未向 `EditorInfo` 声明 `image/*`，未接 `InputConnectionCompat` / `OnReceiveContentListener` 与自定义 `LocalTextToolbar` 粘贴拦截，且部分输入法仅提供无 MIME 头的 `content://` URI。
+  - _修复_：新增 `EditorImagePasteScope`（`InterceptPlatformTextInput` + `EditorInfoCompat.setContentMimeTypes` + `InputConnectionCompat.createWrapper` + `ViewCompat.setOnReceiveContentListener` + `performContextMenuAction(paste)` + `LocalTextToolbar`），并在 `EditorMediaIo` 增加 PNG/JPEG/WEBP/GIF/BMP/HEIC 文件头魔数嗅探。
+
+#### 4. Markdown 预览排版与待办细节坑
+
+- **待办复选框与首行文字错位、勾选待办漏柔化附图、插待办自带多余「待办事项」占位字**：
+  - _现象_：① 复选框垂直偏高或偏低；② 勾选待办后仅文字划线变浅，紧跟其后的附图（含待办内 `mediaBlocks` 以及空一行紧跟的顶层 `![](...)`）保持原亮度；若把整列外层设 `alpha(0.45f)` 则点选图片后悬浮操作条也发虚；③ 点待办按钮强行插入「待办事项」四字需手动删字。
+  - _修复_：复选框放入 `Box(Modifier.height(firstLineHeightDp), Alignment.Center)` 按首行真实行高垂直居中；`MarkdownPreviewBody` 与 `MarkdownListEntryView` 双路透传 `dimMedia`（仅作用于未选中的图片画框本身，不划线且选中态工具栏 100% 锐利）；待办快捷按钮仅插入干净 `- [ ] `；图片预览默认采用画廊级自适应居中比例（横图 86%、方图 74%、竖屏长截图按 340dp 高等比收敛至 42%~66%）配反色高对比度悬浮操作条。
+
+#### 5. 转场动效硬跳、空头闪现与侧滑离屏回拉坑
+
+- **笔记打开底层缩放/暗幕 0ms 硬跳、首帧空纸闪现、侧滑退场叠加 `scaleOut` 边缘倒拉**：
+  - _现象_：① 点开笔记或点返回键时，底层主页瞬间从 `1.0` 硬跳 `0.968` 且暗幕突闪；② 打开笔记用 `it / 3` 横滑过生硬，且未用内存元数据预填导致先闪几毫秒空白纸再硬弹出标题正文；③ 对已通过 `SujiSwipeBackContainer` 滑至 `+widthPx` 屏外的页面若叠加 `scaleOut(0.95f)`，围绕中心缩小会把页面左边缘倒拉回屏幕右侧约 `2.5%` 宽度形成闪边。
+  - _修复_：在 `SujiAppShell` 用 `Animatable` + `derivedStateOf` + 纯 GPU `graphicsLayer`/`drawBehind` 实现零重组弹性景深呼吸缩放与柔和暗幕（侧滑关闭时 `snapTo(visualDepth)` 无缝承接零回弹）；笔记打开采用专属柔润共享展开曲线（`EaseSilky` + `scaleIn(0.935f)` 柔和微弹性 + 轻浮升 + `22dp → 0dp` 卡片圆角舒展），且 `EditorSessionController` 第 0 帧即用 `NoteMetadata` 预填标题/日期/印签，正文就绪后 `8dp` 轻盈上浮呼吸淡入；侧滑关闭切 `ExitTransition.None` 彻底杜绝离屏缩放回拉。
+
+---
+
+### 二、新增硬性工程约束规则（第 21–25 条，Stage 4 及后续必守）
+
+21. **滚动容器内吸顶/吸底坐标禁区铁律**：
+    - 在 `verticalScroll` / `LazyColumn` 子树内计算元素相对视口的吸顶/吸底坐标时，**严禁使用 `LayoutCoordinates.boundsInRoot()`**（已被滚动视口裁切，必导致吸顶失灵、吸底下滑逆冲）；必须使用未裁切的 `coords.positionInRoot()` 与 `coords.size`，并在 `.offset { ... }` Placement 阶段读取滚动状态实现 0 重组 120fps 跟随（吸底同步扣除无键盘时的底部系统导航栏高度）。
+22. **自适应比例图片首帧锁框铁律**：
+    - 凡宽度或高度依赖图片真实宽高比动态计算的展示块，必须在数据加载 IO 阶段通过 `BitmapFactory(inJustDecodeBounds = true)` + `ExifInterface` 方向校正零解码预热本地图宽高比（正则须兼容 Markdown 尖括号含空格路径与 HTML `<img>`），首帧即锁定最终宽比与 `aspectRatio` 高度；未命中缓存的远端图在 `intrinsicAspect == null` 首帧须保持 `alpha = 0f`，杜绝先按默认宽画出再骤缩的 1 帧闪烁残影。
+23. **含滚动/显隐状态的浮层常驻铁律**：
+    - 凡带滚动联动显隐的悬浮控件（如预览右手胶囊、底栏），在因互斥场景临时隐藏（如选中图片、展开弹窗）时，**严禁通过 `if (!mutex)` 从组合树销毁重建**（会清空滚动记忆并在恢复首帧闪现），必须保持常驻挂载并以 `forceHidden` 参数组合驱动平滑显隐，`lastScroll` 以当前 `scrollState.value` 初始化，完全隐退后（`alpha <= 0.005f`）再跳过绘制省 GPU 模糊开销。
+24. **长文编辑器 IME 视口与中段光标防遮挡铁律**：
+    - 编辑器固定头（标题/元数据/印签）须独立于 `verticalScroll` 之外防顶出屏；`.imePadding()` 与键盘伴随工具栏高度避让须写在滚动容器外层裁齐视口；源码与块编辑器须基于 `onTextLayout` 精确光标 `Rect` 监听 `imeBottomPx` / 视口高 / `maxValue` / 选区主动推滚（留 ≥ 32dp 呼吸留白，严禁将 `scrollState.value` 写入 `LaunchedEffect` 键避免键盘态抢滚）；编辑输入框须通过 `InterceptPlatformTextInput` + `InputConnectionCompat` + `OnReceiveContentListener` + 文件头魔数嗅探承接系统与输入法剪贴板贴图。
+25. **丝滑转场零硬跳与侧滑离屏退场铁律**：
+    - 打开/关闭全屏子页时，底层页面景深缩放与暗幕必须由 `Animatable` + `derivedStateOf` + `graphicsLayer`/`drawBehind` 驱动（0 重组、严禁 0ms 硬跳，侧滑关闭须 `snapTo` 当前视觉深度无缝交接）；笔记打开须第 0 帧用内存 `NoteMetadata` 预填标题与印签避免空纸闪现；凡 `SujiSwipeBackContainer` 经手势滑出屏外关闭的路由，退场动画必须切 `ExitTransition.None`，严禁对已离屏内容叠加 `scaleOut` 导致边缘倒拉入屏。
