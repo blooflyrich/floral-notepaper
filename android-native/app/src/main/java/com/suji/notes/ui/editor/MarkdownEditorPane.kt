@@ -1,55 +1,31 @@
 package com.suji.notes.ui.editor
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -57,14 +33,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
-import com.suji.notes.ui.design.SujiGlassSurface
-import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
 import java.io.File
+import kotlin.math.roundToInt
+
+/** 计算光标进入可见区所需的滚动目标：仅当光标越出当前可视视口（含呼吸边距）时返回新滚动像素。 */
+internal fun computeCursorVisibleScrollTarget(
+    cursorTop: Float,
+    cursorBottom: Float,
+    currentScroll: Float,
+    viewportHeight: Float,
+    maxScroll: Float,
+    comfortMargin: Float
+): Int? {
+    if (viewportHeight <= 0f) return null
+    val visibleBottom = currentScroll + viewportHeight
+    return when {
+        cursorBottom + comfortMargin > visibleBottom ->
+            (cursorBottom + comfortMargin - viewportHeight).roundToInt().coerceIn(0, maxScroll.roundToInt().coerceAtLeast(0))
+        cursorTop - comfortMargin < currentScroll ->
+            (cursorTop - comfortMargin).roundToInt().coerceIn(0, maxScroll.roundToInt().coerceAtLeast(0))
+        else -> null
+    }
+}
 
 /**
  * Markdown 源码编辑器：
@@ -87,7 +82,12 @@ fun MarkdownSourcePane(
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
     val density = LocalDensity.current
+    val viewportBounds = LocalEditorViewportBounds.current.value
     val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val topPadPx = with(density) { 12.dp.toPx() }
+    val comfortMarginPx = with(density) { 32.dp.toPx() }
+    var isFocused by remember { mutableStateOf(false) }
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var pendingScrollToEnd by remember { mutableStateOf(false) }
 
     LaunchedEffect(focusAtEndSignal) {
@@ -98,12 +98,32 @@ fun MarkdownSourcePane(
         }
     }
 
-    // 软键盘动画完全展开后补滚到底部，确保末尾连续空行与光标稳稳露出在 IME 工具栏上方
-    LaunchedEffect(imeBottomPx, value.text.length) {
-        if (imeBottomPx > 0 && (pendingScrollToEnd || value.selection.collapsed && value.selection.start >= value.text.length)) {
+    // 软键盘升起或光标位于长文中下段时，按精确光标坐标实时将编辑行推至 IME 工具栏上方（含 32dp 呼吸留白）
+    LaunchedEffect(
+        imeBottomPx, viewportBounds?.height, scrollState.maxValue,
+        value.selection, value.text.length, isFocused, textLayout
+    ) {
+        if (imeBottomPx <= 0 || !isFocused) return@LaunchedEffect
+        if (pendingScrollToEnd) {
             delay(50L)
             runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
             pendingScrollToEnd = false
+            return@LaunchedEffect
+        }
+        val layout = textLayout ?: return@LaunchedEffect
+        val vpH = viewportBounds?.height ?: return@LaunchedEffect
+        val caret = value.selection.end.coerceIn(0, value.text.length)
+        val rect = runCatching { layout.getCursorRect(caret) }.getOrNull() ?: return@LaunchedEffect
+        val target = computeCursorVisibleScrollTarget(
+            cursorTop = topPadPx + rect.top,
+            cursorBottom = topPadPx + rect.bottom,
+            currentScroll = scrollState.value.toFloat(),
+            viewportHeight = vpH,
+            maxScroll = scrollState.maxValue.toFloat(),
+            comfortMargin = comfortMarginPx
+        )
+        if (target != null && target != scrollState.value) {
+            scrollState.scrollTo(target)
         }
     }
 
@@ -125,6 +145,7 @@ fun MarkdownSourcePane(
             }
             onSlashTriggerChange(trigger)
         },
+        onTextLayout = { textLayout = it },
         textStyle = textStyle,
         cursorBrush = SolidColor(colors.accent),
         modifier = modifier
@@ -132,7 +153,8 @@ fun MarkdownSourcePane(
             .heightIn(min = 240.dp)
             .padding(horizontal = SujiTokens.EditorHorizontalPadding)
             .padding(top = 12.dp, bottom = 44.dp)
-            .focusRequester(focusRequester),
+            .focusRequester(focusRequester)
+            .onFocusChanged { isFocused = it.isFocused },
         decorationBox = { inner ->
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (value.text.isEmpty()) {
@@ -187,11 +209,19 @@ fun MarkdownPreviewBody(
             return@Column
         }
 
+        var afterCheckedTask = false
         blocks.forEach { block ->
+            val dimCompletedMedia = afterCheckedTask && (block is MdBlock.ImageBlock || block is MdBlock.AudioBlock)
+            when (block) {
+                is MdBlock.ListEntry -> afterCheckedTask = block.isTask && block.checked
+                is MdBlock.ImageBlock, is MdBlock.AudioBlock -> Unit
+                else -> afterCheckedTask = false
+            }
             RenderMdBlock(
                 block = block,
                 markdown = markdown,
                 fontSizeSp = fontSizeSp,
+                dimMedia = dimCompletedMedia,
                 selectedImageKey = selectedImageKey,
                 dockHaze = dockHaze,
                 resolveMediaFile = resolveMediaFile,
@@ -209,6 +239,7 @@ private fun RenderMdBlock(
     block: MdBlock,
     markdown: String,
     fontSizeSp: Int,
+    dimMedia: Boolean = false,
     selectedImageKey: String?,
     dockHaze: HazeState,
     resolveMediaFile: (String) -> File,
@@ -236,7 +267,12 @@ private fun RenderMdBlock(
             )
         }
         is MdBlock.ParagraphBlock -> {
-            MarkdownRichInlineText(inlines = block.inlines, fontSize = fontSizeSp.sp)
+            MarkdownRichInlineText(
+                inlines = block.inlines,
+                fontSize = fontSizeSp.sp,
+                color = if (dimMedia) colors.inkFaint.copy(alpha = 0.56f) else colors.inkSoft,
+                forceStrike = dimMedia
+            )
         }
         is MdBlock.MathBlock -> {
             LatexFormulaView(latex = block.latex, color = colors.ink, fontSize = fontSizeSp.sp, isDisplayBlock = true)
@@ -247,7 +283,7 @@ private fun RenderMdBlock(
         is MdBlock.QuoteBlock -> {
             MarkdownQuoteBlockView(block = block, bodySp = fontSizeSp, renderChildBlock = { child ->
                 RenderMdBlock(
-                    child, markdown, fontSizeSp, selectedImageKey, dockHaze,
+                    child, markdown, fontSizeSp, false, selectedImageKey, dockHaze,
                     resolveMediaFile, onSelectImageKey, onMutateMarkdown, onPreviewImageFullscreen, onAnnotateImage
                 )
             })
@@ -259,9 +295,9 @@ private fun RenderMdBlock(
                 onToggleTask = { ordinal ->
                     onMutateMarkdown(SujiMarkdownParser.toggleTaskCheckbox(markdown, ordinal))
                 },
-                renderChildBlock = { child ->
+                renderChildBlock = { child, childDim ->
                     RenderMdBlock(
-                        child, markdown, fontSizeSp, selectedImageKey, dockHaze,
+                        child, markdown, fontSizeSp, dimMedia || childDim, selectedImageKey, dockHaze,
                         resolveMediaFile, onSelectImageKey, onMutateMarkdown, onPreviewImageFullscreen, onAnnotateImage
                     )
                 }
@@ -274,6 +310,7 @@ private fun RenderMdBlock(
                 alt = block.alt,
                 widthPercent = block.widthPercent,
                 selected = selectedImageKey == key,
+                dimmed = dimMedia,
                 dockHaze = dockHaze,
                 resolveMediaFile = resolveMediaFile,
                 onSelectToggle = { onSelectImageKey(if (selectedImageKey == key) null else key) },
@@ -285,7 +322,11 @@ private fun RenderMdBlock(
             )
         }
         is MdBlock.AudioBlock -> {
-            InlineAudioCard(src = block.src, resolveMediaFile = resolveMediaFile)
+            InlineAudioCard(
+                src = block.src,
+                resolveMediaFile = resolveMediaFile,
+                modifier = if (dimMedia) Modifier.alpha(0.55f) else Modifier
+            )
         }
         is MdBlock.TableData -> {
             MarkdownTableBlockView(table = block, bodySp = fontSizeSp)
@@ -296,118 +337,6 @@ private fun RenderMdBlock(
                 thickness = 0.9.dp,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
-        }
-    }
-}
-
-/**
- * 1:1 复刻 v3.2.0 预览右手悬浮胶囊：`[📁 | 📌 置顶 | 🎤 | ✏️ 编辑]`，下滚平滑隐退、上滚浮现。
- */
-@Composable
-fun PreviewRightHandFloatingCapsule(
-    scrollState: ScrollState,
-    pinned: Boolean,
-    dockHaze: HazeState,
-    onMoveCategory: () -> Unit,
-    onTogglePin: () -> Unit,
-    onAppendVoice: () -> Unit,
-    onEnterEditAtEnd: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalSujiColors.current
-    val fontFamily = LocalSujiFontFamily.current
-    var hidden by remember { mutableStateOf(false) }
-    var lastScroll by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(scrollState) {
-        snapshotFlow { scrollState.value to scrollState.maxValue }.collect { (cur, maxVal) ->
-            val delta = cur - lastScroll
-            val nearBottom = maxVal > 0 && cur >= (maxVal - 24).coerceAtLeast(0)
-            if (cur <= 12 || nearBottom) hidden = false
-            else if (delta > 18) hidden = true
-            else if (delta < -4) hidden = false
-            lastScroll = cur
-        }
-    }
-
-    val translateY by animateDpAsState(
-        targetValue = if (hidden) 84.dp else 0.dp,
-        animationSpec = tween(220, easing = SujiTokens.EaseOut),
-        label = "previewCapsuleY"
-    )
-    val alpha by animateFloatAsState(
-        targetValue = if (hidden) 0f else 1f,
-        animationSpec = tween(200),
-        label = "previewCapsuleAlpha"
-    )
-
-    Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(bottom = 16.dp)
-            .offset(y = translateY)
-            .alpha(alpha)
-    ) {
-        SujiGlassSurface(
-            hazeState = dockHaze,
-            shape = RoundedCornerShape(50),
-            enablePrism = false,
-            elevation = 9.dp
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box(
-                    modifier = Modifier.size(36.dp).clip(CircleShape).clickable(enabled = !hidden, onClick = onMoveCategory),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.FolderOpen, "移动到分类", tint = colors.inkSoft, modifier = Modifier.size(16.dp))
-                }
-                Row(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (pinned) colors.accentMist else colors.paper.copy(alpha = 0f))
-                        .clickable(enabled = !hidden, onClick = onTogglePin)
-                        .padding(horizontal = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Rounded.PushPin, null, tint = if (pinned) colors.accent else colors.inkSoft, modifier = Modifier.size(13.dp))
-                    Text(
-                        text = if (pinned) "已置顶" else "置顶",
-                        style = sujiTightTextStyle(fontFamily, 12.sp, 15.sp, if (pinned) colors.accent else colors.inkSoft, FontWeight.Medium),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Box(
-                    modifier = Modifier.size(36.dp).clip(CircleShape).clickable(enabled = !hidden, onClick = onAppendVoice),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Mic, "追加语音录音", tint = colors.accent, modifier = Modifier.size(17.dp))
-                }
-                Row(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(colors.accent)
-                        .clickable(enabled = !hidden, onClick = onEnterEditAtEnd)
-                        .padding(horizontal = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(Icons.Rounded.Edit, null, tint = colors.onAccent, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = sujiString(R.string.tr_settings_default_view_edit),
-                        style = sujiTightTextStyle(fontFamily, 12.5.sp, 16.sp, colors.onAccent, FontWeight.Medium),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
         }
     }
 }

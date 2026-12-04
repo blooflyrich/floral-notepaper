@@ -1,41 +1,76 @@
 package com.suji.notes.ui.editor
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suji.notes.R
 import com.suji.notes.core.NoteMetadata
+import com.suji.notes.core.sujiString
+import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.home.MoveCategoryDialog
 import com.suji.notes.ui.home.shareExportedMarkdown
+import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.HomeDerivedData
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
+import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
 
 /**
@@ -74,7 +109,15 @@ internal fun NoteEditorScrollBody(
             .fillMaxWidth()
             .imePadding()
             .padding(bottom = imeBarClearance)
-            .onGloballyPositioned { viewportBounds.value = it.boundsInRoot() }
+            .onGloballyPositioned { coords ->
+                val p = coords.positionInRoot()
+                viewportBounds.value = Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height)
+            }
+            .pointerInput(selectedImageKey) {
+                if (selectedImageKey != null) {
+                    detectTapGestures { onSelectImageKey(null) }
+                }
+            }
     ) {
         CompositionLocalProvider(
             LocalEditorViewportBounds provides viewportBounds,
@@ -281,4 +324,97 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     }
     InsertLinkDialog(insertLinkOpen, selectedLabel, onDismissInsertLink, controller::applyPlainLink)
     NoteImageLightboxDialog(lightboxImageSrc, vm.repo::resolveMediaFile, onDismissLightbox)
+}
+
+/**
+ * 1:1 复刻 v3.2.0 预览右手悬浮胶囊：`[📁 | 📌 置顶 | 🎤 | ✏️ 编辑]`，下滚平滑隐退、上滚或滑至底部立即浮现。
+ */
+@Composable
+fun PreviewRightHandFloatingCapsule(
+    scrollState: ScrollState,
+    pinned: Boolean,
+    dockHaze: HazeState,
+    onMoveCategory: () -> Unit,
+    onTogglePin: () -> Unit,
+    onAppendVoice: () -> Unit,
+    onEnterEditAtEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
+    var hidden by remember { mutableStateOf(false) }
+    var lastScroll by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(scrollState) {
+        snapshotFlow { scrollState.value to scrollState.maxValue }.collect { (cur, maxVal) ->
+            val delta = cur - lastScroll
+            val nearBottom = maxVal > 0 && cur >= (maxVal - 24).coerceAtLeast(0)
+            if (cur <= 12 || nearBottom) hidden = false
+            else if (delta > 18) hidden = true
+            else if (delta < -4) hidden = false
+            lastScroll = cur
+        }
+    }
+
+    val translateY by animateDpAsState(if (hidden) 84.dp else 0.dp, tween(220, easing = SujiTokens.EaseOut), label = "previewCapsuleY")
+    val alpha by animateFloatAsState(if (hidden) 0f else 1f, tween(200), label = "previewCapsuleAlpha")
+
+    Box(modifier = modifier.navigationBarsPadding().padding(bottom = 16.dp).offset(y = translateY).alpha(alpha)) {
+        SujiGlassSurface(hazeState = dockHaze, shape = RoundedCornerShape(50), enablePrism = false, elevation = 9.dp) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(36.dp).clip(CircleShape).clickable(enabled = !hidden, onClick = onMoveCategory),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, "移动到分类", tint = colors.inkSoft, modifier = Modifier.size(16.dp))
+                }
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (pinned) colors.accentMist else colors.paper.copy(alpha = 0f))
+                        .clickable(enabled = !hidden, onClick = onTogglePin)
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.PushPin, null, tint = if (pinned) colors.accent else colors.inkSoft, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = if (pinned) "已置顶" else "置顶",
+                        style = sujiTightTextStyle(fontFamily, 12.sp, 15.sp, if (pinned) colors.accent else colors.inkSoft, FontWeight.Medium),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Box(
+                    modifier = Modifier.size(36.dp).clip(CircleShape).clickable(enabled = !hidden, onClick = onAppendVoice),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Mic, "追加语音录音", tint = colors.accent, modifier = Modifier.size(17.dp))
+                }
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.accent)
+                        .clickable(enabled = !hidden, onClick = onEnterEditAtEnd)
+                        .padding(horizontal = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.Edit, null, tint = colors.onAccent, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = sujiString(R.string.tr_settings_default_view_edit),
+                        style = sujiTightTextStyle(fontFamily, 12.5.sp, 16.sp, colors.onAccent, FontWeight.Medium),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
 }

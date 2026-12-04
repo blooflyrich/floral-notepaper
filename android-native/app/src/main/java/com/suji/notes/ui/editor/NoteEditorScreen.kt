@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -299,6 +301,11 @@ private fun NoteEditorMainCanvas(
                     onTagEditingChanged = { editing ->
                         flags.tagEditing = editing
                         if (editing) { flags.moreMenu = false; flags.privacySheet = false }
+                    },
+                    modifier = Modifier.pointerInput(flags.selectedImageKey) {
+                        if (flags.selectedImageKey != null) {
+                            detectTapGestures { flags.selectedImageKey = null }
+                        }
                     }
                 )
             }

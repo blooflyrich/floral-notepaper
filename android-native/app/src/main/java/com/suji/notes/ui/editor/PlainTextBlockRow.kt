@@ -9,13 +9,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -23,7 +27,11 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,9 +45,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -78,6 +88,24 @@ internal fun PlainTextBlockRow(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val comfortMarginPx = with(density) { 32.dp.toPx() }
+    val bringIntoView = remember { BringIntoViewRequester() }
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    LaunchedEffect(isFocused, imeBottomPx, value.selection, textLayout) {
+        if (isFocused && imeBottomPx > 0) {
+            val rect = textLayout?.let { layout ->
+                runCatching { layout.getCursorRect(value.selection.end.coerceIn(0, value.text.length)) }.getOrNull()
+            }
+            val padded = rect?.copy(
+                top = (rect.top - comfortMarginPx).coerceAtLeast(0f),
+                bottom = rect.bottom + comfortMarginPx
+            )
+            runCatching { bringIntoView.bringIntoView(padded) }
+        }
+    }
 
     val (textSp, weight, color) = when (block.kind) {
         TextBlockKind.H1 -> Triple((fontSizeSp * 1.45f).sp, FontWeight.Bold, colors.ink)
@@ -115,11 +143,13 @@ internal fun PlainTextBlockRow(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
+                onTextLayout = { textLayout = it },
                 textStyle = style,
                 visualTransformation = visual,
                 cursorBrush = SolidColor(colors.accent),
                 modifier = Modifier
                     .weight(1f)
+                    .bringIntoViewRequester(bringIntoView)
                     .focusRequester(focusRequester)
                     .onFocusChanged { if (it.isFocused) onFocused() }
                     .onPreviewKeyEvent { ev ->

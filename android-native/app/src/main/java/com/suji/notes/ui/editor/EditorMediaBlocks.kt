@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +46,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
@@ -51,8 +55,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -126,6 +130,7 @@ fun ResizableNoteImageBlock(
     alt: String,
     widthPercent: Int?,
     selected: Boolean,
+    dimmed: Boolean = false,
     @Suppress("UNUSED_PARAMETER") dockHaze: HazeState,
     resolveMediaFile: (String) -> File,
     onSelectToggle: () -> Unit,
@@ -139,6 +144,8 @@ fun ResizableNoteImageBlock(
     val density = LocalDensity.current
     val viewportBoundsState = LocalEditorViewportBounds.current
     val readScrollValue = LocalEditorScrollValue.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val navBottomPx = if (imeBottomPx > 0) 0f else WindowInsets.navigationBars.getBottom(density).toFloat()
     val model: Any = remember(src) {
         if (src.startsWith("http://", true) || src.startsWith("https://", true)) src else resolveMediaFile(src)
     }
@@ -169,6 +176,7 @@ fun ResizableNoteImageBlock(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth(fraction)
                     .onGloballyPositioned { imageCoordsRef.value = it }
+                    .alpha(if (dimmed && !selected) 0.45f else 1f)
                     .clip(frameShape)
                     .background(colors.paperWarm.copy(alpha = 0.45f))
                     .border(
@@ -198,10 +206,13 @@ fun ResizableNoteImageBlock(
                     .align(Alignment.TopCenter)
                     .offset {
                         readScrollValue()
-                        val img = imageCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot()
+                        val coords = imageCoordsRef.value?.takeIf { it.isAttached }
                         val vp = viewportBoundsState.value
-                        val y = if (img != null) {
-                            computeStickyToolbarY(img.top, img.height, vp?.top, toolbarHeightPx, marginPx)
+                        val y = if (coords != null) {
+                            // 必须使用未裁剪的 positionInRoot().y 与 size.height（boundsInRoot 会被滚动视口裁切导致吸顶失灵）
+                            val imgTop = coords.positionInRoot().y
+                            val imgHeight = coords.size.height.toFloat()
+                            computeStickyToolbarY(imgTop, imgHeight, vp?.top, toolbarHeightPx, marginPx)
                         } else marginPx.roundToInt()
                         IntOffset(0, y)
                     }
@@ -230,11 +241,13 @@ fun ResizableNoteImageBlock(
                         .align(Alignment.TopEnd)
                         .offset {
                             readScrollValue()
-                            val img = imageCoordsRef.value?.takeIf { it.isAttached }?.boundsInRoot()
+                            val coords = imageCoordsRef.value?.takeIf { it.isAttached }
                             val vp = viewportBoundsState.value
-                            val y = if (img != null) {
-                                val minTop = (toolbarHeightPx + marginPx * 1.5f).coerceAtMost((img.height - handleSizePx).coerceAtLeast(0f))
-                                computeStickyHandleY(img.top, img.height, vp?.bottom, handleSizePx, minTop, marginPx)
+                            val y = if (coords != null) {
+                                val imgTop = coords.positionInRoot().y
+                                val imgHeight = coords.size.height.toFloat()
+                                val minTop = (toolbarHeightPx + marginPx * 1.5f).coerceAtMost((imgHeight - handleSizePx).coerceAtLeast(0f))
+                                computeStickyHandleY(imgTop, imgHeight, vp?.bottom?.minus(navBottomPx), handleSizePx, minTop, marginPx)
                             } else marginPx.roundToInt()
                             IntOffset(-rightInsetPx, y)
                         }

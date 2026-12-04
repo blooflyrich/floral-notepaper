@@ -14,6 +14,7 @@ import com.suji.notes.ui.editor.PlainHtmlCodec
 import com.suji.notes.ui.editor.SlashCommandEngine
 import com.suji.notes.ui.editor.SlashCommandScope
 import com.suji.notes.ui.editor.TextBlockKind
+import com.suji.notes.ui.editor.computeCursorVisibleScrollTarget
 import com.suji.notes.ui.editor.computeEditorialAdaptiveFraction
 import com.suji.notes.ui.editor.computeStickyHandleY
 import com.suji.notes.ui.editor.computeStickyToolbarY
@@ -240,5 +241,18 @@ class Stage3EditorEngineTests {
         assertEquals("jpg", EditorMediaIo.sniffImageExtension(jpg, ""))
         assertEquals("webp", EditorMediaIo.sniffImageExtension(webp, ""))
         assertNull(EditorMediaIo.sniffImageExtension("hello world".toByteArray(), "text/plain"))
+
+        // 长文中下段点击后键盘升起收缩视口（viewportHeight 900 -> 420），光标位于 760..800 时应自动滚到可见区上方
+        val scrollTarget = computeCursorVisibleScrollTarget(
+            cursorTop = 760f,
+            cursorBottom = 800f,
+            currentScroll = 0f,
+            viewportHeight = 420f,
+            maxScroll = 1800f,
+            comfortMargin = 60f
+        )
+        assertEquals(440, scrollTarget)
+        // 光标已在可见区内时返回 null 不抖动
+        assertNull(computeCursorVisibleScrollTarget(200f, 240f, 0f, 420f, 1800f, 60f))
     }
 }

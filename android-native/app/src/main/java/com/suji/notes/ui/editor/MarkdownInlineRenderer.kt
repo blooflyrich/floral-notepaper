@@ -319,7 +319,7 @@ fun MarkdownListEntryView(
     entry: MdBlock.ListEntry,
     bodySp: Int,
     onToggleTask: (Int) -> Unit,
-    renderChildBlock: @Composable (MdBlock) -> Unit,
+    renderChildBlock: @Composable (MdBlock, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
@@ -382,10 +382,17 @@ fun MarkdownListEntryView(
                         forceStrike = doneTask
                     )
                 }
-                entry.mediaBlocks.forEach { renderChildBlock(it) }
+                if (entry.mediaBlocks.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        entry.mediaBlocks.forEach { renderChildBlock(it, doneTask) }
+                    }
+                }
                 if (entry.children.isNotEmpty()) {
-                    Column(modifier = Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        entry.children.forEach { renderChildBlock(it) }
+                    Column(
+                        modifier = Modifier.padding(start = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        entry.children.forEach { renderChildBlock(it, doneTask) }
                     }
                 }
             }
