@@ -19,10 +19,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -40,32 +46,6 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-private class EditorOverlayFlags {
-    var moreMenu by mutableStateOf(false)
-    var privacySheet by mutableStateOf(false)
-    var moveCategory by mutableStateOf(false)
-    var insertLink by mutableStateOf(false)
-    var tagEditing by mutableStateOf(false)
-    var selectedImageKey by mutableStateOf<String?>(null)
-    var mdSlash by mutableStateOf<SlashTrigger?>(null)
-    var plainSlash by mutableStateOf<Pair<String, SlashTrigger>?>(null)
-
-    fun closeAll() {
-        moreMenu = false; privacySheet = false; moveCategory = false; insertLink = false
-        selectedImageKey = null; mdSlash = null; plainSlash = null
-    }
-
-    fun consumeBackStep(): Boolean = when {
-        insertLink -> { insertLink = false; true }
-        moveCategory -> { moveCategory = false; true }
-        privacySheet -> { privacySheet = false; true }
-        moreMenu -> { moreMenu = false; true }
-        mdSlash != null || plainSlash != null -> { mdSlash = null; plainSlash = null; true }
-        selectedImageKey != null -> { selectedImageKey = null; true }
-        else -> false
-    }
-}
 
 /**
  * 素记 v4 正式双引擎笔记编辑页（Markdown 源码/实时预览 + 增强版 PlainNote 块编辑器）：
@@ -224,7 +204,6 @@ private fun NoteEditorMainCanvas(
     onLeave: () -> Unit,
     onCloseToHome: () -> Unit
 ) {
-    val context = LocalContext.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -234,82 +213,63 @@ private fun NoteEditorMainCanvas(
         animationSpec = tween(190, easing = SujiTokens.EaseSilky),
         label = "editorBodyReveal"
     )
+    var canvasRootOffset by remember { mutableStateOf(Offset.Zero) }
+    var tagBarBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var titleFocused by remember { mutableStateOf(false) }
+    var bodyFocused by remember { mutableStateOf(false) }
+    var prevTagEditing by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize().hazeSource(dockHaze)) {
+    // 仅在标签编辑由 true -> false 收起时，等待焦点交接完成，若未落入标题/正文则自动清焦收键（绝不干扰新草稿首帧自动聚焦）
+    LaunchedEffect(flags.tagEditing) {
+        val wasEditing = prevTagEditing
+        prevTagEditing = flags.tagEditing
+        if (wasEditing && !flags.tagEditing) {
+            withFrameNanos { }
+            withFrameNanos { }
+            if (!flags.tagEditing && !titleFocused && !bodyFocused) {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
+    }
+
+    LaunchedEffect(bodyScroll) {
+        snapshotFlow { bodyScroll.isScrollInProgress }.collect { scrolling ->
+            if (scrolling && flags.tagEditing) flags.tagEditing = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeSource(dockHaze)
+            .onGloballyPositioned { canvasRootOffset = it.positionInRoot() }
+            .dismissTagEditingOnOutsideTouchOrDrag(
+                enabled = flags.tagEditing,
+                readCanvasRootOffset = { canvasRootOffset },
+                readTagBarBoundsInRoot = { tagBarBoundsInRoot },
+                onDismiss = { flags.tagEditing = false }
+            )
+    ) {
         // 编辑页内无任何卡片玻璃读取 bgHaze，传 null 省去整屏冗余离屏图层
         PaperBackgroundLayer(bgHazeState = null)
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            EditorTopBar(
-                isPlain = controller.isPlain,
-                markdownMode = controller.markdownMode,
-                saveState = controller.saveState,
-                canUndo = controller.canUndo,
-                canRedo = controller.canRedo,
-                floatingBubbleEnabled = session.floatingBubbleEnabled,
-                moreMenuOpen = flags.moreMenu,
-                onBack = onLeave,
-                onUndo = { onClearDismiss(false); controller.undo() },
-                onRedo = { onClearDismiss(false); controller.redo() },
-                onCollapseToBubble = {
-                    onClearDismiss(true)
-                    controller.saveNowAsync(manual = false)
-                    EditorMediaIo.collapseToFloatingBubble(context, vm::showToast)
+            EditorChromeHeader(
+                controller = controller,
+                session = session,
+                derivedHome = derivedHome,
+                vm = vm,
+                flags = flags,
+                dismissSignal = dismissSignal,
+                onClearDismiss = onClearDismiss,
+                onLeave = onLeave,
+                onCloseToHome = onCloseToHome,
+                onTitleFocusChanged = { focused ->
+                    titleFocused = focused
+                    if (focused && flags.tagEditing) flags.tagEditing = false
                 },
-                onToggleMarkdownMode = {
-                    onClearDismiss(false)
-                    if (controller.markdownMode == MarkdownViewMode.EDIT) {
-                        focusManager.clearFocus(force = true); keyboardController?.hide()
-                        controller.switchMarkdownMode(MarkdownViewMode.PREVIEW)
-                    } else {
-                        controller.switchMarkdownMode(MarkdownViewMode.EDIT, focusAtEnd = true)
-                    }
-                },
-                onToggleMoreMenu = {
-                    val next = !flags.moreMenu
-                    onClearDismiss(next)
-                    flags.moreMenu = next
-                }
+                onTagBarBoundsChanged = { tagBarBoundsInRoot = it }
             )
-            // 1:1 v3.2.2：标题、元信息、隐私胶囊与印签条首帧即随页展开且固定在顶栏下方，输入法弹出或长文滚动不顶出屏幕
-            if (!controller.noteNotFound) {
-                EditorMetaHeader(
-                    title = controller.title,
-                    updatedAt = controller.updatedAt,
-                    wordCount = controller.wordCount,
-                    category = controller.category,
-                    pinned = controller.pinned,
-                    privacy = controller.privacy,
-                    tags = controller.tags,
-                    allNotebookTags = derivedHome.allNotebookTags,
-                    dockHaze = dockHaze,
-                    dismissSignal = dismissSignal,
-                    onTitleChange = controller::onTitleChange,
-                    onTitleNext = {
-                        if (!controller.isPlain) {
-                            controller.switchMarkdownMode(MarkdownViewMode.EDIT, focusAtEnd = true)
-                        } else {
-                            val first = controller.plainBlocks.firstOrNull { it is PlainBlock.Text } as? PlainBlock.Text
-                            if (first != null) controller.requestPlainFocus(first.id, first.text.length)
-                        }
-                    },
-                    onTogglePin = controller::togglePin,
-                    onOpenPrivacySheet = { onClearDismiss(true); flags.privacySheet = true },
-                    onChangeTags = controller::updateTags,
-                    onClickTag = { tag ->
-                        controller.flushBeforeExit(); vm.homeFilter.clearTags(); vm.homeFilter.toggleTag(tag); onCloseToHome()
-                    },
-                    onTagEditingChanged = { editing ->
-                        flags.tagEditing = editing
-                        if (editing) { flags.moreMenu = false; flags.privacySheet = false }
-                    },
-                    readingWidth = session.readingWidth,
-                    modifier = Modifier.pointerInput(flags.selectedImageKey) {
-                        if (flags.selectedImageKey != null) {
-                            detectTapGestures { flags.selectedImageKey = null }
-                        }
-                    }
-                )
-            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -320,8 +280,10 @@ private fun NoteEditorMainCanvas(
                         translationY = (1f - r) * bodyLiftPx
                     }
             ) {
+                val bodyEditable = controller.isPlain || controller.markdownMode == MarkdownViewMode.EDIT
                 EditorImagePasteScope(
-                    enabled = !flags.tagEditing && (controller.isPlain || controller.markdownMode == MarkdownViewMode.EDIT),
+                    enabled = bodyEditable,
+                    allowHostReceive = bodyEditable && !flags.tagEditing,
                     onImageBytesPasted = controller::insertImageBytes,
                     onPasteFromSystemClipboard = onPasteClipboardImage
                 ) {
@@ -339,6 +301,10 @@ private fun NoteEditorMainCanvas(
                         onAnnotateImage = onAnnotateImage,
                         onMdSlashTrigger = { flags.mdSlash = it },
                         onPlainSlashTrigger = { bId, t -> flags.plainSlash = if (bId != null && t != null) bId to t else null },
+                        onBodyFocusChanged = { focused ->
+                            bodyFocused = focused
+                            if (focused && flags.tagEditing) flags.tagEditing = false
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -347,50 +313,95 @@ private fun NoteEditorMainCanvas(
     }
 }
 
-private fun executeSlashItem(
-    item: SlashCommandItem,
+@Composable
+private fun EditorChromeHeader(
     controller: EditorSessionController,
+    session: AppSessionState,
+    derivedHome: HomeDerivedData,
+    vm: AppSessionViewModel,
     flags: EditorOverlayFlags,
-    pickImage: () -> Unit,
-    pasteImage: () -> Unit,
-    recordVoice: () -> Unit
+    dismissSignal: Int,
+    onClearDismiss: (Boolean) -> Unit,
+    onLeave: () -> Unit,
+    onCloseToHome: () -> Unit,
+    onTitleFocusChanged: (Boolean) -> Unit,
+    onTagBarBoundsChanged: (Rect) -> Unit
 ) {
-    if (!controller.isPlain) {
-        val trigger = flags.mdSlash ?: return
-        flags.mdSlash = null
-        when (item.id) {
-            "image" -> { controller.stripMarkdownSlash(trigger); pickImage() }
-            "pasteImage" -> { controller.stripMarkdownSlash(trigger); pasteImage() }
-            "audio" -> { controller.stripMarkdownSlash(trigger); recordVoice() }
-            else -> controller.replaceMarkdownSlash(trigger, item.id)
-        }
-    } else {
-        val (blockId, trigger) = flags.plainSlash ?: return
-        flags.plainSlash = null
-        stripPlainSlashToken(controller, blockId, trigger)
-        when (item.id) {
-            "image" -> pickImage()
-            "pasteImage" -> pasteImage()
-            "audio" -> recordVoice()
-            "h2" -> controller.applyPlainBlockKind(TextBlockKind.H2)
-            "quote" -> controller.applyPlainBlockKind(TextBlockKind.QUOTE)
-            "ul" -> controller.applyPlainBlockKind(TextBlockKind.BULLET)
-            "ol" -> controller.applyPlainBlockKind(TextBlockKind.ORDERED)
-            "link" -> flags.insertLink = true
-            "hr" -> controller.insertPlainDivider()
-        }
-    }
-}
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
-private fun stripPlainSlashToken(controller: EditorSessionController, blockId: String, trigger: SlashTrigger) {
-    val idx = controller.plainBlocks.indexOfFirst { it.id == blockId }
-    val block = controller.plainBlocks.getOrNull(idx) as? PlainBlock.Text ?: return
-    val st = trigger.start.coerceIn(0, block.text.length)
-    val en = trigger.end.coerceIn(st, block.text.length)
-    val nextText = block.text.removeRange(st, en)
-    val nextSpans = PlainHtmlCodec.adjustSpansForTextChange(block.text, nextText, block.spans)
-    val updated = controller.plainBlocks.toMutableList()
-    updated[idx] = block.copy(text = nextText, spans = nextSpans)
-    controller.updatePlainBlocks(updated, recordUndo = false)
-    controller.requestPlainFocus(blockId, st)
+    EditorTopBar(
+        isPlain = controller.isPlain,
+        markdownMode = controller.markdownMode,
+        saveState = controller.saveState,
+        canUndo = controller.canUndo,
+        canRedo = controller.canRedo,
+        floatingBubbleEnabled = session.floatingBubbleEnabled,
+        moreMenuOpen = flags.moreMenu,
+        onBack = onLeave,
+        onUndo = { onClearDismiss(false); controller.undo() },
+        onRedo = { onClearDismiss(false); controller.redo() },
+        onCollapseToBubble = {
+            onClearDismiss(true)
+            controller.saveNowAsync(manual = false)
+            EditorMediaIo.collapseToFloatingBubble(context, vm::showToast)
+        },
+        onToggleMarkdownMode = {
+            onClearDismiss(false)
+            if (controller.markdownMode == MarkdownViewMode.EDIT) {
+                focusManager.clearFocus(force = true); keyboardController?.hide()
+                controller.switchMarkdownMode(MarkdownViewMode.PREVIEW)
+            } else {
+                controller.switchMarkdownMode(MarkdownViewMode.EDIT, focusAtEnd = true)
+            }
+        },
+        onToggleMoreMenu = {
+            val next = !flags.moreMenu
+            onClearDismiss(next)
+            flags.moreMenu = next
+        }
+    )
+    // 1:1 v3.2.2：标题、元信息、隐私胶囊与印签条首帧即随页展开且固定在顶栏下方，输入法弹出或长文滚动不顶出屏幕
+    if (!controller.noteNotFound) {
+        EditorMetaHeader(
+            title = controller.title,
+            updatedAt = controller.updatedAt,
+            wordCount = controller.wordCount,
+            category = controller.category,
+            pinned = controller.pinned,
+            privacy = controller.privacy,
+            tags = controller.tags,
+            allNotebookTags = derivedHome.allNotebookTags,
+            tagEditing = flags.tagEditing,
+            dismissSignal = dismissSignal,
+            onTitleChange = controller::onTitleChange,
+            onTitleNext = {
+                if (!controller.isPlain) {
+                    controller.switchMarkdownMode(MarkdownViewMode.EDIT, focusAtEnd = true)
+                } else {
+                    val first = controller.plainBlocks.firstOrNull { it is PlainBlock.Text } as? PlainBlock.Text
+                    if (first != null) controller.requestPlainFocus(first.id, first.text.length)
+                }
+            },
+            onTitleFocusChanged = onTitleFocusChanged,
+            onTogglePin = controller::togglePin,
+            onOpenPrivacySheet = { onClearDismiss(true); flags.privacySheet = true },
+            onChangeTags = controller::updateTags,
+            onClickTag = { tag ->
+                controller.flushBeforeExit(); vm.homeFilter.clearTags(); vm.homeFilter.toggleTag(tag); onCloseToHome()
+            },
+            onTagEditingChanged = { editing ->
+                flags.tagEditing = editing
+                if (editing) { flags.moreMenu = false; flags.privacySheet = false }
+            },
+            onTagBarBoundsChanged = onTagBarBoundsChanged,
+            readingWidth = session.readingWidth,
+            modifier = Modifier.pointerInput(flags.selectedImageKey) {
+                if (flags.selectedImageKey != null) {
+                    detectTapGestures { flags.selectedImageKey = null }
+                }
+            }
+        )
+    }
 }

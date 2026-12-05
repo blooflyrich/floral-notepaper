@@ -41,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -74,15 +76,17 @@ fun EditorMetaHeader(
     privacy: String,
     tags: List<String>,
     allNotebookTags: List<Pair<String, Int>>,
-    dockHaze: HazeState,
+    tagEditing: Boolean,
     dismissSignal: Int,
     onTitleChange: (String) -> Unit,
     onTitleNext: () -> Unit,
+    onTitleFocusChanged: (Boolean) -> Unit = {},
     onTogglePin: () -> Unit,
     onOpenPrivacySheet: () -> Unit,
     onChangeTags: (List<String>) -> Unit,
     onClickTag: (String) -> Unit,
     onTagEditingChanged: (Boolean) -> Unit = {},
+    onTagBarBoundsChanged: (Rect) -> Unit = {},
     readingWidth: String = "comfortable",
     modifier: Modifier = Modifier
 ) {
@@ -117,7 +121,7 @@ fun EditorMetaHeader(
             cursorBrush = SolidColor(colors.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = { onTitleNext() }),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().onFocusChanged { onTitleFocusChanged(it.isFocused) },
             decorationBox = { inner ->
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                     if (title.isEmpty()) {
@@ -193,11 +197,12 @@ fun EditorMetaHeader(
         NoteTagBar(
             tags = tags,
             allTagStats = allNotebookTags,
-            dockHaze = dockHaze,
+            editing = tagEditing,
             dismissSignal = dismissSignal,
             onChangeTags = onChangeTags,
             onClickTag = onClickTag,
-            onEditingChanged = onTagEditingChanged
+            onEditingChange = onTagEditingChanged,
+            onTagBarBoundsChanged = onTagBarBoundsChanged
         )
         }
         HorizontalDivider(

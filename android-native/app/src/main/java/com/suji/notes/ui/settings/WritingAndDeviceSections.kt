@@ -19,7 +19,6 @@ import com.suji.notes.R
 import com.suji.notes.core.FontChoice
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiPill
-import com.suji.notes.ui.design.SujiSectionCard
 import com.suji.notes.ui.design.SujiSegmentedBar
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.state.AppSessionState
@@ -34,13 +33,23 @@ import kotlin.math.roundToInt
 @Composable
 fun WritingSettingsSection(
     session: AppSessionState,
-    vm: AppSessionViewModel
+    vm: AppSessionViewModel,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit
 ) {
     val defaultView = if (session.config.defaultViewMode == "edit") "edit" else "preview"
+    val viewSummary = if (defaultView == "edit") {
+        sujiString(R.string.tr_settings_default_view_edit)
+    } else {
+        sujiString(R.string.tr_settings_default_view_preview)
+    }
 
-    SujiSectionCard(
+    SettingsCollapsibleSection(
         title = sujiString(R.string.tr_settings_writing_title),
-        subtitle = sujiString(R.string.tr_settings_writing_subtitle)
+        subtitle = sujiString(R.string.tr_settings_writing_subtitle),
+        summaryBadge = "${session.fontSizeSp}sp · $viewSummary",
+        expanded = expanded,
+        onToggle = onToggleExpand
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingLabelRow(
@@ -82,6 +91,7 @@ fun WritingSettingsSection(
                 value = session.fontSizeSp.toFloat(),
                 valueRange = 8f..30f,
                 formattedValue = "${session.fontSizeSp}sp",
+                step = 1f,
                 onValueChange = { vm.appearance.setFontSizeSp(it.roundToInt()) }
             )
 
@@ -90,6 +100,7 @@ fun WritingSettingsSection(
                 value = session.config.tabIndentSize.coerceIn(1, 8).toFloat(),
                 valueRange = 1f..8f,
                 formattedValue = "${session.config.tabIndentSize.coerceIn(1, 8)} 格",
+                step = 1f,
                 onValueChange = { vm.appearance.setTabIndentSize(it.roundToInt()) }
             )
 
@@ -117,7 +128,9 @@ fun FloatingAndKeepAliveSection(
     vm: AppSessionViewModel,
     floatingPermGranted: Boolean,
     quickShotState: String,
-    batteryUnrestricted: Boolean
+    batteryUnrestricted: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit
 ) {
     val context = LocalContext.current
     val colors = LocalSujiColors.current
@@ -143,9 +156,13 @@ fun FloatingAndKeepAliveSection(
         "国产 / 三星 ROM 会定时休眠后台导致无障碍截屏掉落，建议设为「不限制」并锁定最近任务。"
     }
 
-    SujiSectionCard(
+    SettingsCollapsibleSection(
         title = sujiString(R.string.tr_settings_floating_title),
-        subtitle = sujiString(R.string.tr_settings_floating_subtitle)
+        subtitle = sujiString(R.string.tr_settings_floating_subtitle),
+        summaryBadge = if (session.floatingBubbleEnabled) "已开启" else "未开启",
+        badgeActive = session.floatingBubbleEnabled,
+        expanded = expanded,
+        onToggle = onToggleExpand
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingsToggleRow(
@@ -199,15 +216,21 @@ fun VaultSettingsSection(
     session: AppSessionState,
     vaultCount: Int,
     vm: AppSessionViewModel,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onCloseAndOpenVault: () -> Unit
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
     val hasPin = session.config.vaultPinHash.isNotBlank()
 
-    SujiSectionCard(
+    SettingsCollapsibleSection(
         title = sujiString(R.string.tr_settings_vault_title),
-        subtitle = sujiString(R.string.tr_settings_vault_subtitle)
+        subtitle = sujiString(R.string.tr_settings_vault_subtitle),
+        summaryBadge = if (hasPin) "$vaultCount 篇" else "未设 PIN",
+        badgeActive = hasPin && vaultCount > 0,
+        expanded = expanded,
+        onToggle = onToggleExpand
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingsToggleRow(

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.core.sujiString
+import com.suji.notes.ui.design.LocalSujiClickGuard
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSegmentedBar
 import com.suji.notes.ui.design.SujiSingleLineInput
@@ -179,6 +180,7 @@ internal fun SyncTriggerAndDebounceBlock(
     syncHolder: SyncStateHolder
 ) {
     val colors = LocalSujiColors.current
+    val clickGuard = LocalSujiClickGuard.current
     val debounceMs = syncState.settings.debounceMs.coerceIn(300L, 15_000L)
     val presetSelected = when (debounceMs) {
         500L -> "500"
@@ -216,7 +218,9 @@ internal fun SyncTriggerAndDebounceBlock(
             .clip(RoundedCornerShape(10.dp))
             .background(if (syncState.settings.enabled && !syncState.syncing) colors.accentMist else colors.paperWarm)
             .border(0.8.dp, colors.accent.copy(alpha = if (syncState.settings.enabled) 0.45f else 0.18f), RoundedCornerShape(10.dp))
-            .clickable(enabled = syncState.settings.enabled && !syncState.syncing, onClick = syncHolder::triggerSyncNow),
+            .clickable(enabled = syncState.settings.enabled && !syncState.syncing) {
+                if (!clickGuard()) syncHolder.triggerSyncNow()
+            },
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -241,6 +245,7 @@ internal fun SyncTriggerAndDebounceBlock(
         value = debounceMs.toFloat(),
         valueRange = 300f..15_000f,
         formattedValue = "${(debounceMs / 100L) * 100L}ms",
+        step = 100f,
         onValueChange = { raw ->
             val snapped = ((raw / 100f).roundToInt() * 100L).coerceIn(300L, 15_000L)
             syncHolder.setSyncDebounce(snapped)

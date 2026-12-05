@@ -4,6 +4,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
@@ -93,4 +96,79 @@ internal fun rememberEditorMediaActions(
             )
         }
     )
+}
+
+internal class EditorOverlayFlags {
+    var moreMenu by mutableStateOf(false)
+    var privacySheet by mutableStateOf(false)
+    var moveCategory by mutableStateOf(false)
+    var insertLink by mutableStateOf(false)
+    var tagEditing by mutableStateOf(false)
+    var selectedImageKey by mutableStateOf<String?>(null)
+    var mdSlash by mutableStateOf<SlashTrigger?>(null)
+    var plainSlash by mutableStateOf<Pair<String, SlashTrigger>?>(null)
+
+    fun closeAll() {
+        moreMenu = false; privacySheet = false; moveCategory = false; insertLink = false
+        tagEditing = false; selectedImageKey = null; mdSlash = null; plainSlash = null
+    }
+
+    fun consumeBackStep(): Boolean = when {
+        insertLink -> { insertLink = false; true }
+        moveCategory -> { moveCategory = false; true }
+        privacySheet -> { privacySheet = false; true }
+        moreMenu -> { moreMenu = false; true }
+        tagEditing -> { tagEditing = false; true }
+        mdSlash != null || plainSlash != null -> { mdSlash = null; plainSlash = null; true }
+        selectedImageKey != null -> { selectedImageKey = null; true }
+        else -> false
+    }
+}
+
+internal fun executeSlashItem(
+    item: SlashCommandItem,
+    controller: EditorSessionController,
+    flags: EditorOverlayFlags,
+    pickImage: () -> Unit,
+    pasteImage: () -> Unit,
+    recordVoice: () -> Unit
+) {
+    if (!controller.isPlain) {
+        val trigger = flags.mdSlash ?: return
+        flags.mdSlash = null
+        when (item.id) {
+            "image" -> { controller.stripMarkdownSlash(trigger); pickImage() }
+            "pasteImage" -> { controller.stripMarkdownSlash(trigger); pasteImage() }
+            "audio" -> { controller.stripMarkdownSlash(trigger); recordVoice() }
+            else -> controller.replaceMarkdownSlash(trigger, item.id)
+        }
+    } else {
+        val (blockId, trigger) = flags.plainSlash ?: return
+        flags.plainSlash = null
+        stripPlainSlashToken(controller, blockId, trigger)
+        when (item.id) {
+            "image" -> pickImage()
+            "pasteImage" -> pasteImage()
+            "audio" -> recordVoice()
+            "h2" -> controller.applyPlainBlockKind(TextBlockKind.H2)
+            "quote" -> controller.applyPlainBlockKind(TextBlockKind.QUOTE)
+            "ul" -> controller.applyPlainBlockKind(TextBlockKind.BULLET)
+            "ol" -> controller.applyPlainBlockKind(TextBlockKind.ORDERED)
+            "link" -> flags.insertLink = true
+            "hr" -> controller.insertPlainDivider()
+        }
+    }
+}
+
+private fun stripPlainSlashToken(controller: EditorSessionController, blockId: String, trigger: SlashTrigger) {
+    val idx = controller.plainBlocks.indexOfFirst { it.id == blockId }
+    val block = controller.plainBlocks.getOrNull(idx) as? PlainBlock.Text ?: return
+    val st = trigger.start.coerceIn(0, block.text.length)
+    val en = trigger.end.coerceIn(st, block.text.length)
+    val nextText = block.text.removeRange(st, en)
+    val nextSpans = PlainHtmlCodec.adjustSpansForTextChange(block.text, nextText, block.spans)
+    val updated = controller.plainBlocks.toMutableList()
+    updated[idx] = block.copy(text = nextText, spans = nextSpans)
+    controller.updatePlainBlocks(updated, recordUndo = false)
+    controller.requestPlainFocus(blockId, st)
 }

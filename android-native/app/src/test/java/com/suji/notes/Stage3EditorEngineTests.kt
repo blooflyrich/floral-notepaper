@@ -4,6 +4,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.suji.notes.ui.editor.EditorImageAspectCache
 import com.suji.notes.ui.editor.EditorMediaIo
+import com.suji.notes.ui.editor.EditorOverlayFlags
 import com.suji.notes.ui.editor.InlineFormat
 import com.suji.notes.ui.editor.InlineSpan
 import com.suji.notes.ui.editor.MarkdownEditHelpers
@@ -332,5 +333,20 @@ class Stage3EditorEngineTests {
         assertEquals(draft.navigationKey, materialized.navigationKey)
         assertNotEquals(draft.navigationKey, nextSession.navigationKey)
         assertNotEquals(draft.navigationKey, SujiRoute.Home.navigationKey)
+    }
+
+    @Test
+    fun editorOverlayFlagsCloseAllAndBackStepResetTagEditingCleanly() {
+        val flags = EditorOverlayFlags()
+        flags.tagEditing = true
+        assertTrue(flags.consumeBackStep())
+        assertFalse(flags.tagEditing)
+        assertFalse(flags.consumeBackStep())
+
+        flags.tagEditing = true
+        flags.moreMenu = true
+        flags.closeAll()
+        assertFalse(flags.tagEditing)
+        assertFalse(flags.moreMenu)
     }
 }

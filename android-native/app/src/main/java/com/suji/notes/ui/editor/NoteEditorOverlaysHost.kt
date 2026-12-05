@@ -96,6 +96,7 @@ internal fun NoteEditorScrollBody(
     onAnnotateImage: (String) -> Unit,
     onMdSlashTrigger: (SlashTrigger?) -> Unit,
     onPlainSlashTrigger: (String?, SlashTrigger?) -> Unit,
+    onBodyFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
@@ -159,6 +160,7 @@ internal fun NoteEditorScrollBody(
                         onPreviewImageFullscreen = onPreviewImageFullscreen,
                         onAnnotateImage = onAnnotateImage,
                         onSlashTriggerChange = onPlainSlashTrigger,
+                        onBodyFocusChanged = onBodyFocusChanged,
                         horizontalPadding = hPad,
                         modifier = paneMod
                     )
@@ -171,6 +173,7 @@ internal fun NoteEditorScrollBody(
                         scrollState = bodyScroll,
                         onValueChange = { controller.onMarkdownChange(it) },
                         onSlashTriggerChange = onMdSlashTrigger,
+                        onFocusChanged = onBodyFocusChanged,
                         horizontalPadding = hPad,
                         modifier = paneMod
                     )

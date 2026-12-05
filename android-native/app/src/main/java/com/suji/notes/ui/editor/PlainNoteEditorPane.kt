@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
@@ -52,6 +53,7 @@ fun PlainNoteEditorPane(
     onPreviewImageFullscreen: (String) -> Unit,
     onAnnotateImage: (String) -> Unit,
     onSlashTriggerChange: (String?, SlashTrigger?) -> Unit,
+    onBodyFocusChanged: (Boolean) -> Unit = {},
     horizontalPadding: Dp = SujiTokens.EditorHorizontalPadding,
     modifier: Modifier = Modifier
 ) {
@@ -89,6 +91,7 @@ fun PlainNoteEditorPane(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .onFocusChanged { onBodyFocusChanged(it.hasFocus) }
             .padding(horizontal = horizontalPadding)
             .padding(top = 10.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)

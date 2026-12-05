@@ -34,7 +34,6 @@ import com.suji.notes.core.SujiRepository
 import com.suji.notes.core.TrustedDeviceInfo
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiPill
-import com.suji.notes.ui.design.SujiSectionCard
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.state.SyncStateHolder
@@ -50,11 +49,27 @@ fun SyncSettingsSection(
     syncState: SyncUiState,
     syncHolder: SyncStateHolder,
     repo: SujiRepository,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onToast: (String) -> Unit
 ) {
-    SujiSectionCard(
+    val online = syncState.trustedDevices.isNotEmpty() &&
+        syncState.settings.enabled &&
+        syncState.lastResult?.status !in setOf("no_peer", "disabled", "not_trusted")
+    val summary = when {
+        !syncState.settings.enabled -> sujiString(R.string.tr_sync_disabled)
+        online -> "已连接"
+        syncState.trustedDevices.isNotEmpty() -> "待上线"
+        else -> "未配对"
+    }
+
+    SettingsCollapsibleSection(
         title = sujiString(R.string.tr_sync_title),
-        subtitle = "纯本地局域网 · ChaCha20 加密"
+        subtitle = "纯本地局域网 · ChaCha20 加密",
+        summaryBadge = summary,
+        badgeActive = online,
+        expanded = expanded,
+        onToggle = onToggleExpand
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingsToggleRow(

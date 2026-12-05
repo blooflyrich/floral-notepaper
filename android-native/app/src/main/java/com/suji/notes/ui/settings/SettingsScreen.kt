@@ -1,5 +1,6 @@
 package com.suji.notes.ui.settings
 
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,14 +25,17 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -47,6 +51,7 @@ import com.suji.notes.FloralAccessibilityService
 import com.suji.notes.R
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.sujiString
+import com.suji.notes.ui.design.LocalSujiClickGuard
 import com.suji.notes.ui.design.PaperBackgroundLayer
 import com.suji.notes.ui.design.SujiIconSlot
 import com.suji.notes.ui.design.SujiTopBar
@@ -79,6 +84,23 @@ fun SettingsScreen(
     var floatingPermGranted by remember { mutableStateOf(FloatingBubbleService.canDrawOverlays(context)) }
     var quickShotState by remember { mutableStateOf(FloralAccessibilityService.getState(context)) }
     var batteryUnrestricted by remember { mutableStateOf(SettingsSystemHelper.isIgnoringBatteryOptimizations(context)) }
+    var expandedSections by remember { mutableStateOf(emptySet<String>()) }
+    val scrollState = rememberScrollState()
+    var lastScrollEndMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(scrollState) {
+        var wasScrolling = false
+        snapshotFlow { scrollState.isScrollInProgress }.collect { scrolling ->
+            if (wasScrolling && !scrolling) {
+                lastScrollEndMs = SystemClock.uptimeMillis()
+            }
+            wasScrolling = scrolling
+        }
+    }
+
+    fun toggleSection(key: String) {
+        expandedSections = if (key in expandedSections) expandedSections - key else expandedSections + key
+    }
 
     val vaultCount = remember(allNotes) { allNotes.count { it.isVault } }
 
@@ -134,39 +156,75 @@ fun SettingsScreen(
         ) {
             SettingsTopBar(onBack = onBack)
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = SujiTokens.PageHorizontalPadding, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            CompositionLocalProvider(
+                LocalSujiClickGuard provides {
+                    isScrollSettleGuarded(scrollState.isScrollInProgress, SystemClock.uptimeMillis(), lastScrollEndMs)
+                }
             ) {
-                AppearanceSettingsSection(
-                    session = session,
-                    vm = vm,
-                    onPickBackgroundImage = {
-                        bgImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                )
-                WritingSettingsSection(session = session, vm = vm)
-                FloatingAndKeepAliveSection(session, vm, floatingPermGranted, quickShotState, batteryUnrestricted)
-                VaultSettingsSection(
-                    session = session,
-                    vaultCount = vaultCount,
-                    vm = vm,
-                    onCloseAndOpenVault = { onBack(); vm.requestOpenVault() }
-                )
-                SyncSettingsSection(syncState = syncState, syncHolder = vm.sync, repo = vm.repo, onToast = vm::showToast)
-                StorageAndUpdateSection(repo = vm.repo, onNotesChanged = vm::scheduleReloadNotes, onToast = vm::showToast)
-                Text(
-                    text = "Uses HarmonyOS Sans SC font. Copyright 2021 Huawei Device Co., Ltd. Licensed under HarmonyOS Sans Fonts License Agreement.",
-                    fontSize = 10.sp,
-                    lineHeight = 14.5.sp,
-                    color = colors.inkGhost.copy(alpha = 0.80f),
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                )
-                Spacer(Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = SujiTokens.PageHorizontalPadding, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AppearanceSettingsSection(
+                        session = session,
+                        vm = vm,
+                        expanded = "appearance" in expandedSections,
+                        onToggleExpand = { toggleSection("appearance") },
+                        onPickBackgroundImage = {
+                            bgImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    )
+                    WritingSettingsSection(
+                        session = session,
+                        vm = vm,
+                        expanded = "writing" in expandedSections,
+                        onToggleExpand = { toggleSection("writing") }
+                    )
+                    FloatingAndKeepAliveSection(
+                        session = session,
+                        vm = vm,
+                        floatingPermGranted = floatingPermGranted,
+                        quickShotState = quickShotState,
+                        batteryUnrestricted = batteryUnrestricted,
+                        expanded = "floating" in expandedSections,
+                        onToggleExpand = { toggleSection("floating") }
+                    )
+                    VaultSettingsSection(
+                        session = session,
+                        vaultCount = vaultCount,
+                        vm = vm,
+                        expanded = "vault" in expandedSections,
+                        onToggleExpand = { toggleSection("vault") },
+                        onCloseAndOpenVault = { onBack(); vm.requestOpenVault() }
+                    )
+                    SyncSettingsSection(
+                        syncState = syncState,
+                        syncHolder = vm.sync,
+                        repo = vm.repo,
+                        expanded = "sync" in expandedSections,
+                        onToggleExpand = { toggleSection("sync") },
+                        onToast = vm::showToast
+                    )
+                    StorageAndUpdateSection(
+                        repo = vm.repo,
+                        expanded = "storage" in expandedSections,
+                        onToggleExpand = { toggleSection("storage") },
+                        onNotesChanged = vm::scheduleReloadNotes,
+                        onToast = vm::showToast
+                    )
+                    Text(
+                        text = "Uses HarmonyOS Sans SC font. Copyright 2021 Huawei Device Co., Ltd. Licensed under HarmonyOS Sans Fonts License Agreement.",
+                        fontSize = 10.sp,
+                        lineHeight = 14.5.sp,
+                        color = colors.inkGhost.copy(alpha = 0.80f),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
             }
         }
     }

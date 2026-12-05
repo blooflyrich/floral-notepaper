@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suji.notes.ui.design.LocalSujiClickGuard
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.home.sujiTightTextStyle
@@ -64,6 +65,7 @@ import kotlin.math.roundToInt
 internal fun MonetGalleryStudio(session: AppSessionState, vm: AppSessionViewModel) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val clickGuard = LocalSujiClickGuard.current
     var studioOpen by remember { mutableStateOf(false) }
 
     val matchedPreset = if (session.isManualMonetSeed) {
@@ -147,7 +149,7 @@ internal fun MonetGalleryStudio(session: AppSessionState, vm: AppSessionViewMode
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { studioOpen = !studioOpen }
+                    .clickable { if (!clickGuard()) studioOpen = !studioOpen }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -186,6 +188,7 @@ private fun MonetMineralBeadGrid(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val clickGuard = LocalSujiClickGuard.current
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         MonetEngine.DESIGNER_PRESETS.chunked(4).forEach { row ->
@@ -198,7 +201,7 @@ private fun MonetMineralBeadGrid(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(9.dp))
-                            .clickable { onSelectSeed(bead.hex) }
+                            .clickable { if (!clickGuard()) onSelectSeed(bead.hex) }
                             .padding(vertical = 3.dp)
                     ) {
                         Box(
@@ -311,12 +314,13 @@ private fun MonetFreeColorSliders(
 private fun MonetModeChip(label: String, active: Boolean, onClick: () -> Unit) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val clickGuard = LocalSujiClickGuard.current
     Box(
         modifier = Modifier
             .height(21.dp)
             .clip(CircleShape)
             .background(if (active) colors.cardSurface else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable { if (!clickGuard()) onClick() }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {

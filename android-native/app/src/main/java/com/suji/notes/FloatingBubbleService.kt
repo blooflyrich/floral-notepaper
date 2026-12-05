@@ -448,6 +448,7 @@ object FloatingBubbleStore {
     title: String = "",
     text: String = "",
     imagePaths: List<String> = emptyList(),
+    imageOriginals: Map<String, String> = emptyMap(),
     audioPaths: List<String> = emptyList(),
     openEditor: Boolean = false,
   ) {
@@ -471,6 +472,13 @@ object FloatingBubbleStore {
       val imgs = JSONArray()
       for (p in imagePaths) imgs.put(p)
       item.put("imagePaths", imgs)
+    }
+    if (imageOriginals.isNotEmpty()) {
+      val origs = JSONObject()
+      for ((editedPath, rawPath) in imageOriginals) {
+        if (editedPath.isNotBlank() && rawPath.isNotBlank()) origs.put(editedPath, rawPath)
+      }
+      if (origs.length() > 0) item.put("imageOriginals", origs)
     }
     if (audioPaths.isNotEmpty()) {
       val auds = JSONArray()
@@ -880,7 +888,6 @@ class FloatingBubbleService : Service() {
   private var existingPreviewMeta: TextView? = null
   private var existingPreviewBody: TextView? = null
   private var saveBtnText: TextView? = null
-  private var imageEditorOverlay: View? = null
 
   private var cardPageMode: Int = PAGE_EDITOR
   private var editingNoteId: String? = null
@@ -894,6 +901,7 @@ class FloatingBubbleService : Service() {
   private var draftTitle: String = ""
   private var draftBody: String = ""
   private val draftImages = mutableListOf<String>()
+  private val draftImageOriginals = mutableMapOf<String, String>()
   private val draftAudios = mutableListOf<String>()
 
   // 悬浮窗内现场录音状态
@@ -2319,6 +2327,7 @@ class FloatingBubbleService : Service() {
         draftTitle = ""
         draftBody = ""
         draftImages.clear()
+        draftImageOriginals.clear()
         draftAudios.clear()
         cardTitleInput?.setText("")
         cardBodyInput?.setText("")
@@ -2578,6 +2587,7 @@ class FloatingBubbleService : Service() {
     draftTitle = ""
     draftBody = ""
     draftImages.clear()
+    draftImageOriginals.clear()
     draftAudios.clear()
     cardTitleInput?.setText("")
     cardBodyInput?.setText("")
@@ -2592,6 +2602,7 @@ class FloatingBubbleService : Service() {
     editingNoteId = note.id
     draftTitle = note.title
     draftImages.clear()
+    draftImageOriginals.clear()
     draftAudios.clear()
     if (note.masked) {
       editingUpdateMode = "append"
@@ -2727,51 +2738,52 @@ class FloatingBubbleService : Service() {
   private fun openFloatingImageEditor(imageIndex: Int) {
     if (imageIndex < 0 || imageIndex >= draftImages.size) return
     val path = draftImages[imageIndex]
-    val wm = windowManager ?: return
-    dismissFloatingImageEditor()
-    floatingCardView?.visibility = View.GONE
-    val overlay = FloatingImageEditorOverlay.create(
-      context = this,
-      imagePath = path,
-      onCancel = {
-        dismissFloatingImageEditor()
-        floatingCardView?.visibility = View.VISIBLE
-      },
-      onSaved = { newPath ->
-        dismissFloatingImageEditor()
-        if (imageIndex in draftImages.indices) {
-          draftImages[imageIndex] = newPath
-        }
-        floatingCardView?.visibility = View.VISIBLE
-        refreshAttachmentsStrip()
-        Toast.makeText(this, "图片编辑已更新 ✓", Toast.LENGTH_SHORT).show()
-      },
-    )
-    if (overlay == null) {
-      floatingCardView?.visibility = View.VISIBLE
+    if (!File(path).isFile) {
       Toast.makeText(this, "无法读取该图片", Toast.LENGTH_SHORT).show()
       return
     }
-    val params = WindowManager.LayoutParams(
-      WindowManager.LayoutParams.MATCH_PARENT,
-      WindowManager.LayoutParams.MATCH_PARENT,
-      overlayWindowType(),
-      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-      PixelFormat.TRANSLUCENT,
-    )
+    syncDraftFromCardInputs()
+    floatingCardView?.visibility = View.GONE
+    val originalPath = draftImageOriginals[path]?.takeIf { File(it).isFile }
     try {
-      wm.addView(overlay, params)
-      imageEditorOverlay = overlay
+      FloatingImageAnnotatorActivity.launch(this, imageIndex, path, originalPath)
     } catch (err: Throwable) {
-      NativeDiagLogger.error(this, TAG, "add imageEditorOverlay failed", err)
+      NativeDiagLogger.error(this, TAG, "launch FloatingImageAnnotatorActivity failed", err)
+      floatingCardView?.visibility = View.VISIBLE
+      Toast.makeText(this, "无法打开图片标注", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  private fun handleImageAnnotated(imageIndex: Int, newPath: String, originalPath: String?) {
+    ui.post {
+      if (imageIndex in draftImages.indices) {
+        val prevPath = draftImages[imageIndex]
+        val trueOriginal = originalPath?.takeIf { File(it).isFile }
+          ?: draftImageOriginals[prevPath]?.takeIf { File(it).isFile }
+          ?: prevPath.takeIf { File(it).isFile }
+        draftImages[imageIndex] = newPath
+        draftImageOriginals.remove(prevPath)
+        if (trueOriginal != null && trueOriginal != newPath) {
+          draftImageOriginals[newPath] = trueOriginal
+        }
+        // 清理上一次中间产物（保留原始图以支持再次「恢复原图」）
+        if (prevPath != newPath && prevPath != trueOriginal) {
+          runCatching { File(prevPath).delete() }
+        }
+      }
+      floatingCardView?.visibility = View.VISIBLE
+      refreshAttachmentsStrip()
+    }
+  }
+
+  private fun handleImageAnnotateCancelled() {
+    ui.post {
       floatingCardView?.visibility = View.VISIBLE
     }
   }
 
   private fun dismissFloatingImageEditor() {
-    val overlay = imageEditorOverlay ?: return
-    imageEditorOverlay = null
-    try { windowManager?.removeView(overlay) } catch (_: Throwable) {}
+    FloatingImageAnnotatorActivity.finishIfActive()
   }
 
   private fun decodeThumbnail(path: String, reqSize: Int): Bitmap? {
@@ -2843,6 +2855,7 @@ class FloatingBubbleService : Service() {
           }
           setOnClickListener {
             draftImages.remove(path)
+            draftImageOriginals.remove(path)
             refreshAttachmentsStrip()
           }
         },
@@ -2943,6 +2956,7 @@ class FloatingBubbleService : Service() {
     val title = draftTitle.trim()
     val body = draftBody.trim()
     val images = draftImages.filter { File(it).exists() }
+    val originals = images.mapNotNull { p -> draftImageOriginals[p]?.takeIf { File(it).isFile }?.let { p to it } }.toMap()
     val audios = draftAudios.filter { File(it).exists() }
     if (targetId == null && title.isEmpty() && body.isEmpty() && images.isEmpty() && audios.isEmpty()) {
       Toast.makeText(this, "请先输入内容或添加图片/录音", Toast.LENGTH_SHORT).show()
@@ -2959,6 +2973,7 @@ class FloatingBubbleService : Service() {
       title = title,
       text = body,
       imagePaths = images,
+      imageOriginals = originals,
       audioPaths = audios,
       openEditor = false,
     )
@@ -2969,6 +2984,7 @@ class FloatingBubbleService : Service() {
     draftTitle = ""
     draftBody = ""
     draftImages.clear()
+    draftImageOriginals.clear()
     draftAudios.clear()
     dismissFloatingCard(restoreBubble = true)
     MainActivity.tryDispatchPendingQuickNotes()
@@ -2983,6 +2999,7 @@ class FloatingBubbleService : Service() {
     val title = draftTitle.trim()
     val body = draftBody.trim()
     val images = draftImages.filter { File(it).exists() }
+    val originals = images.mapNotNull { p -> draftImageOriginals[p]?.takeIf { File(it).isFile }?.let { p to it } }.toMap()
     val audios = draftAudios.filter { File(it).exists() }
     editingNoteId = null
     editingUpdateMode = null
@@ -2991,6 +3008,7 @@ class FloatingBubbleService : Service() {
     draftTitle = ""
     draftBody = ""
     draftImages.clear()
+    draftImageOriginals.clear()
     draftAudios.clear()
     dismissFloatingCard(restoreBubble = false)
     applyBubbleVisibility(false)
@@ -3002,6 +3020,7 @@ class FloatingBubbleService : Service() {
       title = title,
       text = body,
       imagePaths = images,
+      imageOriginals = originals,
       audioPaths = audios,
       openEditor = true,
     )
@@ -3171,6 +3190,14 @@ class FloatingBubbleService : Service() {
 
     fun onMicPermissionResult(granted: Boolean) {
       activeService?.get()?.handleMicPermissionResult(granted)
+    }
+
+    fun onImageAnnotated(imageIndex: Int, newPath: String, originalPath: String?) {
+      activeService?.get()?.handleImageAnnotated(imageIndex, newPath, originalPath)
+    }
+
+    fun onImageAnnotateCancelled() {
+      activeService?.get()?.handleImageAnnotateCancelled()
     }
 
     fun start(context: Context, showBubble: Boolean = true) {

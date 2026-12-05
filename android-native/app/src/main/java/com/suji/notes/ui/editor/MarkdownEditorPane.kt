@@ -91,6 +91,7 @@ fun MarkdownSourcePane(
     scrollState: ScrollState,
     onValueChange: (TextFieldValue) -> Unit,
     onSlashTriggerChange: (SlashTrigger?) -> Unit,
+    onFocusChanged: (Boolean) -> Unit = {},
     horizontalPadding: Dp = SujiTokens.EditorHorizontalPadding,
     modifier: Modifier = Modifier
 ) {
@@ -169,7 +170,7 @@ fun MarkdownSourcePane(
             .padding(horizontal = horizontalPadding)
             .padding(top = 12.dp, bottom = 44.dp)
             .focusRequester(focusRequester)
-            .onFocusChanged { isFocused = it.isFocused },
+            .onFocusChanged { isFocused = it.isFocused; onFocusChanged(it.isFocused) },
         decorationBox = { inner ->
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (value.text.isEmpty()) {

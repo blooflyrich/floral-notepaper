@@ -13,4 +13,10 @@
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_suji_splash</item>
         <item name="postSplashScreenTheme">@style/Theme.suji</item>
     </style>
+
+    <style name="Theme.suji.DarkStudio" parent="Theme.suji">
+        <item name="android:windowBackground">#FF0E100F</item>
+        <item name="android:colorBackground">#FF0E100F</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 </resources>

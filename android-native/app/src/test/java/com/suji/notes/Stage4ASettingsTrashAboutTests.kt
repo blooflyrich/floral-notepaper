@@ -3,7 +3,10 @@ package com.suji.notes
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.SyncSettings
 import com.suji.notes.ui.settings.SettingsSystemHelper
+import com.suji.notes.ui.settings.SliderAxisDecision
 import com.suji.notes.ui.settings.UpdateCheckResult
+import com.suji.notes.ui.settings.decideSliderDragAxis
+import com.suji.notes.ui.settings.isScrollSettleGuarded
 import com.suji.notes.ui.trash.TrashPrivacyFilter
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -144,5 +147,25 @@ class Stage4ASettingsTrashAboutTests {
             """{"enabled":true,"debounceMs":2000,"fallbackPollSecs":300}"""
         )
         assertEquals(300L, withFallback.fallbackPollSecs)
+    }
+
+    @Test
+    fun settingsSliderAxisArbitrationAndScrollSettleGuardPreventAccidentalDrags() {
+        val slop = 18f
+        // 死区内保持待定，绝不轻触跳值
+        assertEquals(SliderAxisDecision.PENDING, decideSliderDragAxis(6f, 4f, slop))
+        // 竖向或斜向滚动立即让位给页面 verticalScroll
+        assertEquals(SliderAxisDecision.YIELD_VERTICAL, decideSliderDragAxis(4f, 24f, slop))
+        assertEquals(SliderAxisDecision.YIELD_VERTICAL, decideSliderDragAxis(16f, 16f, slop))
+        assertEquals(SliderAxisDecision.YIELD_VERTICAL, decideSliderDragAxis(-18f, 14f, slop))
+        // 仅当横向位移显著超过竖向（>= 1.5x）才锁定滑条
+        assertEquals(SliderAxisDecision.HORIZONTAL_LOCK, decideSliderDragAxis(24f, 10f, slop))
+        assertEquals(SliderAxisDecision.HORIZONTAL_LOCK, decideSliderDragAxis(-30f, -12f, slop))
+
+        // 滚屏中与刚停滚 150ms 冷却期内拦截误触，静止态零延迟放行
+        assertTrue(isScrollSettleGuarded(isScrollInProgress = true, nowUptimeMs = 5000L, lastScrollEndUptimeMs = 0L))
+        assertFalse(isScrollSettleGuarded(isScrollInProgress = false, nowUptimeMs = 5000L, lastScrollEndUptimeMs = 0L))
+        assertTrue(isScrollSettleGuarded(isScrollInProgress = false, nowUptimeMs = 5100L, lastScrollEndUptimeMs = 5000L))
+        assertFalse(isScrollSettleGuarded(isScrollInProgress = false, nowUptimeMs = 5150L, lastScrollEndUptimeMs = 5000L))
     }
 }

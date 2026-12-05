@@ -9,6 +9,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
@@ -57,7 +66,43 @@ import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import com.suji.notes.ui.theme.TagPigments
 import com.suji.notes.ui.theme.normalizeTag
-import dev.chrisbanes.haze.HazeState
+import kotlin.math.hypot
+
+/**
+ * 在编辑画布根容器监听 `PointerEventPass.Initial` 非消费触摸：
+ * - 点击或拖动发生在 `tagBarBounds` 之外时同步收起标签编辑态；
+ * - 轻点外部时于抬手瞬间在 `Main` 通道之前触发，既不因按下塌缩布局错位光标，又保证正文在同帧正常获焦并激活格式栏与剪贴板贴图；
+ * - 拖动超过 `touchSlop` 时立即触发收回。
+ */
+internal fun Modifier.dismissTagEditingOnOutsideTouchOrDrag(
+    enabled: Boolean,
+    readCanvasRootOffset: () -> Offset,
+    readTagBarBoundsInRoot: () -> Rect?,
+    onDismiss: () -> Unit
+): Modifier = pointerInput(enabled) {
+    if (!enabled) return@pointerInput
+    val slop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val rootDown = readCanvasRootOffset() + down.position
+        val bounds = readTagBarBoundsInRoot()
+        if (bounds != null && bounds.contains(rootDown)) return@awaitEachGesture
+        var dismissed = false
+        while (true) {
+            val ev = awaitPointerEvent(PointerEventPass.Initial)
+            val active = ev.changes.firstOrNull { it.id == down.id } ?: break
+            if (!active.pressed) {
+                if (!dismissed) onDismiss()
+                break
+            }
+            val dist = hypot((active.position.x - down.position.x).toDouble(), (active.position.y - down.position.y).toDouble())
+            if (!dismissed && dist >= slop) {
+                dismissed = true
+                onDismiss()
+            }
+        }
+    }
+}
 
 /**
  * 1:1 复刻 `NoteTagBar.tsx` 极简东方印签条：
@@ -69,11 +114,12 @@ import dev.chrisbanes.haze.HazeState
 fun NoteTagBar(
     tags: List<String>,
     allTagStats: List<Pair<String, Int>>,
-    dockHaze: HazeState,
+    editing: Boolean,
     dismissSignal: Int,
     onChangeTags: (List<String>) -> Unit,
     onClickTag: (String) -> Unit,
-    onEditingChanged: (Boolean) -> Unit = {}
+    onEditingChange: (Boolean) -> Unit,
+    onTagBarBoundsChanged: (Rect) -> Unit = {}
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
@@ -81,20 +127,25 @@ fun NoteTagBar(
     val keyboardController = LocalSoftwareKeyboardController.current
     val inputFocus = remember { FocusRequester() }
 
-    var editing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
+    var hasFocusedInput by remember { mutableStateOf(false) }
 
     LaunchedEffect(dismissSignal) {
         if (dismissSignal > 0 && editing) {
-            editing = false
             draft = ""
-            onEditingChanged(false)
+            hasFocusedInput = false
+            onEditingChange(false)
         }
     }
 
     LaunchedEffect(editing) {
-        onEditingChanged(editing)
-        if (editing) runCatching { inputFocus.requestFocus() }
+        if (editing) {
+            hasFocusedInput = false
+            runCatching { inputFocus.requestFocus() }
+        } else {
+            draft = ""
+            hasFocusedInput = false
+        }
     }
 
     val currentLower = remember(tags) { tags.map { normalizeTag(it).lowercase() }.toSet() }
@@ -109,12 +160,19 @@ fun NoteTagBar(
             onChangeTags(tags + clean)
         }
         draft = ""
-        editing = false
+        hasFocusedInput = false
+        onEditingChange(false)
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.onGloballyPositioned { coords ->
+            val p = coords.positionInRoot()
+            onTagBarBoundsChanged(Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height))
+        }
+    ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -153,12 +211,20 @@ fun NoteTagBar(
                         keyboardActions = KeyboardActions(onDone = {
                             if (cleanDraft.isNotEmpty()) commitTag(cleanDraft)
                             else {
-                                editing = false
+                                draft = ""
+                                hasFocusedInput = false
+                                onEditingChange(false)
                                 focusManager.clearFocus(force = true)
                                 keyboardController?.hide()
                             }
                         }),
-                        modifier = Modifier.weight(1f).focusRequester(inputFocus)
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(inputFocus)
+                            .onFocusChanged { st ->
+                                if (st.isFocused) hasFocusedInput = true
+                                else if (hasFocusedInput && editing) onEditingChange(false)
+                            }
                     )
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -166,8 +232,10 @@ fun NoteTagBar(
                         tint = colors.inkGhost,
                         modifier = Modifier.size(13.dp).clickable {
                             draft = ""
-                            editing = false
+                            hasFocusedInput = false
+                            onEditingChange(false)
                             focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
                         }
                     )
                 }
@@ -177,7 +245,7 @@ fun NoteTagBar(
                         .height(24.dp)
                         .clip(RoundedCornerShape(50))
                         .border(0.75.dp, colors.paperDeep.copy(alpha = 0.85f), RoundedCornerShape(50))
-                        .clickable { editing = true }
+                        .clickable { onEditingChange(true) }
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -199,7 +267,7 @@ fun NoteTagBar(
             exit = fadeOut(tween(100)) + slideOutVertically(tween(110)) { -it / 6 }
         ) {
             SujiGlassSurface(
-                hazeState = dockHaze,
+                hazeState = null,
                 shape = RoundedCornerShape(14.dp),
                 enablePrism = false,
                 elevation = 8.dp,

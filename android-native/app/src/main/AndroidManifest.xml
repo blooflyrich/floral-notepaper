@@ -123,5 +123,14 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name=".FloatingImageAnnotatorActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.suji.notes.floating"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|smallestScreenSize|screenLayout|uiMode"
+            android:theme="@style/Theme.suji.DarkStudio" />
     </application>
 </manifest>

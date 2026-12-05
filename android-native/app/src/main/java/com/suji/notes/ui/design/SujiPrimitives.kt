@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -55,9 +56,11 @@ import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 
+/** 滚动惯性/刚停滚窗口点击保护（由 `SettingsScreen` 注入，防止上下滑停顿瞬间误触胶囊/开关/分段条）。 */
+val LocalSujiClickGuard = staticCompositionLocalOf<() -> Boolean> { { false } }
+
 /**
  * 全应用统一顶栏原语（严格 44dp 高度、左收缩/右固定不挤压、统一 0.6dp 底线）：
- * 彻底解决旧版顶栏跨页高度不一、窄屏右侧胶囊被挤换行/裁切的问题。
  */
 @Composable
 fun SujiTopBar(
@@ -185,13 +188,14 @@ fun SujiPill(
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)
     )
 
+    val clickGuard = LocalSujiClickGuard.current
     Row(
         modifier = modifier
             .height(height)
             .clip(pillShape)
             .background(bg)
             .then(if (stroke != Color.Transparent) Modifier.border(0.7.dp, stroke, pillShape) else Modifier)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button) { if (!clickGuard()) onClick() } else Modifier)
             .padding(horizontal = if (compact) 7.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp, Alignment.CenterHorizontally)
@@ -225,19 +229,16 @@ fun SujiCompactSwitch(
         label = "sujiSwitchThumb"
     )
     val interaction = remember { MutableInteractionSource() }
-
+    val clickGuard = LocalSujiClickGuard.current
     Box(
         modifier = modifier
             .size(width = SujiTokens.SwitchTrackWidth, height = SujiTokens.SwitchTrackHeight)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
             .background(trackColor)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Switch
-            ) { onCheckedChange(!checked) },
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Switch) {
+                if (!clickGuard()) onCheckedChange(!checked)
+            },
         contentAlignment = Alignment.CenterStart
     ) {
         Box(
@@ -294,6 +295,7 @@ fun SujiSegmentedBar(
                 .background(colors.cardSurface)
         )
 
+        val clickGuard = LocalSujiClickGuard.current
         Row(modifier = Modifier.fillMaxSize()) {
             options.forEach { (id, label) ->
                 val isSelected = id == selected
@@ -302,11 +304,9 @@ fun SujiSegmentedBar(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(pillShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Tab
-                        ) { onSelect(id) }
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab) {
+                            if (!clickGuard()) onSelect(id)
+                        }
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {

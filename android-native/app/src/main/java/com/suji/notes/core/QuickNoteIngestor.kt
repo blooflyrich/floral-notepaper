@@ -4,6 +4,7 @@ import android.content.Context
 import com.suji.notes.FloatingBubbleStore
 import com.suji.notes.SujiApplication
 import com.suji.notes.ui.editor.PlainHtmlCodec
+import com.suji.notes.ui.media.AnnotatorSpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,6 +96,15 @@ object QuickNoteIngestor {
                     if (p.isNotEmpty() && File(p).exists()) imagePaths.add(p)
                 }
             }
+            val imageOriginals = mutableMapOf<String, String>()
+            obj.optJSONObject("imageOriginals")?.let { jo ->
+                val keys = jo.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val orig = jo.optString(key, "").trim()
+                    if (orig.isNotEmpty() && File(orig).isFile) imageOriginals[key] = orig
+                }
+            }
             val audioPaths = mutableListOf<String>()
             obj.optJSONArray("audioPaths")?.let { ja ->
                 for (k in 0 until ja.length()) {
@@ -119,7 +129,10 @@ object QuickNoteIngestor {
 
                 val savedImgs = imagePaths.mapNotNull { path ->
                     val saved = repo.saveImageFromPath(existing.id, path).getOrNull()
-                    if (saved != null) runCatching { File(path).delete() }
+                    if (saved != null) {
+                        backupAndCleanupOriginal(repo, saved, path, imageOriginals[path])
+                        runCatching { File(path).delete() }
+                    }
                     saved
                 }
                 val savedAudios = audioPaths.mapNotNull { path ->
@@ -187,7 +200,10 @@ object QuickNoteIngestor {
             if (imagePaths.isNotEmpty() || audioPaths.isNotEmpty()) {
                 val savedImgs = imagePaths.mapNotNull { path ->
                     val saved = repo.saveImageFromPath(created.id, path).getOrNull()
-                    if (saved != null) runCatching { File(path).delete() }
+                    if (saved != null) {
+                        backupAndCleanupOriginal(repo, saved, path, imageOriginals[path])
+                        runCatching { File(path).delete() }
+                    }
                     saved
                 }
                 val savedAudios = audioPaths.mapNotNull { path ->
@@ -220,6 +236,22 @@ object QuickNoteIngestor {
         } else {
             openResult
         }
+    }
+
+    private suspend fun backupAndCleanupOriginal(
+        repo: SujiRepository,
+        savedRef: String,
+        editedPath: String,
+        originalPath: String?
+    ) {
+        if (originalPath.isNullOrBlank() || originalPath == editedPath) return
+        val origFile = File(originalPath)
+        if (!origFile.isFile) return
+        val bytes = runCatching { origFile.readBytes() }.getOrNull() ?: return
+        if (bytes.isNotEmpty()) {
+            runCatching { repo.saveOriginalImage(AnnotatorSpec.backupKeyForImageRef(savedRef), bytes) }
+        }
+        runCatching { origFile.delete() }
     }
 
     /** 1:1 复刻 `floatingBubble.ts:406-417` `quickTextToPlainHtml`：严格 HTML 转义 + `<div>` 块级包裹。 */

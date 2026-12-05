@@ -34,8 +34,10 @@ import com.suji.notes.core.SujiRepository
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.state.ImageAnnotateRequest
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val StudioBg = Color(0xFF0E100F)
@@ -48,14 +50,22 @@ internal data class AnnotatorToastStrings(
     val restoreFailed: String
 )
 
+internal interface AnnotatorPersistenceBackend {
+    suspend fun loadOriginalBytes(): ByteArray?
+    suspend fun persistAnnotatedPng(
+        sourceFile: File,
+        cachedOriginalBytes: ByteArray?,
+        pngBytes: ByteArray
+    ): Result<String>
+}
+
 @Stable
 internal class AnnotatorSessionState(
-    val request: ImageAnnotateRequest,
     val sourceFile: File,
-    private val repo: SujiRepository,
+    private val backend: AnnotatorPersistenceBackend,
     private val scope: CoroutineScope,
     private val msgs: AnnotatorToastStrings,
-    private val onImageReplaced: (String, String) -> Unit,
+    private val onSavedResult: (String) -> Unit,
     private val onDismiss: () -> Unit,
     private val onToast: (String) -> Unit
 ) {
@@ -84,7 +94,7 @@ internal class AnnotatorSessionState(
         val bmp = AnnotatorBitmapIo.decodeBitmapWithExif(sourceFile)
         if (bmp == null) { onToast(msgs.loadFailed); onDismiss(); return }
         baseBitmap = bmp
-        cachedOriginalBytes = AnnotatorBitmapIo.restoreOriginalBytes(repo, request.imageRef)
+        cachedOriginalBytes = backend.loadOriginalBytes()
         loading = false
     }
 
@@ -153,9 +163,9 @@ internal class AnnotatorSessionState(
         scope.launch {
             runCatching {
                 val png = AnnotatorBitmapIo.renderFinalPng(bmp, history.present, if (cropActive) cropRect else null)
-                AnnotatorBitmapIo.saveAnnotatedAndBackupOriginal(repo, request.noteId, request.imageRef, sourceFile, cachedOriginalBytes, png).getOrThrow()
-            }.onSuccess { newRef ->
-                onImageReplaced(request.imageRef, newRef); onToast(msgs.saved); onDismiss()
+                backend.persistAnnotatedPng(sourceFile, cachedOriginalBytes, png).getOrThrow()
+            }.onSuccess { savedTarget ->
+                onSavedResult(savedTarget); onToast(msgs.saved); onDismiss()
             }.onFailure { err ->
                 busy = false; onToast("${msgs.saveFailed}：${err.message.orEmpty()}")
             }
@@ -217,15 +227,82 @@ fun ImageAnnotatorOverlay(
 
     AnimatedVisibility(visible = request != null, enter = fadeIn(tween(180)), exit = fadeOut(tween(150))) {
         val active = cached ?: return@AnimatedVisibility
-        ImageAnnotatorSessionBody(active, repo, onImageReplaced, onDismiss, onToast)
+        val backend = remember(active.noteId, active.imageRef, repo) {
+            object : AnnotatorPersistenceBackend {
+                override suspend fun loadOriginalBytes(): ByteArray? =
+                    AnnotatorBitmapIo.restoreOriginalBytes(repo, active.imageRef)
+
+                override suspend fun persistAnnotatedPng(
+                    sourceFile: File,
+                    cachedOriginalBytes: ByteArray?,
+                    pngBytes: ByteArray
+                ): Result<String> = AnnotatorBitmapIo.saveAnnotatedAndBackupOriginal(
+                    repo, active.noteId, active.imageRef, sourceFile, cachedOriginalBytes, pngBytes
+                )
+            }
+        }
+        ImageAnnotatorStudioBody(
+            sessionKey = active.imageRef,
+            sourceFile = repo.resolveMediaFile(active.imageRef),
+            backend = backend,
+            onSavedResult = { newRef -> onImageReplaced(active.imageRef, newRef) },
+            onDismiss = onDismiss,
+            onToast = onToast
+        )
     }
 }
 
+/**
+ * 独立文件版暗室标注工作台（供悬浮球截图速记复用与笔记内 100% 同一套标注系统）：
+ * - 完整支持选择/移动/缩放、双指缩放、9 工具（含文字底色卡/序号①②③/真马赛克）、连续锁定、旋转、裁剪与原地恢复原图。
+ */
 @Composable
-private fun ImageAnnotatorSessionBody(
-    request: ImageAnnotateRequest,
-    repo: SujiRepository,
-    onImageReplaced: (oldRef: String, newRef: String) -> Unit,
+fun StandaloneImageAnnotatorStudio(
+    sourceFile: File,
+    originalFile: File?,
+    outputDir: File,
+    onSavedFile: (savedPath: String, originalPath: String?) -> Unit,
+    onDismiss: () -> Unit,
+    onToast: (String) -> Unit
+) {
+    val effectiveOriginalPath = remember(sourceFile.absolutePath, originalFile?.absolutePath) {
+        originalFile?.takeIf { it.isFile }?.absolutePath ?: sourceFile.absolutePath
+    }
+    val backend = remember(sourceFile.absolutePath, originalFile?.absolutePath, outputDir.absolutePath) {
+        object : AnnotatorPersistenceBackend {
+            override suspend fun loadOriginalBytes(): ByteArray? = withContext(Dispatchers.IO) {
+                originalFile?.takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() }
+            }
+
+            override suspend fun persistAnnotatedPng(
+                sourceFile: File,
+                cachedOriginalBytes: ByteArray?,
+                pngBytes: ByteArray
+            ): Result<String> = withContext(Dispatchers.IO) {
+                runCatching {
+                    val outFile = File(outputDir, "float_edit_${System.currentTimeMillis()}.png")
+                    outFile.writeBytes(pngBytes)
+                    outFile.absolutePath
+                }
+            }
+        }
+    }
+    ImageAnnotatorStudioBody(
+        sessionKey = sourceFile.absolutePath,
+        sourceFile = sourceFile,
+        backend = backend,
+        onSavedResult = { savedPath -> onSavedFile(savedPath, effectiveOriginalPath) },
+        onDismiss = onDismiss,
+        onToast = onToast
+    )
+}
+
+@Composable
+private fun ImageAnnotatorStudioBody(
+    sessionKey: String,
+    sourceFile: File,
+    backend: AnnotatorPersistenceBackend,
+    onSavedResult: (String) -> Unit,
     onDismiss: () -> Unit,
     onToast: (String) -> Unit
 ) {
@@ -237,8 +314,8 @@ private fun ImageAnnotatorSessionBody(
         restoredStay = sujiString(R.string.tr_annotator_restored_stay),
         restoreFailed = sujiString(R.string.tr_annotator_restore_failed)
     )
-    val s = remember(request.imageRef) {
-        AnnotatorSessionState(request, repo.resolveMediaFile(request.imageRef), repo, scope, msgs, onImageReplaced, onDismiss, onToast)
+    val s = remember(sessionKey) {
+        AnnotatorSessionState(sourceFile, backend, scope, msgs, onSavedResult, onDismiss, onToast)
     }
 
     LaunchedEffect(s) { s.loadInitial() }

@@ -45,6 +45,7 @@ private val ACCEPTED_IMAGE_MIMES = arrayOf(
 @Composable
 fun EditorImagePasteScope(
     enabled: Boolean,
+    allowHostReceive: Boolean = enabled,
     onImageBytesPasted: (extension: String, bytes: ByteArray) -> Unit,
     onPasteFromSystemClipboard: () -> Unit,
     content: @Composable () -> Unit
@@ -55,12 +56,13 @@ fun EditorImagePasteScope(
     val scope = rememberCoroutineScope()
 
     val enabledState by rememberUpdatedState(enabled)
+    val allowHostReceiveState by rememberUpdatedState(allowHostReceive)
     val onImageState by rememberUpdatedState(onImageBytesPasted)
     val onClipboardPasteState by rememberUpdatedState(onPasteFromSystemClipboard)
 
     DisposableEffect(hostView) {
         val listener = OnReceiveContentListener { _, payload ->
-            if (!enabledState) return@OnReceiveContentListener payload
+            if (!enabledState || !allowHostReceiveState) return@OnReceiveContentListener payload
             val partitioned = payload.partition { item -> isLikelyImageClipItem(context, item) }
             val imageContent = partitioned.first
             val remaining = partitioned.second
@@ -126,7 +128,7 @@ fun EditorImagePasteScope(
                 onCutRequested: (() -> Unit)?,
                 onSelectAllRequested: (() -> Unit)?
             ) {
-                val hasImg = enabledState && EditorMediaIo.hasClipboardImage(context)
+                val hasImg = enabledState && allowHostReceiveState && EditorMediaIo.hasClipboardImage(context)
                 val effectivePaste: (() -> Unit)? = when {
                     hasImg && onPasteRequested == null -> { { onClipboardPasteState(); baseToolbar.hide() } }
                     hasImg -> { { onClipboardPasteState(); baseToolbar.hide() } }

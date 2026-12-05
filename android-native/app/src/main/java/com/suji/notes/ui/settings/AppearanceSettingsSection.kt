@@ -32,9 +32,9 @@ import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.core.sujiString
+import com.suji.notes.ui.design.LocalSujiClickGuard
 import com.suji.notes.ui.design.SujiBackgroundSpec
 import com.suji.notes.ui.design.SujiPill
-import com.suji.notes.ui.design.SujiSectionCard
 import com.suji.notes.ui.design.SujiSegmentedBar
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.state.AppSessionState
@@ -52,14 +52,27 @@ import kotlin.math.roundToInt
 fun AppearanceSettingsSection(
     session: AppSessionState,
     vm: AppSessionViewModel,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onPickBackgroundImage: () -> Unit
 ) {
     val colors = LocalSujiColors.current
     var wallpaperExpanded by remember { mutableStateOf(false) }
+    val activePresetName = remember(session.paperThemeId) {
+        PAPER_THEME_PRESETS.firstOrNull { it.id == session.paperThemeId }?.name ?: session.paperThemeId
+    }
+    val modeLabel = when (session.themeMode) {
+        "dark" -> sujiString(R.string.tr_settings_theme_dark)
+        "light" -> sujiString(R.string.tr_settings_theme_light)
+        else -> sujiString(R.string.tr_settings_theme_system)
+    }
 
-    SujiSectionCard(
+    SettingsCollapsibleSection(
         title = sujiString(R.string.tr_settings_appearance_title),
-        subtitle = sujiString(R.string.tr_settings_appearance_subtitle)
+        subtitle = sujiString(R.string.tr_settings_appearance_subtitle),
+        summaryBadge = "$activePresetName · $modeLabel",
+        expanded = expanded,
+        onToggle = onToggleExpand
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingLabelRow(sujiString(R.string.tr_settings_theme_label))
@@ -150,6 +163,7 @@ fun AppearanceSettingsSection(
 private fun PaperThemeMatrix(session: AppSessionState, vm: AppSessionViewModel) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val clickGuard = LocalSujiClickGuard.current
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PAPER_THEME_PRESETS.chunked(3).forEach { rowItems ->
@@ -168,6 +182,7 @@ private fun PaperThemeMatrix(session: AppSessionState, vm: AppSessionViewModel) 
                             .background(if (selected) colors.accentMist else colors.paper.copy(alpha = 0.72f))
                             .border(if (selected) 1.dp else 0.6.dp, if (selected) colors.accent else colors.paperDeep.copy(alpha = 0.55f), shape)
                             .clickable {
+                                if (clickGuard()) return@clickable
                                 if (preset.dynamic) {
                                     vm.appearance.setPaperTheme(preset.id)
                                 } else {

@@ -30,7 +30,6 @@ import com.suji.notes.R
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiPill
-import com.suji.notes.ui.design.SujiSectionCard
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
@@ -42,6 +41,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun StorageAndUpdateSection(
     repo: SujiRepository,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onNotesChanged: () -> Unit,
     onToast: (String) -> Unit
 ) {
@@ -54,9 +55,12 @@ fun StorageAndUpdateSection(
     var cleanBusy by remember { mutableStateOf(false) }
     var cleanStatus by remember { mutableStateOf<String?>(null) }
 
-    SujiSectionCard(
+    SettingsCollapsibleSection(
         title = sujiString(R.string.tr_settings_storage_title),
-        subtitle = sujiString(R.string.tr_settings_storage_subtitle)
+        subtitle = sujiString(R.string.tr_settings_storage_subtitle),
+        summaryBadge = "v${BuildConfig.VERSION_NAME}",
+        expanded = expanded,
+        onToggle = onToggleExpand
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
             SettingsActionRow(

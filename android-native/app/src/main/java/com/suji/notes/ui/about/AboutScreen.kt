@@ -1,6 +1,9 @@
 package com.suji.notes.ui.about
 
+import androidx.compose.foundation.MarqueeAnimationMode
+import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -128,33 +138,61 @@ fun AboutScreen(
             }
 
             HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.6.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.paperWarm.copy(alpha = 0.45f))
-                    .clickable { tipIndex = (tipIndex + 1) % ABOUT_TIPS.size }
-                    .padding(horizontal = SujiTokens.PageHorizontalPadding, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = sujiString(R.string.tr_about_tip_prefix),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.accent,
-                    maxLines = 1,
-                    softWrap = false
-                )
+            AboutBottomTipsBar(tipIndex = tipIndex, onNextTip = { tipIndex = (tipIndex + 1) % ABOUT_TIPS.size })
+        }
+    }
+}
+
+@Composable
+private fun AboutBottomTipsBar(tipIndex: Int, onNextTip: () -> Unit) {
+    val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.paperWarm.copy(alpha = 0.45f))
+            .clickable(onClick = onNextTip)
+            .padding(horizontal = SujiTokens.PageHorizontalPadding, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = sujiString(R.string.tr_about_tip_prefix),
+            style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.accent, FontWeight.Medium),
+            maxLines = 1,
+            softWrap = false
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val edgePx = 10.dp.toPx()
+                    if (size.width > edgePx * 2.5f) {
+                        val f = (edgePx / size.width).coerceIn(0.01f, 0.15f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(0f to Color.Transparent, f to Color.Black, (1f - f) to Color.Black, 1f to Color.Transparent),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            key(tipIndex) {
                 Text(
                     text = ABOUT_TIPS[tipIndex],
-                    fontSize = 10.5.sp,
-                    color = colors.inkFaint,
+                    style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.inkFaint),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    softWrap = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .basicMarquee(Int.MAX_VALUE, MarqueeAnimationMode.Immediately, 1200, 800, MarqueeSpacing(44.dp), 34.dp)
+                        .padding(horizontal = 4.dp)
                 )
             }
         }
+        Text("${tipIndex + 1}/${ABOUT_TIPS.size}", style = sujiTightTextStyle(FontFamily.Monospace, 9.5.sp, 12.sp, colors.inkGhost), maxLines = 1, softWrap = false)
     }
 }
 
