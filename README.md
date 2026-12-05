@@ -99,11 +99,11 @@
 
 前往 [GitHub Releases 最新版本](https://github.com/blooflyrich/suji/releases/latest) 获取对应安装包：
 
-| 平台                    | 产物文件                               | 说明                                                                                                |
-| ----------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| **Windows x64（推荐）** | `suji-desktop-v4.0.0-x64-setup.exe`    | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则                  |
-| **Windows x64 便携版**  | `suji-desktop-v4.0.0-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」）                    |
-| **Android arm64**       | `suji-mobile-v4.0.0-arm64.apk`         | 纯原生 Jetpack Compose + Rust JNI（`com.suji.notes`，约 `20.6 MB`，支持从 `v3.x` 原地覆盖无损升级） |
+| 平台                    | 产物文件                               | 说明                                                                                                         |
+| ----------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Windows x64（推荐）** | `suji-desktop-v4.0.1-x64-setup.exe`    | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则                           |
+| **Windows x64 便携版**  | `suji-desktop-v4.0.1-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」）                             |
+| **Android arm64**       | `suji-mobile-v4.0.1-arm64.apk`         | 纯原生 Jetpack Compose + Rust JNI（`com.suji.notes`，约 `20.8 MB`，支持从 `v3.x / v4.0.0` 原地覆盖无损升级） |
 
 ### 从旧版「花笺」零丢失迁移至「素记 v3.0.0」（3 步完成）
 
@@ -134,7 +134,7 @@
 
 ## 技术栈与项目结构
 
-- **共享核心（Rust Workspace）**：`src-tauri/crates/suji-core`（本地文件存储、全文检索、块级三方合并、ChaCha20-Poly1305 纯事件驱动局域网同步、标准 ZIP 备份）与 `src-tauri/crates/suji-android`（53 个 JNI 原生桥接）
+- **共享核心（Rust Workspace）**：`src-tauri/crates/suji-core`（本地文件存储、全文检索、块级三方合并、ChaCha20-Poly1305 纯事件驱动局域网同步、标准 ZIP 备份）与 `src-tauri/crates/suji-android`（57 个 JNI 原生桥接）
 - **桌面端（Windows / macOS / Linux）**：Tauri v2 + React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Konva + KaTeX + i18next
 - **Android 纯原生端（`android-native/`）**：Kotlin 2.1 + Jetpack Compose + Coil 3 + Telephoto + Haze + CommonMark + JLaTeXMath，并集成原生悬浮球与悬浮速记窗（`FloatingBubbleService`）、媒体投影/无障碍截屏服务（`ScreenCaptureService` / `FloralAccessibilityService`）与统一暗室标注宿主（`FloatingImageAnnotatorActivity`）
 
