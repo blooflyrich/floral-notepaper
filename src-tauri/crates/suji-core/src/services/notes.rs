@@ -1,6 +1,7 @@
 use crate::data::attachments::AttachmentStore;
 use crate::data::hash::sha256_hex;
-use crate::data::model::{AttachmentMeta, NoteSyncMeta};
+use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState};
+use crate::data::state::SyncStateStore;
 use crate::json_io::write_json_atomic;
 use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -218,6 +219,13 @@ pub struct NoteSearchHit {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct TagMutationResult {
+    pub affected_notes: usize,
+    pub pinned_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppError {
     pub code: String,
     pub message: String,
@@ -263,6 +271,10 @@ impl AppError {
         Self::new("categoryAlreadyExists", format!("分类「{name}」已存在"))
             .with_detail("category", name)
     }
+
+    fn tag_name_empty() -> Self {
+        Self::new("tagNameEmpty", "印签名不能为空")
+    }
 }
 
 impl fmt::Display for AppError {
@@ -289,6 +301,10 @@ impl From<serde_json::Error> for AppError {
 #[serde(rename_all = "camelCase")]
 struct MetadataFile {
     notes: Vec<NoteMetadata>,
+    #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
+    pinned_tags_state: PinnedTagsState,
+    #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
+    vault_pinned_tags_state: PinnedTagsState,
 }
 
 #[derive(Debug, Clone)]
@@ -1008,6 +1024,258 @@ impl NoteStore {
             return Ok(updated);
         }
         Ok(note.clone())
+    }
+
+    fn local_device_id(&self) -> String {
+        SyncStateStore::new(self.data_dir.join("sync").join("state.json"))
+            .device_id()
+            .unwrap_or_default()
+    }
+
+    /// v4.0.1：读取指定作用域（公开主页 / 私密暗匣）的置顶印签有序列表。
+    pub fn get_pinned_tags(&self, vault_only: bool) -> Result<Vec<String>, AppError> {
+        self.ensure_storage()?;
+        let metadata_file = self.load_metadata()?;
+        let state = if vault_only {
+            &metadata_file.vault_pinned_tags_state
+        } else {
+            &metadata_file.pinned_tags_state
+        };
+        Ok(normalize_pinned_tags(state.tags.iter().cloned()))
+    }
+
+    /// v4.0.1：设置指定作用域的置顶印签有序列表，推进单调 LWW 时钟并随局域网自动跨设备同步。
+    pub fn set_pinned_tags(
+        &self,
+        tags: Vec<String>,
+        vault_only: bool,
+    ) -> Result<Vec<String>, AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let normalized = normalize_pinned_tags(tags);
+        let now_ms = Utc::now().timestamp_millis();
+        let device_id = self.local_device_id();
+        let slot = if vault_only {
+            &mut metadata_file.vault_pinned_tags_state
+        } else {
+            &mut metadata_file.pinned_tags_state
+        };
+        if slot.tags != normalized || slot.updated_at == 0 {
+            slot.tags = normalized.clone();
+            slot.updated_at = now_ms.max(slot.updated_at + 1);
+            slot.device_id = device_id;
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(normalized)
+    }
+
+    /// v4.0.1：在指定作用域（公开主页 / 私密暗匣）全局重命名或合并印签。
+    /// - 严格隔离暗匣与回收站：普通主页绝不触碰暗匣笔记，暗匣绝不触碰公开笔记，软删笔记一律跳过；
+    /// - `include_children = true` 时按路径段联动改名子印签（如 `交易` → `投资` 同步把 `交易/早盘` 改为 `投资/早盘`）；
+    /// - 目标印签已存在时自动去重合并，并按单调 LWW 时钟推进 `updated_at` 实现跨端同步，绝不篡改笔记正文。
+    pub fn rename_tag(
+        &self,
+        old_tag: &str,
+        new_tag: &str,
+        include_children: bool,
+        vault_only: bool,
+    ) -> Result<TagMutationResult, AppError> {
+        self.ensure_storage()?;
+        let old_clean = sanitize_single_tag(old_tag).ok_or_else(AppError::tag_name_empty)?;
+        let new_clean = sanitize_single_tag(new_tag).ok_or_else(AppError::tag_name_empty)?;
+        let mut metadata_file = self.load_metadata()?;
+        if old_clean == new_clean {
+            let pinned_tags = if vault_only {
+                normalize_pinned_tags(metadata_file.vault_pinned_tags_state.tags.iter().cloned())
+            } else {
+                normalize_pinned_tags(metadata_file.pinned_tags_state.tags.iter().cloned())
+            };
+            return Ok(TagMutationResult {
+                affected_notes: 0,
+                pinned_tags,
+            });
+        }
+
+        let old_segments_lower: Vec<String> =
+            old_clean.split('/').map(|s| s.to_lowercase()).collect();
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let mut affected_notes = 0usize;
+        let mut dirty = false;
+
+        for note in &mut metadata_file.notes {
+            if note.deleted_at.is_some() {
+                continue;
+            }
+            let in_vault = normalize_privacy(&note.privacy) == "vault";
+            if in_vault != vault_only {
+                continue;
+            }
+            if note.tags.is_empty() {
+                continue;
+            }
+            let rewritten: Vec<String> = note
+                .tags
+                .iter()
+                .filter_map(|t| {
+                    rewrite_tag_for_rename(t, &old_segments_lower, &new_clean, include_children)
+                })
+                .collect();
+            let next_tags = normalize_tags(rewritten);
+            if next_tags != note.tags {
+                note.tags = next_tags;
+                note.tags_initialized = true;
+                note.todo_tag_initialized = true;
+                let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+                note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or(now);
+                affected_notes += 1;
+                dirty = true;
+            }
+        }
+
+        let device_id = self.local_device_id();
+        let slot = if vault_only {
+            &mut metadata_file.vault_pinned_tags_state
+        } else {
+            &mut metadata_file.pinned_tags_state
+        };
+        let next_pinned = normalize_pinned_tags(slot.tags.iter().filter_map(|t| {
+            rewrite_tag_for_rename(t, &old_segments_lower, &new_clean, include_children)
+        }));
+        if next_pinned != slot.tags {
+            slot.tags = next_pinned.clone();
+            slot.updated_at = now_ms.max(slot.updated_at + 1);
+            slot.device_id = device_id;
+            dirty = true;
+        }
+        let final_pinned = slot.tags.clone();
+
+        if dirty {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(TagMutationResult {
+            affected_notes,
+            pinned_tags: final_pinned,
+        })
+    }
+
+    /// v4.0.1：在指定作用域全局移除印签（仅移除笔记上的印签标签，绝不删除笔记正文）。
+    pub fn delete_tag(
+        &self,
+        tag: &str,
+        include_children: bool,
+        vault_only: bool,
+    ) -> Result<TagMutationResult, AppError> {
+        self.ensure_storage()?;
+        let clean = sanitize_single_tag(tag).ok_or_else(AppError::tag_name_empty)?;
+        let target_segments_lower: Vec<String> =
+            clean.split('/').map(|s| s.to_lowercase()).collect();
+        let mut metadata_file = self.load_metadata()?;
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let mut affected_notes = 0usize;
+        let mut dirty = false;
+
+        for note in &mut metadata_file.notes {
+            if note.deleted_at.is_some() {
+                continue;
+            }
+            let in_vault = normalize_privacy(&note.privacy) == "vault";
+            if in_vault != vault_only {
+                continue;
+            }
+            if note.tags.is_empty() {
+                continue;
+            }
+            let next_tags = normalize_tags(
+                note.tags
+                    .iter()
+                    .filter(|t| {
+                        !matches_tag_for_delete(t, &target_segments_lower, include_children)
+                    })
+                    .cloned(),
+            );
+            if next_tags != note.tags {
+                note.tags = next_tags;
+                note.tags_initialized = true;
+                note.todo_tag_initialized = true;
+                let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+                note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or(now);
+                affected_notes += 1;
+                dirty = true;
+            }
+        }
+
+        let device_id = self.local_device_id();
+        let slot = if vault_only {
+            &mut metadata_file.vault_pinned_tags_state
+        } else {
+            &mut metadata_file.pinned_tags_state
+        };
+        let next_pinned = normalize_pinned_tags(
+            slot.tags
+                .iter()
+                .filter(|t| !matches_tag_for_delete(t, &target_segments_lower, include_children))
+                .cloned(),
+        );
+        if next_pinned != slot.tags {
+            slot.tags = next_pinned.clone();
+            slot.updated_at = now_ms.max(slot.updated_at + 1);
+            slot.device_id = device_id;
+            dirty = true;
+        }
+        let final_pinned = slot.tags.clone();
+
+        if dirty {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(TagMutationResult {
+            affected_notes,
+            pinned_tags: final_pinned,
+        })
+    }
+
+    /// 供 `FsSyncStore` 读取当前公开/暗匣置顶印签状态表。
+    pub fn sync_pinned_tags(&self) -> (PinnedTagsState, PinnedTagsState) {
+        match self.load_metadata() {
+            Ok(meta) => (meta.pinned_tags_state, meta.vault_pinned_tags_state),
+            Err(_) => (PinnedTagsState::default(), PinnedTagsState::default()),
+        }
+    }
+
+    /// 供 `FsSyncStore` 落盘对端胜出的置顶印签状态（按确定性 LWW 复核，返回是否发生实际变更）。
+    pub fn sync_apply_pinned_tags(
+        &self,
+        public_state: Option<&PinnedTagsState>,
+        vault_state: Option<&PinnedTagsState>,
+    ) -> Result<bool, AppError> {
+        self.ensure_storage()?;
+        let mut metadata_file = self.load_metadata()?;
+        let mut changed = false;
+        if let Some(incoming) = public_state {
+            let mut normalized = incoming.clone();
+            normalized.tags = normalize_pinned_tags(normalized.tags);
+            let winner =
+                PinnedTagsState::pick_winner(&metadata_file.pinned_tags_state, &normalized);
+            if winner != metadata_file.pinned_tags_state {
+                metadata_file.pinned_tags_state = winner;
+                changed = true;
+            }
+        }
+        if let Some(incoming) = vault_state {
+            let mut normalized = incoming.clone();
+            normalized.tags = normalize_pinned_tags(normalized.tags);
+            let winner =
+                PinnedTagsState::pick_winner(&metadata_file.vault_pinned_tags_state, &normalized);
+            if winner != metadata_file.vault_pinned_tags_state {
+                metadata_file.vault_pinned_tags_state = winner;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(changed)
     }
 
     /// v3.1.0 设置笔记隐私级别（"" 普通 / "masked" 防窥遮罩 / "vault" 私密暗匣）：
@@ -2789,7 +3057,10 @@ impl NoteStore {
         }
 
         let (deduped, _) = self.dedup_metadata_notes(notes);
-        Ok(MetadataFile { notes: deduped })
+        Ok(MetadataFile {
+            notes: deduped,
+            ..Default::default()
+        })
     }
 
     fn scan_dir_for_notes(
@@ -3206,6 +3477,77 @@ where
         }
     }
     out
+}
+
+const MAX_PINNED_TAGS: usize = 64;
+
+/// v4.0.1：规范化置顶印签有序列表（保留用户排序、大小写不敏感去重、上限 64 个）。
+pub(crate) fn normalize_pinned_tags<I>(raw: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        if let Some(tag) = sanitize_single_tag(&item) {
+            let key = tag.to_lowercase();
+            if seen.insert(key) {
+                out.push(tag);
+                if out.len() >= MAX_PINNED_TAGS {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn rewrite_tag_for_rename(
+    raw_tag: &str,
+    old_segments_lower: &[String],
+    new_tag: &str,
+    include_children: bool,
+) -> Option<String> {
+    let clean = sanitize_single_tag(raw_tag)?;
+    let segs: Vec<&str> = clean.split('/').collect();
+    if segs.len() < old_segments_lower.len() {
+        return Some(clean);
+    }
+    let prefix_matches = segs
+        .iter()
+        .zip(old_segments_lower.iter())
+        .all(|(seg, target)| seg.to_lowercase() == *target);
+    if !prefix_matches {
+        return Some(clean);
+    }
+    if segs.len() == old_segments_lower.len() {
+        return sanitize_single_tag(new_tag);
+    }
+    if !include_children {
+        return Some(clean);
+    }
+    let tail = segs[old_segments_lower.len()..].join("/");
+    sanitize_single_tag(&format!("{new_tag}/{tail}"))
+}
+
+fn matches_tag_for_delete(
+    raw_tag: &str,
+    target_segments_lower: &[String],
+    include_children: bool,
+) -> bool {
+    let Some(clean) = sanitize_single_tag(raw_tag) else {
+        return false;
+    };
+    let segs: Vec<&str> = clean.split('/').collect();
+    if segs.len() < target_segments_lower.len() {
+        return false;
+    }
+    if !include_children && segs.len() != target_segments_lower.len() {
+        return false;
+    }
+    segs.iter()
+        .zip(target_segments_lower.iter())
+        .all(|(seg, target)| seg.to_lowercase() == *target)
 }
 
 /// v1.9.0：从 Markdown / HTML 富文本正文中自动解析 `#标签`（支持层级 `#交易/复盘`）。
@@ -5199,6 +5541,7 @@ mod tests {
                     privacy: String::new(),
                 },
             ],
+            ..Default::default()
         };
         store.save_metadata(&meta).expect("write dup metadata");
 
@@ -5523,6 +5866,7 @@ mod tests {
                     privacy: String::new(),
                 },
             ],
+            ..Default::default()
         };
         store
             .save_metadata(&legacy_meta)
@@ -5582,5 +5926,118 @@ mod tests {
             "update_note 必须严格推进 LWW 时钟以抵抗跨端时钟偏差"
         );
         assert!(updated.tags.is_empty());
+    }
+
+    #[test]
+    fn rename_and_delete_tag_respects_hierarchy_merge_vault_and_trash_boundaries() {
+        let store = test_store("tag-manage-boundaries");
+        let n_pub1 = store
+            .create_note(SaveNoteRequest {
+                title: "公开1".into(),
+                content: "正文1".into(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let n_pub2 = store
+            .create_note(SaveNoteRequest {
+                title: "公开2".into(),
+                content: "正文2".into(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let n_vault = store
+            .create_note(SaveNoteRequest {
+                title: "暗匣1".into(),
+                content: "秘密".into(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let n_trash = store
+            .create_note(SaveNoteRequest {
+                title: "回收站1".into(),
+                content: "旧文".into(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+
+        store
+            .set_tags(
+                &n_pub1.id,
+                vec!["交易".into(), "交易/早盘".into(), "投资".into()],
+            )
+            .unwrap();
+        store
+            .set_tags(&n_pub2.id, vec!["交易/复盘".into(), "日常".into()])
+            .unwrap();
+        store.set_privacy(&n_vault.id, "vault").unwrap();
+        store
+            .set_tags(&n_vault.id, vec!["交易".into(), "交易/早盘".into()])
+            .unwrap();
+        store.set_tags(&n_trash.id, vec!["交易".into()]).unwrap();
+        store.soft_delete_note(&n_trash.id).unwrap();
+
+        store
+            .set_pinned_tags(
+                vec!["交易".into(), "交易/早盘".into(), "日常".into()],
+                false,
+            )
+            .unwrap();
+        store.set_pinned_tags(vec!["交易".into()], true).unwrap();
+
+        // 1) 公开作用域重命名 交易 -> 投资（联动子印签且自动合并去重）
+        let renamed = store.rename_tag("交易", "投资", true, false).unwrap();
+        assert_eq!(renamed.affected_notes, 2);
+        assert_eq!(renamed.pinned_tags, vec!["投资", "投资/早盘", "日常"]);
+
+        let listed = store.list_notes().unwrap();
+        let pub1 = listed.iter().find(|n| n.id == n_pub1.id).unwrap();
+        let pub2 = listed.iter().find(|n| n.id == n_pub2.id).unwrap();
+        let vault = listed.iter().find(|n| n.id == n_vault.id).unwrap();
+        assert_eq!(pub1.tags, vec!["投资", "投资/早盘"]);
+        assert_eq!(pub2.tags, vec!["投资/复盘", "日常"]);
+        // 暗匣与回收站笔记的印签与暗匣置顶均不得被公开操作波及
+        assert_eq!(vault.tags, vec!["交易", "交易/早盘"]);
+        assert_eq!(store.get_pinned_tags(true).unwrap(), vec!["交易"]);
+        let trash = store.list_trash_notes().unwrap();
+        assert_eq!(trash[0].tags, vec!["交易"]);
+
+        // 2) 公开作用域删除 投资（含子印签）：仅移除标签，绝不删除笔记正文
+        let deleted = store.delete_tag("投资", true, false).unwrap();
+        assert_eq!(deleted.affected_notes, 2);
+        assert_eq!(deleted.pinned_tags, vec!["日常"]);
+        let listed_after = store.list_notes().unwrap();
+        assert_eq!(listed_after.len(), 3);
+        assert!(listed_after
+            .iter()
+            .find(|n| n.id == n_pub1.id)
+            .unwrap()
+            .tags
+            .is_empty());
+        assert_eq!(
+            listed_after
+                .iter()
+                .find(|n| n.id == n_pub2.id)
+                .unwrap()
+                .tags,
+            vec!["日常"]
+        );
+        assert_eq!(
+            listed_after
+                .iter()
+                .find(|n| n.id == n_vault.id)
+                .unwrap()
+                .tags,
+            vec!["交易", "交易/早盘"]
+        );
+
+        // 3) 暗匣作用域独立重命名仅作用于暗匣笔记与暗匣置顶
+        let vault_renamed = store.rename_tag("交易", "私密计划", true, true).unwrap();
+        assert_eq!(vault_renamed.affected_notes, 1);
+        assert_eq!(vault_renamed.pinned_tags, vec!["私密计划"]);
+        assert_eq!(store.get_pinned_tags(false).unwrap(), vec!["日常"]);
     }
 }

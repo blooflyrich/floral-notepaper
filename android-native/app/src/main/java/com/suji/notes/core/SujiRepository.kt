@@ -296,6 +296,42 @@ class SujiRepository(private val appContext: Context) {
         decodeEnvelope(SujiBridge.nativeNotesSetTags(id, payload), NoteMetadata.serializer())
     }
 
+    suspend fun getPinnedTags(vaultOnly: Boolean): Result<List<String>> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(SujiBridge.nativeTagsGetPinned(vaultOnly), ListSerializer(String.serializer()))
+    }
+
+    suspend fun setPinnedTags(tags: List<String>, vaultOnly: Boolean): Result<List<String>> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val payload = json.encodeToString(ListSerializer(String.serializer()), tags)
+        decodeEnvelope(SujiBridge.nativeTagsSetPinned(payload, vaultOnly), ListSerializer(String.serializer()))
+    }
+
+    suspend fun renameTag(
+        oldTag: String,
+        newTag: String,
+        includeChildren: Boolean,
+        vaultOnly: Boolean
+    ): Result<TagMutationResult> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(
+            SujiBridge.nativeTagsRename(oldTag, newTag, includeChildren, vaultOnly),
+            TagMutationResult.serializer()
+        )
+    }
+
+    suspend fun deleteTag(
+        tag: String,
+        includeChildren: Boolean,
+        vaultOnly: Boolean
+    ): Result<TagMutationResult> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(
+            SujiBridge.nativeTagsDelete(tag, includeChildren, vaultOnly),
+            TagMutationResult.serializer()
+        )
+    }
+
     suspend fun setPrivacy(id: String, privacy: String): Result<NoteMetadata> = withContext(Dispatchers.IO) {
         ensureInitialized()
         decodeEnvelope(SujiBridge.nativeNotesSetPrivacy(id, privacy), NoteMetadata.serializer())

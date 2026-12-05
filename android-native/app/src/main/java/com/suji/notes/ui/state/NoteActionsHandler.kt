@@ -4,6 +4,7 @@ import com.suji.notes.core.Note
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.SaveNoteRequest
 import com.suji.notes.core.SujiRepository
+import com.suji.notes.ui.home.TagOrganizerEngine
 import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -94,6 +95,84 @@ class NoteActionsHandler(
             repo.setTags(noteId, cleaned.values.toList())
                 .onSuccess { onReloadNotes() }
                 .onFailure { onToast("更新印签失败：${it.message}") }
+        }
+    }
+
+    fun togglePinTag(
+        tag: String,
+        currentPinned: List<String>,
+        vaultOnly: Boolean,
+        pinnedToast: String,
+        unpinnedToast: String,
+        onApplied: (List<String>) -> Unit
+    ) {
+        val wasPinned = currentPinned.any { it.equals(tag, ignoreCase = true) }
+        val next = TagOrganizerEngine.togglePinnedTagList(currentPinned, tag)
+        onApplied(next)
+        scope.launch {
+            repo.setPinnedTags(next, vaultOnly)
+                .onSuccess { persisted ->
+                    onApplied(persisted)
+                    onToast(if (wasPinned) unpinnedToast else pinnedToast)
+                }
+                .onFailure { err ->
+                    onApplied(currentPinned)
+                    onToast("印签操作失败：${err.message}")
+                }
+        }
+    }
+
+    fun movePinnedTag(
+        tag: String,
+        delta: Int,
+        currentPinned: List<String>,
+        vaultOnly: Boolean,
+        onApplied: (List<String>) -> Unit
+    ) {
+        val next = TagOrganizerEngine.movePinnedTag(currentPinned, tag, delta)
+        if (next == currentPinned) return
+        onApplied(next)
+        scope.launch {
+            repo.setPinnedTags(next, vaultOnly)
+                .onSuccess(onApplied)
+                .onFailure { err ->
+                    onApplied(currentPinned)
+                    onToast("印签操作失败：${err.message}")
+                }
+        }
+    }
+
+    fun renameGlobalTag(
+        oldTag: String,
+        newTag: String,
+        includeChildren: Boolean,
+        vaultOnly: Boolean,
+        isMerge: Boolean,
+        onApplied: (pinnedTags: List<String>, affectedNotes: Int, isMerge: Boolean) -> Unit
+    ) {
+        scope.launch {
+            repo.renameTag(oldTag, newTag, includeChildren, vaultOnly)
+                .onSuccess { res ->
+                    onApplied(res.pinnedTags, res.affectedNotes, isMerge)
+                    onReloadNotes()
+                }
+                .onFailure { err -> onToast("印签操作失败：${err.message}") }
+        }
+    }
+
+    fun deleteGlobalTag(
+        tag: String,
+        includeChildren: Boolean,
+        vaultOnly: Boolean,
+        onApplied: (pinnedTags: List<String>, affectedNotes: Int) -> Unit
+    ) {
+        scope.launch {
+            repo.deleteTag(tag, includeChildren, vaultOnly)
+                .onSuccess { res ->
+                    onApplied(res.pinnedTags, res.affectedNotes)
+                    onReloadNotes()
+                }
+                .onFailure { err -> onToast("印签操作失败：${err.message}") }
         }
     }
 

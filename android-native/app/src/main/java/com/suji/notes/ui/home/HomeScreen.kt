@@ -50,7 +50,8 @@ fun HomeScreen(
     syncState: SyncUiState,
     vaultState: VaultUiState,
     actions: HomeActions,
-    dismissSignal: Int = 0
+    dismissSignal: Int = 0,
+    onTagDrawerOpenChange: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -63,11 +64,13 @@ fun HomeScreen(
 
     var syncPopoverOpen by remember { mutableStateOf(false) }
     var createMenuOpen by remember { mutableStateOf(false) }
+    var tagDrawerOpen by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     var longPressNote by remember { mutableStateOf<NoteMetadata?>(null) }
     var tagDialogNote by remember { mutableStateOf<NoteMetadata?>(null) }
     var moveDialogNote by remember { mutableStateOf<NoteMetadata?>(null) }
     var manageCategoryPath by remember { mutableStateOf<String?>(null) }
+    var tagManageState by remember { mutableStateOf<TagManageDialogState?>(null) }
     var expandedTreePaths by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -85,7 +88,7 @@ fun HomeScreen(
     }
 
     fun closePopupsOnly() {
-        syncPopoverOpen = false; createMenuOpen = false; longPressNote = null
+        syncPopoverOpen = false; createMenuOpen = false; tagDrawerOpen = false; longPressNote = null
     }
 
     fun dismissPopups() {
@@ -93,13 +96,14 @@ fun HomeScreen(
         closePopupsOnly()
     }
 
+    LaunchedEffect(tagDrawerOpen) { onTagDrawerOpenChange?.invoke(tagDrawerOpen) }
     // 底层常驻首页仅收起自身弹层，严禁在子页（如新建笔记编辑页）激活期间抢调用全局 clearFocus/hide 杀掉前台键盘
     LaunchedEffect(session.route, vaultState.inVaultView) { closePopupsOnly() }
     LaunchedEffect(dismissSignal) { if (dismissSignal > 0) closePopupsOnly() }
     LaunchedEffect(gridState.isScrollInProgress, listState.isScrollInProgress) {
         if ((gridState.isScrollInProgress || listState.isScrollInProgress) && searchFocused) clearInputFocus()
     }
-    if (vaultState.inVaultView && vaultState.vaultUnlocked) {
+    if (vaultState.inVaultView && vaultState.vaultUnlocked && !tagDrawerOpen) {
         BackHandler { actions.onLockVault() }
     } else if (syncPopoverOpen || createMenuOpen) {
         BackHandler { dismissPopups() }
@@ -120,30 +124,33 @@ fun HomeScreen(
             expandedTreePaths = expandedTreePaths,
             onExpandedTreePathsChange = { expandedTreePaths = it },
             onClearSearchFocus = ::clearInputFocus,
-            onToggleSyncPopover = { createMenuOpen = false; syncPopoverOpen = !syncPopoverOpen },
+            onToggleSyncPopover = { createMenuOpen = false; tagDrawerOpen = false; syncPopoverOpen = !syncPopoverOpen },
             onLongPressNote = { dismissPopups(); longPressNote = it },
             onLongPressCategory = { manageCategoryPath = it },
+            onLongPressTag = { dismissPopups(); tagManageState = TagManageDialogState.QuickActions(it) },
+            onOpenTagDrawer = { clearInputFocus(); syncPopoverOpen = false; createMenuOpen = false; tagDrawerOpen = true },
             onDismissPopups = ::dismissPopups,
             actions = actions
         )
         HomeOverlayLayer(
             session = session,
             filterQuery = filterQuery,
+            derivedHome = derivedHome,
             syncState = syncState,
             vaultState = vaultState,
             dockHaze = dockHaze,
             syncPopoverOpen = syncPopoverOpen,
             createMenuOpen = createMenuOpen,
+            tagDrawerOpen = tagDrawerOpen,
             longPressNote = longPressNote,
             onSearchFocusChange = { focused ->
                 searchFocused = focused
-                if (focused) {
-                    createMenuOpen = false
-                    syncPopoverOpen = false
-                }
+                if (focused) { createMenuOpen = false; syncPopoverOpen = false; tagDrawerOpen = false }
             },
             onDismissSync = { syncPopoverOpen = false },
-            onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false }; createMenuOpen = open },
+            onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false; tagDrawerOpen = false }; createMenuOpen = open },
+            onDismissTagDrawer = { tagDrawerOpen = false },
+            onOpenTagActions = { tagManageState = TagManageDialogState.QuickActions(it) },
             onDismissLongPress = { longPressNote = null },
             onDismissAll = ::dismissPopups,
             onImportClick = { importLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
@@ -157,11 +164,13 @@ fun HomeScreen(
         tagDialogNote = tagDialogNote,
         moveDialogNote = moveDialogNote,
         manageCategoryPath = manageCategoryPath,
+        tagManageState = tagManageState,
         derivedHome = derivedHome,
         categories = session.categories,
         onDismissTag = { tagDialogNote = null },
         onDismissMove = { moveDialogNote = null },
         onDismissManageCategory = { manageCategoryPath = null },
+        onTagManageStateChange = { tagManageState = it },
         actions = actions
     )
 }
@@ -184,6 +193,8 @@ private fun HomeMainCanvas(
     onToggleSyncPopover: () -> Unit,
     onLongPressNote: (NoteMetadata) -> Unit,
     onLongPressCategory: (String) -> Unit,
+    onLongPressTag: (String) -> Unit,
+    onOpenTagDrawer: () -> Unit,
     onDismissPopups: () -> Unit,
     actions: HomeActions
 ) {
@@ -248,14 +259,16 @@ private fun HomeMainCanvas(
             )
 
             TagFilterRibbon(
-                stats = derivedHome.scopedTags,
+                stats = derivedHome.ribbonTags,
+                pinnedTags = derivedHome.pinnedTags,
                 totalNoteCount = derivedHome.notesBeforeTagFilter.size,
                 selectedTags = filterQuery.selectedTags,
                 multiSelect = filterQuery.tagMultiSelect,
                 isWaterfall = filterQuery.listLayout == ListLayoutMode.WATERFALL,
                 onToggleTag = actions.onToggleTag,
+                onLongPressTag = onLongPressTag,
                 onClearTags = actions.onClearTags,
-                onToggleMultiSelect = actions.onToggleTagMultiSelect
+                onOpenTagDrawer = onOpenTagDrawer
             )
 
             VaultDeepPullContainer(
@@ -361,67 +374,4 @@ private fun HomeNotesViewport(
             onCreateNote = { actions.onCreateNote(null, null) }
         )
     }
-}
-
-@Composable
-private fun HomeOverlayLayer(
-    session: AppSessionState,
-    filterQuery: HomeFilterQuery,
-    syncState: SyncUiState,
-    vaultState: VaultUiState,
-    dockHaze: HazeState,
-    syncPopoverOpen: Boolean,
-    createMenuOpen: Boolean,
-    longPressNote: NoteMetadata?,
-    onSearchFocusChange: (Boolean) -> Unit,
-    onDismissSync: () -> Unit,
-    onToggleCreateMenu: (Boolean) -> Unit,
-    onDismissLongPress: () -> Unit,
-    onDismissAll: () -> Unit,
-    onImportClick: () -> Unit,
-    onOpenTags: (NoteMetadata) -> Unit,
-    onOpenMove: (NoteMetadata) -> Unit,
-    actions: HomeActions
-) {
-    val context = LocalContext.current
-    HomeBottomDock(
-        searchQuery = filterQuery.searchQuery,
-        activeCategory = filterQuery.selectedCategory,
-        inVaultView = vaultState.inVaultView,
-        defaultNoteKind = session.defaultNoteKind,
-        createMenuOpen = createMenuOpen,
-        dockHaze = dockHaze,
-        onSearchQueryChange = actions.onSearchQueryChange,
-        onSearchFocusChange = onSearchFocusChange,
-        onOpenCategories = { onDismissAll(); actions.onOpenCategories() },
-        onQuickVoice = { onDismissAll(); actions.onQuickVoice() },
-        onCreateDefault = { onDismissAll(); actions.onCreateNote(null, null) },
-        onToggleCreateMenu = onToggleCreateMenu,
-        onCreateMarkdown = { onDismissAll(); actions.onCreateNote("markdown", null) },
-        onCreatePlain = { onDismissAll(); actions.onCreateNote("plain", null) },
-        onImportMarkdown = { onDismissAll(); onImportClick() }
-    )
-
-    SyncStatusPopover(
-        visible = syncPopoverOpen,
-        syncState = syncState,
-        dockHaze = dockHaze,
-        onDismiss = onDismissSync,
-        onTriggerSync = actions.onTriggerSync,
-        onOpenSettings = actions.onOpenSettings
-    )
-
-    NoteLongPressOverlay(
-        note = longPressNote,
-        dockHaze = dockHaze,
-        resolveCoverFile = actions.resolveCoverFile,
-        onDismiss = onDismissLongPress,
-        onSetPrivacy = actions.onSetPrivacy,
-        onTogglePin = actions.onTogglePin,
-        onOpenTags = onOpenTags,
-        onOpenMoveCategory = onOpenMove,
-        onOpenPoster = actions.onOpenPoster,
-        onExportMarkdown = { target -> shareExportedMarkdown(context, target, actions.onExportMarkdownFile, actions.onToast) },
-        onDeleteNote = actions.onDeleteNote
-    )
 }

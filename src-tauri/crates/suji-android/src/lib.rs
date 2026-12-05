@@ -90,7 +90,9 @@ fn err_json(env: &mut JNIEnv, code: &str, message: &str) -> jstring {
     let s = serde_json::to_string(&ErrResp {
         err: ErrBody { code, message },
     })
-    .unwrap_or_else(|_| r#"{"err":{"code":"internal","message":"serialization failed"}}"#.to_string());
+    .unwrap_or_else(|_| {
+        r#"{"err":{"code":"internal","message":"serialization failed"}}"#.to_string()
+    });
     to_jstring(env, &s)
 }
 
@@ -237,7 +239,11 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeStartSync(
             return ok_json(&mut env, true);
         }
     }
-    err_json(&mut env, "notInitialized", "core or sync runtime not initialized")
+    err_json(
+        &mut env,
+        "notInitialized",
+        "core or sync runtime not initialized",
+    )
 }
 
 #[no_mangle]
@@ -477,6 +483,77 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeNotesSetTags(
         let raw = get_string(&mut env, &tags_json_j)?;
         let tags: Vec<String> = serde_json::from_str(&raw)?;
         default_store()?.set_tags(&id, tags)
+    })();
+    if res.is_ok() {
+        notify_changed();
+    }
+    app_result_json(&mut env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeTagsGetPinned(
+    mut env: JNIEnv,
+    _cls: JClass,
+    vault_only: jboolean,
+) -> jstring {
+    let res = default_store().and_then(|s| s.get_pinned_tags(vault_only != JNI_FALSE));
+    app_result_json(&mut env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeTagsSetPinned(
+    mut env: JNIEnv,
+    _cls: JClass,
+    tags_json_j: JString,
+    vault_only: jboolean,
+) -> jstring {
+    let res = (|| {
+        let raw = get_string(&mut env, &tags_json_j)?;
+        let tags: Vec<String> = serde_json::from_str(&raw)?;
+        default_store()?.set_pinned_tags(tags, vault_only != JNI_FALSE)
+    })();
+    if res.is_ok() {
+        notify_changed();
+    }
+    app_result_json(&mut env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeTagsRename(
+    mut env: JNIEnv,
+    _cls: JClass,
+    old_tag_j: JString,
+    new_tag_j: JString,
+    include_children: jboolean,
+    vault_only: jboolean,
+) -> jstring {
+    let res = (|| {
+        let old_tag = get_string(&mut env, &old_tag_j)?;
+        let new_tag = get_string(&mut env, &new_tag_j)?;
+        default_store()?.rename_tag(
+            &old_tag,
+            &new_tag,
+            include_children != JNI_FALSE,
+            vault_only != JNI_FALSE,
+        )
+    })();
+    if res.is_ok() {
+        notify_changed();
+    }
+    app_result_json(&mut env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeTagsDelete(
+    mut env: JNIEnv,
+    _cls: JClass,
+    tag_j: JString,
+    include_children: jboolean,
+    vault_only: jboolean,
+) -> jstring {
+    let res = (|| {
+        let tag = get_string(&mut env, &tag_j)?;
+        default_store()?.delete_tag(&tag, include_children != JNI_FALSE, vault_only != JNI_FALSE)
     })();
     if res.is_ok() {
         notify_changed();
@@ -885,7 +962,11 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeSyncIsPaired(
     _cls: JClass,
 ) -> jboolean {
     let paired = with_sync(|_, sr| Ok(sr.is_paired())).unwrap_or(false);
-    if paired { JNI_TRUE } else { JNI_FALSE }
+    if paired {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]

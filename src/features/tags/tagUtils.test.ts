@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { NoteMetadata } from "../notes/types";
 import {
+  buildGroupedTagName,
+  collectExistingTagGroups,
   collectTagStats,
+  countAffectedNotesForTag,
+  countChildTags,
   filterNotesByTags,
+  filterTagStats,
   getTagPigment,
+  groupTagStatsByHierarchy,
+  movePinnedTag,
   normalizeTagList,
   normalizeTagName,
+  orderTagsForRibbon,
+  remapActiveTagsAfterDelete,
+  remapActiveTagsAfterRename,
+  resolveScopedPinnedStats,
+  splitTagGroupAndLeaf,
+  togglePinnedTagList,
 } from "./tagUtils";
 
 function makeNote(id: string, tags: string[]): NoteMetadata {
@@ -53,5 +66,55 @@ describe("东方印签工具库（tagUtils）", () => {
     expect(filterNotesByTags(notes, ["交易", "复盘"]).map((n) => n.id)).toEqual(["1"]);
     // 空标签筛选返回全部
     expect(filterNotesByTags(notes, []).length).toBe(3);
+  });
+
+  it("单行轨按「已选 → 置顶顺序 → 其余频次」前置排序且过滤非当前作用域置顶", () => {
+    const notes = [
+      makeNote("1", ["高频", "常用B"]),
+      makeNote("2", ["高频", "常用A"]),
+      makeNote("3", ["高频", "选中"]),
+    ];
+    const stats = collectTagStats(notes);
+    const ordered = orderTagsForRibbon(stats, ["选中"], ["私密未出现", "常用B", "常用A"]);
+    expect(ordered.map((s) => s.tag)).toEqual(["选中", "常用B", "常用A", "高频"]);
+    expect(resolveScopedPinnedStats(stats, ["私密未出现", "常用B"]).map((s) => s.tag)).toEqual([
+      "常用B",
+    ]);
+  });
+
+  it("支持层级归族、搜索过滤、置顶排序移动与改名/删除后的激活态同步", () => {
+    const notes = [
+      makeNote("1", ["交易", "交易/早盘", "日常"]),
+      makeNote("2", ["交易/复盘", "灵感"]),
+    ];
+    const stats = collectTagStats(notes);
+    expect(countChildTags(stats, "交易")).toBe(2);
+    expect(countAffectedNotesForTag(notes, "交易", true)).toBe(2);
+    expect(countAffectedNotesForTag(notes, "交易", false)).toBe(1);
+    expect(filterTagStats(stats, "#早盘").map((s) => s.tag)).toEqual(["交易/早盘"]);
+
+    const groups = groupTagStatsByHierarchy(stats, ["日常"]);
+    expect(groups[0]?.root).toBe("日常");
+    const tradeGroup = groups.find((g) => g.root === "交易");
+    expect(tradeGroup?.rootStat?.tag).toBe("交易");
+    expect(tradeGroup?.children.map((c) => c.tag).sort()).toEqual(["交易/复盘", "交易/早盘"]);
+
+    let pinned = togglePinnedTagList([], "复盘");
+    pinned = togglePinnedTagList(pinned, "灵感");
+    expect(movePinnedTag(pinned, "灵感", -1)).toEqual(["灵感", "复盘"]);
+    expect(togglePinnedTagList(pinned, "复盘")).toEqual(["灵感"]);
+
+    expect(remapActiveTagsAfterRename(["交易", "交易/早盘", "日常"], "交易", "投资", true)).toEqual(
+      ["投资", "投资/早盘", "日常"],
+    );
+    expect(remapActiveTagsAfterDelete(["投资", "投资/早盘", "日常"], "投资", true)).toEqual([
+      "日常",
+    ]);
+
+    expect(splitTagGroupAndLeaf("工作/周报")).toEqual({ group: "工作", leaf: "周报" });
+    expect(buildGroupedTagName("周报", "工作")).toBe("工作/周报");
+    expect(buildGroupedTagName("旧组/周报", "工作")).toBe("工作/周报");
+    expect(buildGroupedTagName("工作/周报", "")).toBe("周报");
+    expect(collectExistingTagGroups(stats)).toEqual(["交易"]);
   });
 });

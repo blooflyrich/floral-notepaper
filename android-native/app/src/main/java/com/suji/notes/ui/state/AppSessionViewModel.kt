@@ -160,9 +160,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             val notes = repo.listNotes().getOrDefault(emptyList())
             val categories = repo.listCategories().getOrDefault(emptyList())
             val config = repo.loadConfig().getOrNull()
-            withContext(Dispatchers.IO) {
-                CoverMetaCache.warmLeadingCoverFlags(notes, repo.dataDirPath)
-            }
+            homeFilter.updatePinnedTags(repo.getPinnedTags(false).getOrDefault(emptyList()), repo.getPinnedTags(true).getOrDefault(emptyList()))
+            withContext(Dispatchers.IO) { CoverMetaCache.warmLeadingCoverFlags(notes, repo.dataDirPath) }
 
             _allNotes.value = notes
             _session.update { s ->
@@ -217,9 +216,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             delay(80L)
             val notes = repo.listNotes().getOrDefault(_allNotes.value)
             val categories = repo.listCategories().getOrDefault(_session.value.categories)
-            withContext(Dispatchers.IO) {
-                CoverMetaCache.warmLeadingCoverFlags(notes, repo.dataDirPath)
-            }
+            homeFilter.updatePinnedTags(repo.getPinnedTags(false).getOrDefault(homeFilter.currentPinnedTags(false)), repo.getPinnedTags(true).getOrDefault(homeFilter.currentPinnedTags(true)))
+            withContext(Dispatchers.IO) { CoverMetaCache.warmLeadingCoverFlags(notes, repo.dataDirPath) }
             _allNotes.value = notes
             _session.update { it.copy(categories = categories, noteCountTotal = notes.size) }
         }

@@ -58,6 +58,10 @@ object SujiBridge {
     external fun nativeNotesMoveCategory(id: String, category: String): String
     external fun nativeNotesTogglePin(id: String): String
     external fun nativeNotesSetTags(id: String, tagsJson: String): String
+    external fun nativeTagsGetPinned(vaultOnly: Boolean): String
+    external fun nativeTagsSetPinned(tagsJson: String, vaultOnly: Boolean): String
+    external fun nativeTagsRename(oldTag: String, newTag: String, includeChildren: Boolean, vaultOnly: Boolean): String
+    external fun nativeTagsDelete(tag: String, includeChildren: Boolean, vaultOnly: Boolean): String
     external fun nativeNotesSetPrivacy(id: String, privacy: String): String
     external fun nativeNotesImportMarkdown(path: String, category: String): String
     external fun nativeNotesExportMarkdown(id: String, path: String): String

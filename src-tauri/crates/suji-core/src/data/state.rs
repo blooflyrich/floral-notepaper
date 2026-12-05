@@ -98,6 +98,14 @@ impl SyncStateStore {
                             merged.docs.insert(doc_id, disk_doc);
                         }
                     }
+                    merged.pinned_tags = crate::data::model::PinnedTagsState::pick_winner(
+                        &merged.pinned_tags,
+                        &on_disk.pinned_tags,
+                    );
+                    merged.vault_pinned_tags = crate::data::model::PinnedTagsState::pick_winner(
+                        &merged.vault_pinned_tags,
+                        &on_disk.vault_pinned_tags,
+                    );
                 }
             }
         }
@@ -119,7 +127,9 @@ impl SyncStateStore {
             Uuid::new_v4().simple()
         ));
         let bytes = serde_json::to_vec_pretty(state)?;
-        if let Err(err) = fs::write(&temp_path, bytes).and_then(|_| fs::rename(&temp_path, &self.path)) {
+        if let Err(err) =
+            fs::write(&temp_path, bytes).and_then(|_| fs::rename(&temp_path, &self.path))
+        {
             let _ = fs::remove_file(&temp_path);
             return Err(err.into());
         }
@@ -133,26 +143,24 @@ impl SyncStateStore {
 }
 
 /// 应用一次本地内容变更：rev +1，刷新哈希/时间戳/设备，base_hash 保留至同步收敛。
-pub fn apply_local_change(
-    state: &mut SyncState,
-    doc_id: &str,
-    new_hash: &str,
-    now_ms: i64,
-) {
+pub fn apply_local_change(state: &mut SyncState, doc_id: &str, new_hash: &str, now_ms: i64) {
     let device = state.device_id.clone();
-    let entry = state.docs.entry(doc_id.to_string()).or_insert_with(|| DocState {
-        doc_id: doc_id.to_string(),
-        rev: 0,
-        device_id: device.clone(),
-        content_hash: String::new(),
-        updated_at: now_ms,
-        base_hash: String::new(),
-        deleted: false,
-        deleted_at: None,
-        deleted_clock: None,
-        meta_updated_at: 0,
-        meta_category_hash: 0,
-    });
+    let entry = state
+        .docs
+        .entry(doc_id.to_string())
+        .or_insert_with(|| DocState {
+            doc_id: doc_id.to_string(),
+            rev: 0,
+            device_id: device.clone(),
+            content_hash: String::new(),
+            updated_at: now_ms,
+            base_hash: String::new(),
+            deleted: false,
+            deleted_at: None,
+            deleted_clock: None,
+            meta_updated_at: 0,
+            meta_category_hash: 0,
+        });
     entry.rev += 1;
     entry.device_id = device;
     entry.content_hash = new_hash.to_string();
@@ -416,15 +424,16 @@ mod tests {
         let mut state = SyncState::new("dev-a".into());
         apply_local_change(&mut state, "on-disk", &content_hash("a"), 100);
         apply_local_change(&mut state, "deleted-but-on-disk", &content_hash("b"), 100);
-        mark_deleted(&mut state, "deleted-but-on-disk", 200, 3, &content_hash("b"));
+        mark_deleted(
+            &mut state,
+            "deleted-but-on-disk",
+            200,
+            3,
+            &content_hash("b"),
+        );
         apply_local_change(&mut state, "ghost", &content_hash("c"), 100);
         state.docs.get_mut("ghost").unwrap().base_hash.clear();
-        state
-            .docs
-            .get_mut("on-disk")
-            .unwrap()
-            .base_hash
-            .clear();
+        state.docs.get_mut("on-disk").unwrap().base_hash.clear();
 
         let disk: BTreeSet<String> = ["on-disk", "deleted-but-on-disk", "new-on-disk"]
             .iter()
@@ -533,7 +542,10 @@ mod tests {
             crate::data::model::category_fingerprint("");
 
         let diff = diff_states(&local, &remote);
-        assert!(diff.needs_merge.contains(&"n1".to_string()), "只改分类也必须触发同步");
+        assert!(
+            diff.needs_merge.contains(&"n1".to_string()),
+            "只改分类也必须触发同步"
+        );
         assert!(!diff.in_sync.contains(&"n1".to_string()));
         assert_eq!(
             crate::data::model::category_fingerprint("A/B/C"),

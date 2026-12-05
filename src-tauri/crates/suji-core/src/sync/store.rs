@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 
-use crate::data::model::{AttachmentMeta, NoteSyncMeta, SyncState};
+use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState, SyncState};
 use crate::sync::error::SyncError;
 
 #[async_trait]
@@ -94,6 +94,15 @@ pub trait SyncDataStore: Send + Sync {
         _meta: &NoteSyncMeta,
     ) -> Result<(), SyncError> {
         self.save_note(doc_id, content).await
+    }
+
+    /// v4.0.1：将收敛后的置顶印签列表落盘（公开 / 暗匣独立，默认空操作兼容内存 mock）。
+    async fn save_pinned_tags_sync(
+        &self,
+        _public_state: Option<&PinnedTagsState>,
+        _vault_state: Option<&PinnedTagsState>,
+    ) -> Result<bool, SyncError> {
+        Ok(false)
     }
 
     /// 当前时间（Unix 毫秒）。可注入以便单测确定性。

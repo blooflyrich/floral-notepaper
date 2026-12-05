@@ -37,8 +37,17 @@ import { applyTheme, getPaperThemeMeta, watchSystemTheme } from "../features/set
 import { exportFullBackup, formatByteSize } from "../features/backup/api";
 import { NoteCardWall } from "./NoteCardWall";
 import { TagFilterRibbon } from "./TagFilterRibbon";
+import { TagManageModal, type TagManageAction } from "./TagManageModal";
 import { NoteTagBar } from "./NoteTagBar";
-import { collectTagStats, filterNotesByTags, normalizeTagList } from "../features/tags/tagUtils";
+import {
+  collectTagStats,
+  filterNotesByTags,
+  movePinnedTag,
+  normalizeTagList,
+  remapActiveTagsAfterDelete,
+  remapActiveTagsAfterRename,
+  togglePinnedTagList,
+} from "../features/tags/tagUtils";
 import {
   SelectionFormatBar,
   SlashCommandPopup,
@@ -111,20 +120,24 @@ import {
   createNote,
   createCategory,
   deleteCategory,
+  deleteGlobalTag,
   deleteNote,
   getErrorMessage,
   getFileModifiedTime,
   getNote,
+  getPinnedTags,
   listCategories,
   listNotes,
   moveNoteCategory,
   purgeNote,
   readExternalFile,
   renameCategory,
+  renameGlobalTag,
   saveExternalFile,
   searchNotes,
   setNotePrivacy,
   setNoteTags,
+  setPinnedTags,
   togglePinNote,
   updateNote,
 } from "../features/notes/api";
@@ -715,6 +728,8 @@ export function MainWindow({
   const [activeCategory, setActiveCategory] = useState<string>("");
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [tagMultiSelect, setTagMultiSelect] = useState(false);
+  const [pinnedTags, setPinnedTagsState] = useState<string[]>([]);
+  const [tagManageAction, setTagManageAction] = useState<TagManageAction | null>(null);
   const [quickTagNoteId, setQuickTagNoteId] = useState<string | null>(null);
   /** v1.3.0 / v2.3.1：分类浏览 / 回收站覆盖层，采用与设置/关于完全一致的状态驱动 GPU 进退场，确保左滑返回手感统一。 */
   const [categoryBrowserOpen, setCategoryBrowserOpen] = useState(false);
@@ -1225,12 +1240,31 @@ export function MainWindow({
   );
 
   const refreshNotes = useCallback(async () => {
-    const [loadedNotes, loadedCategories] = await Promise.all([listNotes(), listCategories()]);
+    const [loadedNotes, loadedCategories, loadedPinnedTags] = await Promise.all([
+      listNotes(),
+      listCategories(),
+      getPinnedTags(vaultOpenRef.current).catch(() => [] as string[]),
+    ]);
     const uniqueNotes = dedupNotesById(loadedNotes);
     setNotes(uniqueNotes);
     setCategories(loadedCategories);
+    setPinnedTagsState(loadedPinnedTags);
     return uniqueNotes;
   }, [dedupNotesById]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getPinnedTags(vaultOpen)
+      .then((loaded) => {
+        if (!cancelled) setPinnedTagsState(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setPinnedTagsState([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [vaultOpen]);
 
   const clearCurrentNote = useCallback(() => {
     loadEpoch.bump();
@@ -3438,6 +3472,120 @@ export function MainWindow({
       showToast(getErrorMessage(error), "error");
     }
   }, []);
+
+  const handleTogglePinTag = useCallback(
+    async (tag: string) => {
+      const wasPinned = pinnedTags.some((item) => item.toLowerCase() === tag.toLowerCase());
+      const next = togglePinnedTagList(pinnedTags, tag);
+      setPinnedTagsState(next);
+      try {
+        const persisted = await setPinnedTags(next, vaultOpen);
+        setPinnedTagsState(persisted);
+        showToast(
+          wasPinned
+            ? t("tags.toastUnpinned", { tag, defaultValue: `已取消置顶「#${tag}」` })
+            : t("tags.toastPinned", { tag, defaultValue: `已置顶印签「#${tag}」` }),
+          "info",
+        );
+      } catch (error) {
+        setPinnedTagsState(pinnedTags);
+        showToast(
+          t("tags.actionFailed", {
+            reason: getErrorMessage(error),
+            defaultValue: `印签操作失败：${getErrorMessage(error)}`,
+          }),
+          "error",
+        );
+      }
+    },
+    [pinnedTags, vaultOpen, t],
+  );
+
+  const handleMovePinnedTag = useCallback(
+    async (tag: string, delta: -1 | 1) => {
+      const next = movePinnedTag(pinnedTags, tag, delta);
+      if (next.length === pinnedTags.length && next.every((v, i) => v === pinnedTags[i])) {
+        return;
+      }
+      setPinnedTagsState(next);
+      try {
+        const persisted = await setPinnedTags(next, vaultOpen);
+        setPinnedTagsState(persisted);
+      } catch (error) {
+        setPinnedTagsState(pinnedTags);
+        showToast(
+          t("tags.actionFailed", {
+            reason: getErrorMessage(error),
+            defaultValue: `印签操作失败：${getErrorMessage(error)}`,
+          }),
+          "error",
+        );
+      }
+    },
+    [pinnedTags, vaultOpen, t],
+  );
+
+  const handleConfirmRenameTag = useCallback(
+    async (oldTag: string, newTag: string, includeChildren: boolean, isMerge: boolean) => {
+      try {
+        const result = await renameGlobalTag(oldTag, newTag, includeChildren, vaultOpen);
+        setPinnedTagsState(result.pinnedTags);
+        setActiveTags((prev) => remapActiveTagsAfterRename(prev, oldTag, newTag, includeChildren));
+        await refreshNotes();
+        showToast(
+          isMerge
+            ? t("tags.toastMerged", {
+                tag: newTag,
+                count: result.affectedNotes,
+                defaultValue: `已合并到「#${newTag}」（更新 ${result.affectedNotes} 篇）`,
+              })
+            : t("tags.toastRenamed", {
+                tag: newTag,
+                count: result.affectedNotes,
+                defaultValue: `已重命名为「#${newTag}」（更新 ${result.affectedNotes} 篇）`,
+              }),
+          "info",
+        );
+      } catch (error) {
+        showToast(
+          t("tags.actionFailed", {
+            reason: getErrorMessage(error),
+            defaultValue: `印签操作失败：${getErrorMessage(error)}`,
+          }),
+          "error",
+        );
+      }
+    },
+    [vaultOpen, refreshNotes, t],
+  );
+
+  const handleConfirmDeleteTag = useCallback(
+    async (tag: string, includeChildren: boolean) => {
+      try {
+        const result = await deleteGlobalTag(tag, includeChildren, vaultOpen);
+        setPinnedTagsState(result.pinnedTags);
+        setActiveTags((prev) => remapActiveTagsAfterDelete(prev, tag, includeChildren));
+        await refreshNotes();
+        showToast(
+          t("tags.toastDeleted", {
+            tag,
+            count: result.affectedNotes,
+            defaultValue: `已移除印签「#${tag}」（更新 ${result.affectedNotes} 篇）`,
+          }),
+          "info",
+        );
+      } catch (error) {
+        showToast(
+          t("tags.actionFailed", {
+            reason: getErrorMessage(error),
+            defaultValue: `印签操作失败：${getErrorMessage(error)}`,
+          }),
+          "error",
+        );
+      }
+    },
+    [vaultOpen, refreshNotes, t],
+  );
 
   const triggerLogoRipple = useCallback(() => {
     setLogoRipple(false);
@@ -6705,13 +6853,21 @@ export function MainWindow({
 
               <TagFilterRibbon
                 stats={ribbonTagStats}
+                pinnedTags={pinnedTags}
                 totalNoteCount={notesBeforeTagFilter.length}
+                matchedNoteCount={filteredNotes.length}
                 activeTags={activeTags}
                 multiSelect={tagMultiSelect}
                 isWallLayout={listLayout === "wall"}
                 onToggleTag={handleToggleTagFilter}
                 onClearTags={handleClearTags}
                 onToggleMultiSelect={handleToggleTagMultiSelect}
+                onTogglePinTag={(tag) => void handleTogglePinTag(tag)}
+                onMovePinnedTag={(tag, delta) => void handleMovePinnedTag(tag, delta)}
+                onRequestRenameTag={(tag) => setTagManageAction({ mode: "rename", tag })}
+                onRequestGroupTag={(tag) => setTagManageAction({ mode: "group", tag })}
+                onRequestMergeTag={(tag) => setTagManageAction({ mode: "merge", tag })}
+                onRequestDeleteTag={(tag) => setTagManageAction({ mode: "delete", tag })}
               />
 
               <div
@@ -8945,6 +9101,15 @@ export function MainWindow({
         onOpenPoster={(note) => void handleOpenPosterForNote(note)}
         onExportNote={(note) => void handleExportNote(note)}
         onDeleteNote={(noteId) => void handleDeleteNote(noteId)}
+      />
+
+      <TagManageModal
+        action={tagManageAction}
+        allTagStats={allTagStats}
+        scopedNotes={scopedNotes}
+        onClose={() => setTagManageAction(null)}
+        onConfirmRename={handleConfirmRenameTag}
+        onConfirmDelete={handleConfirmDeleteTag}
       />
 
       {vaultModal && (

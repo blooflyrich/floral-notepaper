@@ -15,6 +15,7 @@ pub mod updater;
 use locales::Locale;
 use services::notes::{
     default_store, AppConfig, AppError, Note, NoteMetadata, NoteSearchHit, SaveNoteRequest,
+    TagMutationResult,
 };
 #[cfg(not(target_os = "android"))]
 use std::{env, io::Write};
@@ -445,6 +446,50 @@ fn notes_toggle_pin(app: AppHandle, id: String) -> Result<NoteMetadata, AppError
 #[tauri::command]
 fn notes_set_tags(app: AppHandle, id: String, tags: Vec<String>) -> Result<NoteMetadata, AppError> {
     let result = default_store()?.set_tags(&id, tags)?;
+    let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+fn tags_get_pinned(vault_only: bool) -> Result<Vec<String>, AppError> {
+    default_store()?.get_pinned_tags(vault_only)
+}
+
+#[tauri::command]
+fn tags_set_pinned(
+    app: AppHandle,
+    tags: Vec<String>,
+    vault_only: bool,
+) -> Result<Vec<String>, AppError> {
+    let result = default_store()?.set_pinned_tags(tags, vault_only)?;
+    let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+fn tags_rename(
+    app: AppHandle,
+    old_tag: String,
+    new_tag: String,
+    include_children: bool,
+    vault_only: bool,
+) -> Result<TagMutationResult, AppError> {
+    let result = default_store()?.rename_tag(&old_tag, &new_tag, include_children, vault_only)?;
+    let _ = app.emit("notes-changed", ());
+    notify_sync_of_local_change(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+fn tags_delete(
+    app: AppHandle,
+    tag: String,
+    include_children: bool,
+    vault_only: bool,
+) -> Result<TagMutationResult, AppError> {
+    let result = default_store()?.delete_tag(&tag, include_children, vault_only)?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
@@ -1216,6 +1261,10 @@ pub fn run() {
             notes_move_category,
             notes_toggle_pin,
             notes_set_tags,
+            tags_get_pinned,
+            tags_set_pinned,
+            tags_rename,
+            tags_delete,
             notes_set_privacy,
             read_external_file,
             save_external_file,
@@ -1445,6 +1494,10 @@ pub fn run() {
             notes_move_category,
             notes_toggle_pin,
             notes_set_tags,
+            tags_get_pinned,
+            tags_set_pinned,
+            tags_rename,
+            tags_delete,
             notes_set_privacy,
             read_external_file,
             save_external_file,

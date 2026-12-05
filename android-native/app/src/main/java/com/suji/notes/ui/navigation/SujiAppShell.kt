@@ -27,16 +27,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.suji.notes.R
 import com.suji.notes.core.ListLayoutMode
+import com.suji.notes.core.LocalSujiResources
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiSwipeBackContainer
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import com.suji.notes.ui.home.HomeActions
 import com.suji.notes.ui.home.HomeScreen
+import com.suji.notes.ui.home.TagOrganizerEngine
 import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.HomeDerivedData
@@ -253,43 +256,97 @@ private fun rememberHomeActions(
     vm: AppSessionViewModel,
     listLayout: ListLayoutMode,
     posterLoadFailedMsg: String
-): HomeActions = remember(vm, listLayout, posterLoadFailedMsg) {
-    HomeActions(
-        resolveCoverFile = vm.repo::resolveMediaFile,
-        onSelectNote = { vm.openNote(it) },
-        onCreateNote = { kind, cat -> vm.createNewNote(kind, cat) },
-        onTogglePin = vm.noteActions::togglePin,
-        onSaveTags = vm.noteActions::setTags,
-        onMoveCategory = vm.noteActions::moveNoteCategory,
-        onSetPrivacy = vm::requestSetNotePrivacy,
-        onDeleteNote = vm.noteActions::softDeleteNote,
-        onOpenPoster = { note -> vm.media.openPosterFromNoteId(note.id, posterLoadFailedMsg) },
-        onCreateCategory = { vm.noteActions.createCategory(it) },
-        onRenameCategory = vm::renameCategory,
-        onDeleteCategory = vm::deleteCategory,
-        onImportMarkdownFile = { path, cat ->
-            vm.noteActions.importMarkdown(path, cat) { note -> vm.openNote(note.id) }
-        },
-        onExportMarkdownFile = vm.noteActions::exportMarkdown,
-        onSearchQueryChange = vm::updateSearchQuery,
-        onSelectCategory = vm.homeFilter::selectCategory,
-        onToggleTag = { vm.homeFilter.toggleTag(it) },
-        onClearTags = vm.homeFilter::clearTags,
-        onToggleTagMultiSelect = vm.homeFilter::toggleTagMultiSelect,
-        onToggleLayout = {
-            val next = if (listLayout == ListLayoutMode.WATERFALL) ListLayoutMode.LIST else ListLayoutMode.WATERFALL
-            vm.homeFilter.setListLayout(next)
-        },
-        onTriggerSync = vm.sync::triggerSyncNow,
-        onRequestOpenVault = vm::requestOpenVault,
-        onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) },
-        onQuickVoice = vm::requestQuickVoice,
-        onOpenCategories = { vm.navigateTo(SujiRoute.CategoryBrowser) },
-        onOpenTrash = { vm.navigateTo(SujiRoute.Trash) },
-        onOpenSettings = { vm.navigateTo(SujiRoute.Settings) },
-        onOpenAbout = { vm.navigateTo(SujiRoute.About) },
-        onToast = vm::showToast
-    )
+): HomeActions {
+    val res = LocalSujiResources.current ?: LocalContext.current.resources
+    return remember(vm, listLayout, posterLoadFailedMsg, res) {
+        HomeActions(
+            resolveCoverFile = vm.repo::resolveMediaFile,
+            onSelectNote = { vm.openNote(it) },
+            onCreateNote = { kind, cat -> vm.createNewNote(kind, cat) },
+            onTogglePin = vm.noteActions::togglePin,
+            onSaveTags = vm.noteActions::setTags,
+            onMoveCategory = vm.noteActions::moveNoteCategory,
+            onSetPrivacy = vm::requestSetNotePrivacy,
+            onDeleteNote = vm.noteActions::softDeleteNote,
+            onOpenPoster = { note -> vm.media.openPosterFromNoteId(note.id, posterLoadFailedMsg) },
+            onCreateCategory = { vm.noteActions.createCategory(it) },
+            onRenameCategory = vm::renameCategory,
+            onDeleteCategory = vm::deleteCategory,
+            onImportMarkdownFile = { path, cat ->
+                vm.noteActions.importMarkdown(path, cat) { note -> vm.openNote(note.id) }
+            },
+            onExportMarkdownFile = vm.noteActions::exportMarkdown,
+            onSearchQueryChange = vm::updateSearchQuery,
+            onSelectCategory = vm.homeFilter::selectCategory,
+            onToggleTag = { vm.homeFilter.toggleTag(it) },
+            onClearTags = vm.homeFilter::clearTags,
+            onToggleTagMultiSelect = vm.homeFilter::toggleTagMultiSelect,
+            onTogglePinTag = { tag ->
+                val inVault = vm.vault.state.value.inVaultView && vm.vault.state.value.vaultUnlocked
+                vm.noteActions.togglePinTag(
+                    tag = tag,
+                    currentPinned = vm.homeFilter.currentPinnedTags(inVault),
+                    vaultOnly = inVault,
+                    pinnedToast = res.getString(R.string.tr_tags_toast_pinned, tag),
+                    unpinnedToast = res.getString(R.string.tr_tags_toast_unpinned, tag),
+                    onApplied = { vm.homeFilter.updateScopedPinnedTags(inVault, it) }
+                )
+            },
+            onMovePinnedTag = { tag, delta ->
+                val inVault = vm.vault.state.value.inVaultView && vm.vault.state.value.vaultUnlocked
+                vm.noteActions.movePinnedTag(
+                    tag = tag,
+                    delta = delta,
+                    currentPinned = vm.homeFilter.currentPinnedTags(inVault),
+                    vaultOnly = inVault,
+                    onApplied = { vm.homeFilter.updateScopedPinnedTags(inVault, it) }
+                )
+            },
+            onRenameTag = { oldTag, newTag, includeChildren, isMerge ->
+                val inVault = vm.vault.state.value.inVaultView && vm.vault.state.value.vaultUnlocked
+                vm.noteActions.renameGlobalTag(oldTag, newTag, includeChildren, inVault, isMerge) { pinned, affected, merged ->
+                    vm.homeFilter.updateScopedPinnedTags(inVault, pinned)
+                    vm.homeFilter.replaceSelectedTags(
+                        TagOrganizerEngine.remapSelectedTagsAfterRename(
+                            vm.homeFilter.query.value.selectedTags,
+                            oldTag,
+                            newTag,
+                            includeChildren
+                        )
+                    )
+                    val msgId = if (merged) R.string.tr_tags_toast_merged else R.string.tr_tags_toast_renamed
+                    vm.showToast(res.getString(msgId, newTag, affected))
+                }
+            },
+            onDeleteTag = { tag, includeChildren ->
+                val inVault = vm.vault.state.value.inVaultView && vm.vault.state.value.vaultUnlocked
+                vm.noteActions.deleteGlobalTag(tag, includeChildren, inVault) { pinned, affected ->
+                    vm.homeFilter.updateScopedPinnedTags(inVault, pinned)
+                    vm.homeFilter.replaceSelectedTags(
+                        TagOrganizerEngine.remapSelectedTagsAfterDelete(
+                            vm.homeFilter.query.value.selectedTags,
+                            tag,
+                            includeChildren
+                        )
+                    )
+                    vm.showToast(res.getString(R.string.tr_tags_toast_deleted, tag, affected))
+                }
+            },
+            onToggleLayout = {
+                val next = if (listLayout == ListLayoutMode.WATERFALL) ListLayoutMode.LIST else ListLayoutMode.WATERFALL
+                vm.homeFilter.setListLayout(next)
+            },
+            onTriggerSync = vm.sync::triggerSyncNow,
+            onRequestOpenVault = vm::requestOpenVault,
+            onLockVault = { vm.lockVaultIfNeeded(notifyToast = true) },
+            onQuickVoice = vm::requestQuickVoice,
+            onOpenCategories = { vm.navigateTo(SujiRoute.CategoryBrowser) },
+            onOpenTrash = { vm.navigateTo(SujiRoute.Trash) },
+            onOpenSettings = { vm.navigateTo(SujiRoute.Settings) },
+            onOpenAbout = { vm.navigateTo(SujiRoute.About) },
+            onToast = vm::showToast
+        )
+    }
 }
 
 @Composable
@@ -310,6 +367,7 @@ private fun VaultHomeOverlay(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var vaultDismissSignal by remember { mutableIntStateOf(0) }
+    var vaultTagDrawerOpen by remember { mutableStateOf(false) }
     val enterAnim = remember {
         slideInHorizontally(tween(SujiTokens.RouteAnimDurationMs, easing = SujiTokens.EaseOut)) { it / 3 } +
             fadeIn(tween(180, easing = SujiTokens.EaseOut))
@@ -329,7 +387,7 @@ private fun VaultHomeOverlay(
 
     AnimatedVisibility(visible = vaultOpen, enter = enterAnim, exit = ExitTransition.None) {
         SujiSwipeBackContainer(
-            enabled = !hasSubpage,
+            enabled = !hasSubpage && !vaultTagDrawerOpen,
             onProgressChange = { vaultSwipeProgress.floatValue = it },
             onSwipeLock = {
                 vaultDismissSignal++
@@ -357,7 +415,8 @@ private fun VaultHomeOverlay(
                     syncState = syncState,
                     vaultState = vaultState,
                     actions = actions,
-                    dismissSignal = vaultDismissSignal
+                    dismissSignal = vaultDismissSignal,
+                    onTagDrawerOpenChange = { vaultTagDrawerOpen = it }
                 )
             }
         }

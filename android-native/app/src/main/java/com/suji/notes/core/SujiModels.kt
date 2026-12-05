@@ -75,6 +75,12 @@ data class NoteSearchHit(
 )
 
 @Serializable
+data class TagMutationResult(
+    val affectedNotes: Int = 0,
+    val pinnedTags: List<String> = emptyList()
+)
+
+@Serializable
 data class AppConfig(
     val locale: String = "zh-CN",
     val dataDir: String? = null,

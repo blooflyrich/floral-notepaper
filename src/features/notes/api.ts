@@ -1,6 +1,13 @@
 import { t, type TFunction } from "i18next";
 import { invoke } from "@tauri-apps/api/core";
-import type { Note, NoteMetadata, NotePrivacy, NoteSearchHit, SaveNoteRequest } from "./types";
+import type {
+  Note,
+  NoteMetadata,
+  NotePrivacy,
+  NoteSearchHit,
+  SaveNoteRequest,
+  TagMutationResult,
+} from "./types";
 
 interface SerializedAppError {
   code?: unknown;
@@ -82,6 +89,31 @@ export function togglePinNote(id: string): Promise<NoteMetadata> {
 
 export function setNoteTags(id: string, tags: string[]): Promise<NoteMetadata> {
   return invoke("notes_set_tags", { id, tags });
+}
+
+export function getPinnedTags(vaultOnly: boolean): Promise<string[]> {
+  return invoke("tags_get_pinned", { vaultOnly });
+}
+
+export function setPinnedTags(tags: string[], vaultOnly: boolean): Promise<string[]> {
+  return invoke("tags_set_pinned", { tags, vaultOnly });
+}
+
+export function renameGlobalTag(
+  oldTag: string,
+  newTag: string,
+  includeChildren: boolean,
+  vaultOnly: boolean,
+): Promise<TagMutationResult> {
+  return invoke("tags_rename", { oldTag, newTag, includeChildren, vaultOnly });
+}
+
+export function deleteGlobalTag(
+  tag: string,
+  includeChildren: boolean,
+  vaultOnly: boolean,
+): Promise<TagMutationResult> {
+  return invoke("tags_delete", { tag, includeChildren, vaultOnly });
 }
 
 export function setNotePrivacy(id: string, privacy: NotePrivacy): Promise<NoteMetadata> {

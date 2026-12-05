@@ -177,11 +177,14 @@ fun HomeBottomDock(
                     shape = CircleShape,
                     enablePrism = false,
                     elevation = 7.dp,
-                    modifier = Modifier
-                        .size(SujiTokens.DockHeight)
-                        .clickable(role = Role.Button) { clearSearchFocus(); onQuickVoice() }
+                    modifier = Modifier.size(SujiTokens.DockHeight)
                 ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(role = Role.Button) { clearSearchFocus(); onQuickVoice() },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Rounded.Mic, "快速语音速记", tint = colors.accent, modifier = Modifier.size(20.dp))
                     }
                 }

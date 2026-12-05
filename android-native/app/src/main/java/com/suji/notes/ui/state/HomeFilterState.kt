@@ -3,6 +3,7 @@ package com.suji.notes.ui.state
 import com.suji.notes.core.ListLayoutMode
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.NoteSearchHit
+import com.suji.notes.ui.home.TagOrganizerEngine
 import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,8 @@ data class HomeDerivedData(
     val notesBeforeTagFilter: List<NoteMetadata> = emptyList(),
     val visibleNotes: List<NoteMetadata> = emptyList(),
     val scopedTags: List<Pair<String, Int>> = emptyList(),
+    val ribbonTags: List<Pair<String, Int>> = emptyList(),
+    val pinnedTags: List<String> = emptyList(),
     val allNotebookTags: List<Pair<String, Int>> = emptyList()
 )
 
@@ -65,7 +68,8 @@ object HomeFilterEngine {
         allNotes: List<NoteMetadata>,
         inVaultView: Boolean,
         vaultUnlocked: Boolean,
-        filter: HomeFilterQuery
+        filter: HomeFilterQuery,
+        pinnedTags: List<String> = emptyList()
     ): HomeDerivedData {
         val scopedNotes = if (inVaultView && vaultUnlocked) {
             allNotes.filter { it.isVault }
@@ -134,11 +138,14 @@ object HomeFilterEngine {
                 .thenByDescending { it.updatedAt }
         )
 
+        val scopedTags = collectNormalizedTagStats(notesBeforeTag)
         return HomeDerivedData(
             scopedNotes = scopedNotes,
             notesBeforeTagFilter = notesBeforeTag,
             visibleNotes = sorted,
-            scopedTags = collectNormalizedTagStats(notesBeforeTag),
+            scopedTags = scopedTags,
+            ribbonTags = TagOrganizerEngine.orderTagsForRibbon(scopedTags, filter.selectedTags, pinnedTags),
+            pinnedTags = pinnedTags,
             allNotebookTags = collectNormalizedTagStats(scopedNotes)
         )
     }
@@ -154,23 +161,43 @@ class HomeFilterStateHolder(
     private val _query = MutableStateFlow(HomeFilterQuery(listLayout = initialLayout))
     val query: StateFlow<HomeFilterQuery> = _query.asStateFlow()
 
+    private val _pinnedTagsPair = MutableStateFlow(emptyList<String>() to emptyList<String>())
+
     val derived: StateFlow<HomeDerivedData> = combine(
         allNotesFlow,
         vaultStateFlow,
-        _query
-    ) { notes, (inVault, unlocked), filter ->
-        HomeFilterEngine.compute(notes, inVault, unlocked, filter)
+        _query,
+        _pinnedTagsPair
+    ) { notes, (inVault, unlocked), filter, (publicPins, vaultPins) ->
+        val activePins = if (inVault && unlocked) vaultPins else publicPins
+        HomeFilterEngine.compute(notes, inVault, unlocked, filter, activePins)
     }.stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
 
     /** 始终持有普通公开主页的独立派生缓存，确保暗匣左/右滑落锁时底层常驻主页完整可见、绝不空白。 */
     val publicDerived: StateFlow<HomeDerivedData> = combine(
         allNotesFlow,
         vaultStateFlow,
-        _query
-    ) { notes, (inVault, unlocked), filter ->
+        _query,
+        _pinnedTagsPair
+    ) { notes, (inVault, unlocked), filter, (publicPins, _) ->
         val publicFilter = if (inVault && unlocked) HomeFilterQuery(listLayout = filter.listLayout) else filter
-        HomeFilterEngine.compute(notes, inVaultView = false, vaultUnlocked = false, filter = publicFilter)
+        HomeFilterEngine.compute(notes, inVaultView = false, vaultUnlocked = false, filter = publicFilter, pinnedTags = publicPins)
     }.stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
+
+    fun updatePinnedTags(publicTags: List<String>, vaultTags: List<String>) {
+        _pinnedTagsPair.value = publicTags to vaultTags
+    }
+
+    fun updateScopedPinnedTags(vaultOnly: Boolean, tags: List<String>) {
+        _pinnedTagsPair.update { (pub, vault) -> if (vaultOnly) pub to tags else tags to vault }
+    }
+
+    fun currentPinnedTags(vaultOnly: Boolean): List<String> =
+        if (vaultOnly) _pinnedTagsPair.value.second else _pinnedTagsPair.value.first
+
+    fun replaceSelectedTags(next: Set<String>) {
+        _query.update { it.copy(selectedTags = next) }
+    }
 
     fun selectCategory(category: String) {
         _query.update { it.copy(selectedCategory = category) }

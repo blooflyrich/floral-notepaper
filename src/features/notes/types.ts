@@ -51,3 +51,8 @@ export interface NoteSearchHit {
   snippet: string;
   score: number;
 }
+
+export interface TagMutationResult {
+  affectedNotes: number;
+  pinnedTags: string[];
+}

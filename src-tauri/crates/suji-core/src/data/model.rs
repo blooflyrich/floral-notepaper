@@ -127,6 +127,48 @@ impl DocState {
     }
 }
 
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
+/// v4.0.1：主页置顶印签列表与确定性 LWW 时钟（支持公开/暗匣独立跨设备局域网同步）。
+///
+/// 采用 `(updated_at, device_id)` 确定性 LWW 裁决：
+/// - 只要做过显式修改（含清空全部置顶），`updated_at > 0`，序列化后可覆盖对端旧列表防复活；
+/// - 未初始化的旧端（缺省字段反序列化为 `updated_at == 0`）绝不覆盖新端已置顶数据。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PinnedTagsState {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_id: String,
+}
+
+impl PinnedTagsState {
+    pub fn is_empty_default(&self) -> bool {
+        self.updated_at == 0 && self.tags.is_empty() && self.device_id.is_empty()
+    }
+
+    pub fn a_wins(a: &Self, b: &Self) -> bool {
+        (a.updated_at, a.device_id.as_str()) > (b.updated_at, b.device_id.as_str())
+    }
+
+    pub fn pick_winner(a: &Self, b: &Self) -> Self {
+        if Self::a_wins(a, b) {
+            a.clone()
+        } else if Self::a_wins(b, a) {
+            b.clone()
+        } else if a.updated_at > 0 {
+            a.clone()
+        } else {
+            b.clone()
+        }
+    }
+}
+
 /// 本机持久化的完整同步状态表（对应 sync-state.json）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +187,12 @@ pub struct SyncState {
     /// 杜绝「两端各算各的、永远不收敛」的振荡。默认空兼容旧状态表。
     #[serde(default)]
     pub merge_streak: BTreeMap<String, u32>,
+    /// v4.0.1：公开主页置顶印签有序列表及 LWW 时钟（不纳入写保护指纹，兼容旧端）。
+    #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
+    pub pinned_tags: PinnedTagsState,
+    /// v4.0.1：私密暗匣置顶印签有序列表及 LWW 时钟（与公开作用域物理隔离，不纳入写保护指纹）。
+    #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
+    pub vault_pinned_tags: PinnedTagsState,
 }
 
 impl SyncState {
@@ -155,6 +203,8 @@ impl SyncState {
             docs: BTreeMap::new(),
             watermarks: BTreeMap::new(),
             merge_streak: BTreeMap::new(),
+            pinned_tags: PinnedTagsState::default(),
+            vault_pinned_tags: PinnedTagsState::default(),
         }
     }
 }

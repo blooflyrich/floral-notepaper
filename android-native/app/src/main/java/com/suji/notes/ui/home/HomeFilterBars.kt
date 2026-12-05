@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,15 +24,23 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -41,7 +51,6 @@ import com.suji.notes.R
 import com.suji.notes.core.ListLayoutMode
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiIconSlot
-import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
@@ -270,18 +279,22 @@ private fun CategoryBreadcrumbBar(
 }
 
 /**
- * 1:1 复刻 `TagFilterRibbon.tsx` 东方印签横向筛选轨。
+ * 东方印签横向筛选轨（v4.0.1 升级版）：
+ * - 单行保留：左侧「全部 N」+ 三段智能前置（已选 → 置顶常用 → 其余频次降序），长按任意印签直达管理；
+ * - 右侧固定常驻锚点按钮（配渐隐边缘），一键唤起底部液态玻璃印签抽屉（快搜/层级/多选/管理）。
  */
 @Composable
 fun TagFilterRibbon(
     stats: List<Pair<String, Int>>,
+    pinnedTags: List<String>,
     totalNoteCount: Int,
     selectedTags: Set<String>,
     multiSelect: Boolean,
     isWaterfall: Boolean,
     onToggleTag: (String) -> Unit,
+    onLongPressTag: (String) -> Unit,
     onClearTags: () -> Unit,
-    onToggleMultiSelect: () -> Unit
+    onOpenTagDrawer: () -> Unit
 ) {
     val colors = LocalSujiColors.current
     if (stats.isEmpty()) {
@@ -299,7 +312,7 @@ fun TagFilterRibbon(
         ) {
             Text("#", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = colors.accent)
             Text(
-                text = "正文写 #标签 或长按卡片「管理印签」，即可一键筛选",
+                text = sujiString(R.string.tr_tags_empty_hint),
                 fontSize = 10.5.sp,
                 color = colors.inkGhost,
                 maxLines = 1,
@@ -311,74 +324,125 @@ fun TagFilterRibbon(
 
     val hasFilter = selectedTags.isNotEmpty()
     val selectedLower = remember(selectedTags) { selectedTags.map { it.lowercase() }.toSet() }
+    val pinnedLower = remember(pinnedTags) { pinnedTags.map { it.lowercase() }.toSet() }
+    val fontFamily = LocalSujiFontFamily.current
+    val pillShape = RoundedCornerShape(SujiTokens.PillRadius)
 
-    LazyRow(
+    Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-        contentPadding = PaddingValues(horizontal = SujiTokens.PageHorizontalPadding),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        item(key = "__all__") {
-            val fontFamily = LocalSujiFontFamily.current
-            val pillShape = RoundedCornerShape(SujiTokens.PillRadius)
-            Row(
-                modifier = Modifier
-                    .height(26.dp)
-                    .clip(pillShape)
-                    .background(if (!hasFilter) colors.accent else colors.paperWarm.copy(alpha = 0.85f))
-                    .then(
-                        if (hasFilter) Modifier.border(0.7.dp, colors.paperDeep.copy(alpha = 0.65f), pillShape) else Modifier
-                    )
-                    .clickable(onClick = onClearTags)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    val fadePx = 16.dp.toPx().coerceAtMost(size.width * 0.25f)
+                    if (fadePx > 1f) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.Black,
+                                1f to Color.Transparent,
+                                startX = size.width - fadePx,
+                                endX = size.width
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
+        ) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = SujiTokens.PageHorizontalPadding, end = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "全部",
-                    style = sujiTightTextStyle(
-                        fontFamily = fontFamily,
-                        fontSize = 11.sp,
-                        lineHeight = 11.sp,
-                        color = if (!hasFilter) colors.onAccent else colors.inkFaint,
-                        fontWeight = if (!hasFilter) FontWeight.Medium else FontWeight.Normal
-                    ),
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = "$totalNoteCount",
-                    style = sujiTightTextStyle(
-                        fontFamily = fontFamily,
-                        fontSize = 10.sp,
-                        lineHeight = 10.sp,
-                        color = if (!hasFilter) colors.onAccent.copy(alpha = 0.80f) else colors.inkGhost
-                    ).copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    softWrap = false
-                )
+                item(key = "__all__") {
+                    Row(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(pillShape)
+                            .background(if (!hasFilter) colors.accent else colors.paperWarm.copy(alpha = 0.85f))
+                            .then(
+                                if (hasFilter) Modifier.border(0.7.dp, colors.paperDeep.copy(alpha = 0.65f), pillShape) else Modifier
+                            )
+                            .clickable(onClick = onClearTags)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = sujiString(R.string.tr_tags_all),
+                            style = sujiTightTextStyle(
+                                fontFamily = fontFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 11.sp,
+                                color = if (!hasFilter) colors.onAccent else colors.inkFaint,
+                                fontWeight = if (!hasFilter) FontWeight.Medium else FontWeight.Normal
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "$totalNoteCount",
+                            style = sujiTightTextStyle(
+                                fontFamily = fontFamily,
+                                fontSize = 10.sp,
+                                lineHeight = 10.sp,
+                                color = if (!hasFilter) colors.onAccent.copy(alpha = 0.80f) else colors.inkGhost
+                            ).copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                items(stats, key = { it.first }) { (tag, count) ->
+                    OrientalTagPill(
+                        tag = tag,
+                        count = count,
+                        active = selectedLower.contains(tag.lowercase()),
+                        pinned = pinnedLower.contains(tag.lowercase()),
+                        onClick = { onToggleTag(tag) },
+                        onLongClick = { onLongPressTag(tag) }
+                    )
+                }
             }
         }
 
-        items(stats, key = { it.first }) { (tag, count) ->
-            OrientalTagPill(
-                tag = tag,
-                count = count,
-                active = selectedLower.contains(tag.lowercase()),
-                onClick = { onToggleTag(tag) }
+        // 右侧常驻锚点：一键展开底部液态玻璃印签抽屉
+        Row(
+            modifier = Modifier
+                .padding(start = 4.dp, end = SujiTokens.PageHorizontalPadding)
+                .height(26.dp)
+                .clip(pillShape)
+                .background(if (multiSelect) colors.accentMist else colors.paperWarm.copy(alpha = 0.88f))
+                .border(
+                    0.7.dp,
+                    if (multiSelect) colors.accent.copy(alpha = 0.42f) else colors.paperDeep.copy(alpha = 0.65f),
+                    pillShape
+                )
+                .clickable(onClick = onOpenTagDrawer)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            val tint = if (multiSelect) colors.accent else colors.inkFaint
+            Icon(Icons.Rounded.GridView, contentDescription = sujiString(R.string.tr_tags_expand_all), tint = tint, modifier = Modifier.size(12.dp))
+            Text(
+                text = if (multiSelect) sujiString(R.string.tr_tags_multi_select) else "${stats.size}",
+                style = sujiTightTextStyle(
+                    fontFamily = fontFamily,
+                    fontSize = 10.sp,
+                    lineHeight = 10.sp,
+                    color = tint,
+                    fontWeight = if (multiSelect) FontWeight.Medium else FontWeight.Normal
+                ).copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false
             )
-        }
-
-        if (stats.size >= 2) {
-            item(key = "__multi__") {
-                SujiPill(
-                    text = "多选",
-                    icon = Icons.Rounded.DoneAll,
-                    height = 26.dp,
-                    tinted = multiSelect,
-                    onClick = onToggleMultiSelect
-                )
-            }
+            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
         }
     }
 }

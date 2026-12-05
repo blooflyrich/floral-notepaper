@@ -1183,3 +1183,61 @@ async fn e2e_real_fs_store_syncs_edited_attachment_files_and_skips_originals() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn e2e_real_fs_syncs_pinned_tags_lww_and_respects_vault_scope_and_empty_clear() {
+    let (dir, a_store, b_store) = fs_pair("pinned-tags");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = suji_lib::services::notes::NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = suji_lib::services::notes::NoteStore::new(dir.join("b"), dir.join("b"));
+
+    // 1) A 端分别置顶公开与暗匣印签（零笔记变更），B 端为空
+    note_store_a
+        .set_pinned_tags(vec!["复盘".into(), "工作/周报".into()], false)
+        .unwrap();
+    note_store_a
+        .set_pinned_tags(vec!["私密".into()], true)
+        .unwrap();
+
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { .. }), "{ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "{rb:?}");
+
+    assert_eq!(
+        note_store_b.get_pinned_tags(false).unwrap(),
+        vec!["复盘", "工作/周报"],
+        "公开置顶印签及顺序必须同步到对端"
+    );
+    assert_eq!(
+        note_store_b.get_pinned_tags(true).unwrap(),
+        vec!["私密"],
+        "暗匣置顶印签必须按独立作用域同步"
+    );
+
+    // 2) B 端重排公开置顶并清空暗匣置顶（带显式单调时钟，不得被 A 端旧非空列表复活）
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_store_b
+        .set_pinned_tags(
+            vec!["工作/周报".into(), "复盘".into(), "灵感".into()],
+            false,
+        )
+        .unwrap();
+    note_store_b.set_pinned_tags(Vec::new(), true).unwrap();
+
+    let (ra2, rb2) = run_round_fs(a, b, &a_id, &hub).await;
+    assert!(matches!(ra2, SyncResult::Completed { .. }), "{ra2:?}");
+    assert!(matches!(rb2, SyncResult::Completed { .. }), "{rb2:?}");
+
+    assert_eq!(
+        note_store_a.get_pinned_tags(false).unwrap(),
+        vec!["工作/周报", "复盘", "灵感"],
+        "重排后的置顶顺序应按 LWW 收敛回 A 端"
+    );
+    assert!(
+        note_store_a.get_pinned_tags(true).unwrap().is_empty(),
+        "显式清空全部置顶必须同步覆盖旧非空列表，绝不复活"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

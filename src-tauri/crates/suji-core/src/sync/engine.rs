@@ -19,9 +19,7 @@ use crate::data::{
     hash::{content_hash, sha256_hex},
     merge::merge_blocks,
     model::{AttachmentMeta, DocState, NoteSyncMeta, SyncState},
-    state::{
-        converged_doc_state, diff_states, prune_merge_streak, self_heal, set_converged_doc,
-    },
+    state::{converged_doc_state, diff_states, prune_merge_streak, self_heal, set_converged_doc},
 };
 use crate::sync::{
     attachments::{
@@ -36,10 +34,7 @@ use crate::sync::{
     store::SyncDataStore,
 };
 use crate::transport::{
-    discovery::PeerTransport,
-    error::TransportError,
-    pairing::PairingStore,
-    peer::Peer,
+    discovery::PeerTransport, error::TransportError, pairing::PairingStore, peer::Peer,
 };
 
 const STAGE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -119,7 +114,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
     }
 
     pub fn take_last_hello_peer_name(&self) -> Option<(String, String)> {
-        self.last_hello_peer_name.write().ok().and_then(|mut g| g.take())
+        self.last_hello_peer_name
+            .write()
+            .ok()
+            .and_then(|mut g| g.take())
     }
 
     /// 本机设备 ID（同步方法）。
@@ -128,7 +126,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
     }
 
     pub fn settings(&self) -> SyncSettings {
-        self.settings.read().expect("settings lock poisoned").clone()
+        self.settings
+            .read()
+            .expect("settings lock poisoned")
+            .clone()
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -157,7 +158,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(g) => g,
             Err(_) => {
                 if verbose {
-                    self.diag.log(SyncPhase::Lock, "info", "上一轮未结束，跳过本次触发");
+                    self.diag
+                        .log(SyncPhase::Lock, "info", "上一轮未结束，跳过本次触发");
                 }
                 return SyncResult::Skipped {
                     reason: "上一轮同步仍在进行".into(),
@@ -168,7 +170,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         // 同步总开关：关闭后完全不联网、不广播、不监听。
         if !self.settings().enabled {
             if verbose {
-                self.diag.log(SyncPhase::Idle, "info", "同步总开关关闭，本轮不联网");
+                self.diag
+                    .log(SyncPhase::Idle, "info", "同步总开关关闭，本轮不联网");
             }
             return SyncResult::Disabled;
         }
@@ -197,7 +200,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 format!("自愈修复 {} 处: {}", fixes.len(), fixes.join("; ")),
             );
         } else if verbose {
-            self.diag.log(SyncPhase::SelfHeal, "info", "本机状态健康，无需修复");
+            self.diag
+                .log(SyncPhase::SelfHeal, "info", "本机状态健康，无需修复");
         }
 
         // ---------- 阶段 2：连接与交换 ----------
@@ -208,7 +212,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => return self.fail(SyncPhase::Connect, &e),
             Err(_) => {
-                return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "设备发现超时"))
+                return self.fail(
+                    SyncPhase::Connect,
+                    &SyncError::new("timeout", "设备发现超时"),
+                )
             }
         };
         let local_id = local.device_id.clone();
@@ -220,7 +227,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             .collect();
         if non_self_peers.is_empty() {
             if verbose {
-                self.diag.log(SyncPhase::Connect, "info", "未发现对端，本轮结束（离线可用）");
+                self.diag.log(
+                    SyncPhase::Connect,
+                    "info",
+                    "未发现对端，本轮结束（离线可用）",
+                );
             }
             return SyncResult::NoPeer;
         }
@@ -259,18 +270,17 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     format!("发现已配对设备 {} ({})", peer.device_id, peer.addr()),
                 );
             }
-            let mut channel = match tokio::time::timeout(
-                CONNECT_TIMEOUT,
-                self.transport.connect(peer),
-            )
-            .await
-            {
-                Ok(Ok(c)) => c,
-                Ok(Err(e)) => return self.fail(SyncPhase::Connect, &e),
-                Err(_) => {
-                    return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "连接对端超时"))
-                }
-            };
+            let mut channel =
+                match tokio::time::timeout(CONNECT_TIMEOUT, self.transport.connect(peer)).await {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => return self.fail(SyncPhase::Connect, &e),
+                    Err(_) => {
+                        return self.fail(
+                            SyncPhase::Connect,
+                            &SyncError::new("timeout", "连接对端超时"),
+                        )
+                    }
+                };
             return self
                 .run_protocol_initiator(&mut *channel, peer, local, verbose)
                 .await;
@@ -319,25 +329,21 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     ),
                 );
             }
-            let mut channel = match tokio::time::timeout(
-                CONNECT_TIMEOUT,
-                self.transport.connect(peer),
-            )
-            .await
-            {
-                Ok(Ok(c)) => c,
-                Ok(Err(e)) => {
-                    last_non_ok = Some(self.fail(SyncPhase::Connect, &e));
-                    continue;
-                }
-                Err(_) => {
-                    last_non_ok = Some(self.fail(
-                        SyncPhase::Connect,
-                        &SyncError::new("timeout", "连接对端超时"),
-                    ));
-                    continue;
-                }
-            };
+            let mut channel =
+                match tokio::time::timeout(CONNECT_TIMEOUT, self.transport.connect(peer)).await {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => {
+                        last_non_ok = Some(self.fail(SyncPhase::Connect, &e));
+                        continue;
+                    }
+                    Err(_) => {
+                        last_non_ok = Some(self.fail(
+                            SyncPhase::Connect,
+                            &SyncError::new("timeout", "连接对端超时"),
+                        ));
+                        continue;
+                    }
+                };
             match self
                 .run_protocol_initiator(&mut *channel, peer, round_local, verbose)
                 .await
@@ -455,10 +461,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 return self.fail(SyncPhase::Connect, &message);
             }
             Err(_) => {
-                return self.fail(
-                    SyncPhase::Connect,
-                    &SyncError::new("timeout", "接收超时"),
-                );
+                return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "接收超时"));
             }
         };
         let (peer_attachments, peer_device_name) = match hello_reply {
@@ -494,7 +497,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(e) => return self.fail(SyncPhase::Exchange, &e),
         };
-        if let Err(e) = self.send_env(channel, &state_env, SyncPhase::Exchange).await {
+        if let Err(e) = self
+            .send_env(channel, &state_env, SyncPhase::Exchange)
+            .await
+        {
             return e;
         }
         let remote_env = match self.recv_frame(channel, SyncPhase::Exchange).await {
@@ -590,7 +596,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             round_id: round_id.clone(),
             expected_remote_fingerprint: baseline.remote_fingerprint,
         };
-        if let Err(e) = self.send_env(channel, &verify_env, SyncPhase::WriteGuard).await {
+        if let Err(e) = self
+            .send_env(channel, &verify_env, SyncPhase::WriteGuard)
+            .await
+        {
             return e;
         }
         let verify_reply = match self.recv_frame(channel, SyncPhase::WriteGuard).await {
@@ -610,7 +619,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 (st, current_fingerprint)
             }
             Envelope::Abort { reason } => {
-                self.diag.log(SyncPhase::WriteGuard, "warn", format!("对端要求放弃: {reason}"));
+                self.diag.log(
+                    SyncPhase::WriteGuard,
+                    "warn",
+                    format!("对端要求放弃: {reason}"),
+                );
                 return SyncResult::Aborted { reason };
             }
             other => {
@@ -622,8 +635,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         };
 
         // 对端返回时若声称指纹未变，但状态表内容与基线不符，也要拦截（防伪造）。
-        let claimed_matches = remote_fingerprint
-            == crate::sync::guard::state_fingerprint(&remote_now_state);
+        let claimed_matches =
+            remote_fingerprint == crate::sync::guard::state_fingerprint(&remote_now_state);
         let remote_effective = if claimed_matches {
             remote_now_state
         } else {
@@ -640,14 +653,17 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             let _ = self
                 .send_env(
                     channel,
-                    &Envelope::Abort { reason: reason.clone() },
+                    &Envelope::Abort {
+                        reason: reason.clone(),
+                    },
                     SyncPhase::WriteGuard,
                 )
                 .await;
             return SyncResult::Aborted { reason };
         }
         if verbose {
-            self.diag.log(SyncPhase::WriteGuard, "info", "写保护复核通过");
+            self.diag
+                .log(SyncPhase::WriteGuard, "info", "写保护复核通过");
         }
 
         // ---------- 阶段 6：合并落盘与收尾 ----------
@@ -814,7 +830,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             let lo_meta = lo.map(|p| p.meta.clone()).unwrap_or_default();
             let hi_meta = hi.map(|p| p.meta.clone()).unwrap_or_default();
             let lo_wins = NoteSyncMeta::a_wins(&lo_meta, lo_id, &hi_meta, hi_id);
-            let mut winner_meta = if lo_wins { lo_meta.clone() } else { hi_meta.clone() };
+            let mut winner_meta = if lo_wins {
+                lo_meta.clone()
+            } else {
+                hi_meta.clone()
+            };
             // 仅当胜出方缺少元数据时间戳（极旧存量端未携带 category）时才保留对方分类；
             // 现代两端按 updated_at LWW 正常裁决，允许把已分类笔记显式移回「未分类」。
             if winner_meta.category.is_empty() && winner_meta.updated_at == 0 {
@@ -851,7 +871,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                         &content_hash(&content),
                         lo_id,
                         max_stamp,
-                        winner_meta.updated_at, category_hash,
+                        winner_meta.updated_at,
+                        category_hash,
                     );
                     new_state.docs.insert(doc_id.clone(), doc);
                 }
@@ -876,7 +897,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     &hash,
                     lo_id,
                     max_stamp,
-                    winner_meta.updated_at, category_hash,
+                    winner_meta.updated_at,
+                    category_hash,
                 );
                 if let Err(e) = self
                     .data
@@ -954,7 +976,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 &hash,
                 lo_id,
                 max_stamp,
-                winner_meta.updated_at, category_hash,
+                winner_meta.updated_at,
+                category_hash,
             );
             if let Err(e) = self
                 .data
@@ -1015,6 +1038,32 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             );
         }
 
+        // v4.0.1：置顶印签有序列表确定性 LWW 同步（公开 / 暗匣分桶收敛，旧端缺省字段绝不覆盖新端）。
+        let win_pub_pins = crate::data::model::PinnedTagsState::pick_winner(
+            &new_state.pinned_tags,
+            &remote_state.pinned_tags,
+        );
+        let win_vault_pins = crate::data::model::PinnedTagsState::pick_winner(
+            &new_state.vault_pinned_tags,
+            &remote_state.vault_pinned_tags,
+        );
+        let pub_pins_changed = win_pub_pins != new_state.pinned_tags;
+        let vault_pins_changed = win_vault_pins != new_state.vault_pinned_tags;
+        if pub_pins_changed || vault_pins_changed {
+            if let Err(e) = self
+                .data
+                .save_pinned_tags_sync(
+                    pub_pins_changed.then_some(&win_pub_pins),
+                    vault_pins_changed.then_some(&win_vault_pins),
+                )
+                .await
+            {
+                return Err(self.fail(SyncPhase::Commit, &e));
+            }
+            new_state.pinned_tags = win_pub_pins;
+            new_state.vault_pinned_tags = win_vault_pins;
+        }
+
         if let Err(e) = self.data.save_state(&new_state).await {
             return Err(self.fail(SyncPhase::Commit, &e));
         }
@@ -1023,7 +1072,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 self.diag.log(
                     SyncPhase::Cleanup,
                     "info",
-                    format!("清理过期冲突副本 {} 个: {}", removed.len(), removed.join(", ")),
+                    format!(
+                        "清理过期冲突副本 {} 个: {}",
+                        removed.len(),
+                        removed.join(", ")
+                    ),
                 );
             }
             Err(e) => self
@@ -1041,7 +1094,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         channel: &mut dyn crate::transport::channel::Channel,
         expected_peer: &str,
     ) -> SyncResult {
-        self.serve_incoming_checked(channel, expected_peer, None).await
+        self.serve_incoming_checked(channel, expected_peer, None)
+            .await
     }
 
     /// 被动端（带首次 6 位配对码认证槽位）：
@@ -1068,11 +1122,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         {
             Ok(g) => g,
             Err(_) => {
-                if let Ok(Ok(_)) = tokio::time::timeout(
-                    std::time::Duration::from_millis(600),
-                    channel.recv(),
-                )
-                .await
+                if let Ok(Ok(_)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(600), channel.recv())
+                        .await
                 {
                     if let Ok(frame) = envelope::encode(&Envelope::Abort {
                         reason: "对端正与其他设备同步，下轮自动重试".into(),
@@ -1102,11 +1154,19 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 attachments,
                 device_name,
             } => (device_id, attachments, device_name),
-            other => return self.fail(SyncPhase::Connect, &SyncError::new("handshake", format!("期望 Hello，收到 {other:?}"))),
+            other => {
+                return self.fail(
+                    SyncPhase::Connect,
+                    &SyncError::new("handshake", format!("期望 Hello，收到 {other:?}")),
+                )
+            }
         };
         // 若调用方指定了预期对端，必须一致；发现层已选好的对端不可被顶替。
         if !expected_peer.is_empty() && peer_id != expected_peer {
-            return self.fail(SyncPhase::Connect, &SyncError::new("handshake", "对端设备 ID 与预期不符"));
+            return self.fail(
+                SyncPhase::Connect,
+                &SyncError::new("handshake", "对端设备 ID 与预期不符"),
+            );
         }
         if let Some(pairings) = &self.pairings {
             let authenticated_by_code = paired_peer_slot
@@ -1193,7 +1253,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(e) => return self.fail(SyncPhase::Exchange, &e),
         };
-        if let Err(r) = self.send_env(channel, &state_env, SyncPhase::Exchange).await {
+        if let Err(r) = self
+            .send_env(channel, &state_env, SyncPhase::Exchange)
+            .await
+        {
             return r;
         }
 
@@ -1205,7 +1268,12 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         let incoming_notes: Vec<NotePayload> = match incoming_notes_env {
             Envelope::Notes { notes } => notes,
             Envelope::Abort { reason } => return SyncResult::Aborted { reason },
-            other => return self.fail(SyncPhase::Merge, &SyncError::new("protocol", format!("期望 Notes: {other:?}"))),
+            other => {
+                return self.fail(
+                    SyncPhase::Merge,
+                    &SyncError::new("protocol", format!("期望 Notes: {other:?}")),
+                )
+            }
         };
         let want_env = match self.recv_frame(channel, SyncPhase::Merge).await {
             Ok(v) => v,
@@ -1213,7 +1281,12 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         };
         let want_ids: Vec<String> = match want_env {
             Envelope::Want { doc_ids } => doc_ids,
-            other => return self.fail(SyncPhase::Merge, &SyncError::new("protocol", format!("期望 Want: {other:?}"))),
+            other => {
+                return self.fail(
+                    SyncPhase::Merge,
+                    &SyncError::new("protocol", format!("期望 Want: {other:?}")),
+                )
+            }
         };
         let mut reply_notes = Vec::new();
         for id in &want_ids {
@@ -1221,7 +1294,16 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 reply_notes.push(p);
             }
         }
-        if let Err(r) = self.send_env(channel, &Envelope::Notes { notes: reply_notes.clone() }, SyncPhase::Merge).await {
+        if let Err(r) = self
+            .send_env(
+                channel,
+                &Envelope::Notes {
+                    notes: reply_notes.clone(),
+                },
+                SyncPhase::Merge,
+            )
+            .await
+        {
             return r;
         }
 
@@ -1246,9 +1328,17 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Err(r) => return r,
         };
         let (round_id, expected_fp) = match verify_env {
-            Envelope::Verify { round_id, expected_remote_fingerprint } => (round_id, expected_remote_fingerprint),
+            Envelope::Verify {
+                round_id,
+                expected_remote_fingerprint,
+            } => (round_id, expected_remote_fingerprint),
             Envelope::Abort { reason } => return SyncResult::Aborted { reason },
-            other => return self.fail(SyncPhase::WriteGuard, &SyncError::new("protocol", format!("期望 Verify: {other:?}"))),
+            other => {
+                return self.fail(
+                    SyncPhase::WriteGuard,
+                    &SyncError::new("protocol", format!("期望 Verify: {other:?}")),
+                )
+            }
         };
         let current_local = match self.data.load_state().await {
             Ok(s) => s,
@@ -1259,18 +1349,33 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         if my_fp != expected_fp || my_fp != baseline.local_fingerprint {
             let reason = "本机状态在同步期间发生变更，被动端放弃本轮写入".to_string();
             self.diag.log(SyncPhase::WriteGuard, "warn", &reason);
-            let _ = self.send_env(channel, &Envelope::Abort { reason: reason.clone() }, SyncPhase::WriteGuard).await;
+            let _ = self
+                .send_env(
+                    channel,
+                    &Envelope::Abort {
+                        reason: reason.clone(),
+                    },
+                    SyncPhase::WriteGuard,
+                )
+                .await;
             return SyncResult::Aborted { reason };
         }
         let ack_state_json = match serde_json::to_string(&current_local) {
             Ok(s) => s,
             Err(e) => return self.fail(SyncPhase::WriteGuard, &e),
         };
-        if let Err(r) = self.send_env(
-            channel,
-            &Envelope::VerifyAck { round_id, current_fingerprint: my_fp, state_json: ack_state_json },
-            SyncPhase::WriteGuard,
-        ).await {
+        if let Err(r) = self
+            .send_env(
+                channel,
+                &Envelope::VerifyAck {
+                    round_id,
+                    current_fingerprint: my_fp,
+                    state_json: ack_state_json,
+                },
+                SyncPhase::WriteGuard,
+            )
+            .await
+        {
             return r;
         }
 
@@ -1287,8 +1392,14 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     Err(e) => return self.fail(SyncPhase::Commit, &e),
                 };
                 if state_fingerprint(&now) != baseline.local_fingerprint {
-                    self.diag.log(SyncPhase::Commit, "warn", "提交前状态又变，跳过落盘等待下一轮");
-                    return SyncResult::Aborted { reason: "提交前本机状态变更".into() };
+                    self.diag.log(
+                        SyncPhase::Commit,
+                        "warn",
+                        "提交前状态又变，跳过落盘等待下一轮",
+                    );
+                    return SyncResult::Aborted {
+                        reason: "提交前本机状态变更".into(),
+                    };
                 }
                 let (merged, conflicts) = match self
                     .commit_merge(
@@ -1328,7 +1439,10 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 result
             }
             Envelope::Abort { reason } => SyncResult::Aborted { reason },
-            other => self.fail(SyncPhase::Commit, &SyncError::new("protocol", format!("期望 CommitDone/Abort: {other:?}"))),
+            other => self.fail(
+                SyncPhase::Commit,
+                &SyncError::new("protocol", format!("期望 CommitDone/Abort: {other:?}")),
+            ),
         }
     }
 
@@ -1374,11 +1488,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             }
         };
         let remote_catalog = if initiator {
-            self.send_env(channel, &catalog_env, SyncPhase::Exchange).await?;
+            self.send_env(channel, &catalog_env, SyncPhase::Exchange)
+                .await?;
             recv_catalog(self.recv_frame(channel, SyncPhase::Exchange).await?, self)?
         } else {
             let items = recv_catalog(self.recv_frame(channel, SyncPhase::Exchange).await?, self)?;
-            self.send_env(channel, &catalog_env, SyncPhase::Exchange).await?;
+            self.send_env(channel, &catalog_env, SyncPhase::Exchange)
+                .await?;
             items
         };
 
@@ -1416,13 +1532,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             )
             .await?;
             let pulled = self.receive_attachment_data(channel).await?;
-            let requested =
-                recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
+            let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
             let pushed = self.send_attachment_data(channel, requested).await?;
             (pulled, pushed)
         } else {
-            let requested =
-                recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
+            let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
             let pushed = self.send_attachment_data(channel, requested).await?;
             self.send_env(
                 channel,
@@ -1453,10 +1567,8 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         requested: Vec<String>,
     ) -> Result<usize, SyncResult> {
         let catalog = self.data.list_attachments().await.unwrap_or_default();
-        let by_path: std::collections::BTreeMap<&str, &AttachmentMeta> = catalog
-            .iter()
-            .map(|m| (m.path.as_str(), m))
-            .collect();
+        let by_path: std::collections::BTreeMap<&str, &AttachmentMeta> =
+            catalog.iter().map(|m| (m.path.as_str(), m)).collect();
         let mut wires = Vec::new();
         for path in &requested {
             let Some(meta) = by_path.get(path.as_str()) else {
@@ -1549,10 +1661,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 other => {
                     return Err(self.fail(
                         SyncPhase::Merge,
-                        &SyncError::new(
-                            "protocol",
-                            format!("期望 AttachmentData，收到 {other:?}"),
-                        ),
+                        &SyncError::new("protocol", format!("期望 AttachmentData，收到 {other:?}")),
                     ))
                 }
             }
@@ -1752,7 +1861,8 @@ mod tests {
     #[async_trait]
     impl Channel for ScriptedChannel {
         async fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
-            let env = envelope::decode(frame).map_err(|e| TransportError::new("mock", e.to_string()))?;
+            let env =
+                envelope::decode(frame).map_err(|e| TransportError::new("mock", e.to_string()))?;
             self.sent.lock().unwrap().push(env);
             Ok(())
         }
@@ -1797,12 +1907,7 @@ mod tests {
     #[async_trait]
     impl Connector for MockTransport {
         async fn connect(&self, _peer: &Peer) -> Result<Box<dyn Channel>, TransportError> {
-            let frames = self
-                .scripts
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_default();
+            let frames = self.scripts.lock().unwrap().pop_front().unwrap_or_default();
             Ok(Box::new(ScriptedChannel {
                 inbox: StdMutex::new(frames.into_iter().collect()),
                 sent: self.sent.clone(),
@@ -1837,7 +1942,14 @@ mod tests {
             entered: None,
         });
         let settings = Arc::new(RwLock::new(SyncSettings::default()));
-        let engine = SyncEngine::new(store, transport, None, DiagLog::new(None), settings, "dev-a");
+        let engine = SyncEngine::new(
+            store,
+            transport,
+            None,
+            DiagLog::new(None),
+            settings,
+            "dev-a",
+        );
         (engine, sent)
     }
 
@@ -1876,10 +1988,19 @@ mod tests {
 
         // 对端在 Verify 阶段返回"已变更"的状态：rev 更大、hash 不同
         let mut remote_at_verify = remote_at_exchange.clone();
-        crate::data::state::apply_local_change(&mut remote_at_verify, "n1", "hash-new-from-remote", 200);
+        crate::data::state::apply_local_change(
+            &mut remote_at_verify,
+            "n1",
+            "hash-new-from-remote",
+            200,
+        );
 
         let scripts = vec![
-            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false, device_name: String::new() }),
+            frame(Envelope::Hello {
+                device_id: "dev-b".into(),
+                attachments: false,
+                device_name: String::new(),
+            }),
             frame(envelope::state_envelope(&remote_at_exchange).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
             frame(Envelope::Abort {
@@ -1901,7 +2022,11 @@ mod tests {
             .any(|e| matches!(e, Envelope::Abort { .. }));
         // 对端主动 Abort 时发起方直接返回，无需再发 Abort；此处仅确认没有 CommitDone
         assert!(
-            !sent.lock().unwrap().iter().any(|e| matches!(e, Envelope::CommitDone)),
+            !sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Envelope::CommitDone)),
             "写保护放弃后绝不能提交"
         );
         let _ = has_abort_sent;
@@ -1922,7 +2047,11 @@ mod tests {
 
         let verify_fingerprint = crate::sync::guard::state_fingerprint(&remote2);
         let scripts = vec![
-            frame(Envelope::Hello { device_id: "dev-b".into(), attachments: false, device_name: String::new() }),
+            frame(Envelope::Hello {
+                device_id: "dev-b".into(),
+                attachments: false,
+                device_name: String::new(),
+            }),
             frame(envelope::state_envelope(&remote).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
             frame(Envelope::VerifyAck {
@@ -1938,7 +2067,11 @@ mod tests {
         let result = engine.run_round().await;
         // round_id 不匹配会走 Failed，但无论如何都不能 CommitDone
         assert!(
-            !sent.lock().unwrap().iter().any(|e| matches!(e, Envelope::CommitDone)),
+            !sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Envelope::CommitDone)),
             "本机变更场景下绝不能提交: {result:?}"
         );
     }

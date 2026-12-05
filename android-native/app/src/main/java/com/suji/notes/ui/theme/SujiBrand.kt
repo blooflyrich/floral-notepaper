@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -206,7 +210,10 @@ fun OrientalTagPill(
     count: Int? = null,
     active: Boolean = false,
     compact: Boolean = false,
+    pinned: Boolean = false,
+    displayLabel: String? = null,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
@@ -227,8 +234,8 @@ fun OrientalTagPill(
     val dotColor = if (active) activeInk.copy(alpha = 0.88f) else pigment
 
     val slashIdx = tag.lastIndexOf('/')
-    val parentPart = if (slashIdx > 0) tag.substring(0, slashIdx + 1) else ""
-    val leafPart = if (slashIdx > 0) tag.substring(slashIdx + 1) else tag
+    val parentPart = if (displayLabel == null && slashIdx > 0) tag.substring(0, slashIdx + 1) else ""
+    val leafPart = displayLabel ?: if (slashIdx > 0) tag.substring(slashIdx + 1) else tag
     val pillShape = RoundedCornerShape(SujiTokens.PillRadius)
     val tightLineStyle = LineHeightStyle(
         alignment = LineHeightStyle.Alignment.Center,
@@ -279,17 +286,33 @@ fun OrientalTagPill(
             .clip(pillShape)
             .background(bg)
             .border(if (compact) 0.6.dp else 0.75.dp, borderColor, pillShape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                when {
+                    onClick != null && onLongClick != null ->
+                        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                    onClick != null -> Modifier.clickable(onClick = onClick)
+                    else -> Modifier
+                }
+            )
             .padding(horizontal = if (compact) 5.5.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.5.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(if (compact) 3.5.dp else 4.5.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
+        if (pinned && !compact) {
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                tint = dotColor,
+                modifier = Modifier.size(10.dp)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(if (compact) 3.5.dp else 4.5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        }
         Text(
             text = labelText,
             style = labelStyle,

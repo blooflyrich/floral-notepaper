@@ -20,7 +20,7 @@ use std::{
 use async_trait::async_trait;
 use chrono::Utc;
 
-use crate::data::model::{AttachmentMeta, NoteSyncMeta, SyncState};
+use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState, SyncState};
 use crate::data::state::{apply_local_change, SyncStateStore};
 use crate::services::notes::NoteStore;
 use crate::sync::error::SyncError;
@@ -106,7 +106,9 @@ impl SyncDataStore for FsSyncStore {
         // 真正的删除由 notes_delete 显式写入墓碑（见 lib.rs）。
         let disk_ids: BTreeSet<String> = snapshot.iter().map(|(id, _)| id.clone()).collect();
         let before = state.docs.len();
-        state.docs.retain(|id, doc| doc.deleted || disk_ids.contains(id));
+        state
+            .docs
+            .retain(|id, doc| doc.deleted || disk_ids.contains(id));
         if state.docs.len() != before {
             changed = true;
         }
@@ -148,6 +150,15 @@ impl SyncDataStore for FsSyncStore {
                     changed = true;
                 }
             }
+        }
+        let (disk_pub_pins, disk_vault_pins) = self.note_store.sync_pinned_tags();
+        if state.pinned_tags != disk_pub_pins {
+            state.pinned_tags = disk_pub_pins;
+            changed = true;
+        }
+        if state.vault_pinned_tags != disk_vault_pins {
+            state.vault_pinned_tags = disk_vault_pins;
+            changed = true;
         }
         if changed {
             self.state_store.save(&state)?;
@@ -221,7 +232,9 @@ impl SyncDataStore for FsSyncStore {
         if !path.exists() {
             return Ok(None);
         }
-        Ok(Some(fs::read_to_string(path).map_err(|e| SyncError::new("io", e.to_string()))?))
+        Ok(Some(
+            fs::read_to_string(path).map_err(|e| SyncError::new("io", e.to_string()))?,
+        ))
     }
 
     async fn save_base(&self, doc_id: &str, content: &str) -> Result<(), SyncError> {
@@ -321,6 +334,21 @@ impl SyncDataStore for FsSyncStore {
         Ok(())
     }
 
+    async fn save_pinned_tags_sync(
+        &self,
+        public_state: Option<&PinnedTagsState>,
+        vault_state: Option<&PinnedTagsState>,
+    ) -> Result<bool, SyncError> {
+        let changed = self
+            .note_store
+            .sync_apply_pinned_tags(public_state, vault_state)
+            .map_err(|e| SyncError::new("data", e.message))?;
+        if changed {
+            self.notify_ui();
+        }
+        Ok(changed)
+    }
+
     fn now_ms(&self) -> i64 {
         Utc::now().timestamp_millis()
     }
@@ -368,7 +396,10 @@ mod tests {
         let dir = temp_dir("base");
         let store = FsSyncStore::new(dir.clone(), dir.clone());
         store.save_base("n1", "base content").await.unwrap();
-        assert_eq!(store.load_base("n1").await.unwrap().as_deref(), Some("base content"));
+        assert_eq!(
+            store.load_base("n1").await.unwrap().as_deref(),
+            Some("base content")
+        );
         store
             .save_conflict_copy("n1", "conflict content", "dev-b")
             .await
@@ -382,8 +413,14 @@ mod tests {
     async fn cleanup_removes_old_conflict_copies() {
         let dir = temp_dir("cleanup");
         let store = FsSyncStore::new(dir.clone(), dir.clone());
-        store.save_conflict_copy("n1", "old conflict", "dev-b").await.unwrap();
-        store.save_conflict_copy("n2", "another", "dev-c").await.unwrap();
+        store
+            .save_conflict_copy("n1", "old conflict", "dev-b")
+            .await
+            .unwrap();
+        store
+            .save_conflict_copy("n2", "another", "dev-c")
+            .await
+            .unwrap();
         // max_age_days=0 → 所有已存在的副本均应被清理
         let removed = store.cleanup_conflict_copies(0).await.unwrap();
         assert_eq!(removed.len(), 2);
@@ -400,29 +437,47 @@ mod tests {
         let store = FsSyncStore::new(dir.clone(), dir.clone());
 
         // 模拟用户已有笔记（状态表此时完全没有记录）。
-        store.note_store.sync_write("n-1", "# 标题\n原始内容").unwrap();
+        store
+            .note_store
+            .sync_write("n-1", "# 标题\n原始内容")
+            .unwrap();
         let state = store.load_state().await.unwrap();
         assert_eq!(state.docs.len(), 1, "已有笔记必须被登记进状态表");
         let doc = &state.docs["n-1"];
         assert_eq!(doc.rev, 1);
-        assert_eq!(doc.content_hash, crate::data::hash::content_hash("# 标题\n原始内容"));
+        assert_eq!(
+            doc.content_hash,
+            crate::data::hash::content_hash("# 标题\n原始内容")
+        );
         assert!(!doc.deleted);
         assert_eq!(store.disk_doc_ids().await.unwrap().len(), 1);
-        assert_eq!(store.load_note("n-1").await.unwrap().as_deref(), Some("# 标题\n原始内容"));
+        assert_eq!(
+            store.load_note("n-1").await.unwrap().as_deref(),
+            Some("# 标题\n原始内容")
+        );
 
         // 内容未变：重复加载不得制造虚假变更。
         let again = store.load_state().await.unwrap();
         assert_eq!(again.docs["n-1"].rev, 1, "幂等对账不应递增 rev");
 
         // 本地编辑：rev +1 且哈希刷新，diff 才能识别为待推送。
-        store.note_store.sync_write("n-1", "# 标题\n修改后").unwrap();
+        store
+            .note_store
+            .sync_write("n-1", "# 标题\n修改后")
+            .unwrap();
         let edited = store.load_state().await.unwrap();
         assert_eq!(edited.docs["n-1"].rev, 2);
-        assert_eq!(edited.docs["n-1"].content_hash, crate::data::hash::content_hash("# 标题\n修改后"));
+        assert_eq!(
+            edited.docs["n-1"].content_hash,
+            crate::data::hash::content_hash("# 标题\n修改后")
+        );
 
         // 对端新建笔记写入后，UI 侧必须能读到。
         store.save_note("n-2", "来自对端").await.unwrap();
-        assert_eq!(store.note_store.sync_read("n-2").unwrap().as_deref(), Some("来自对端"));
+        assert_eq!(
+            store.note_store.sync_read("n-2").unwrap().as_deref(),
+            Some("来自对端")
+        );
         assert_eq!(store.note_store.sync_snapshot().unwrap().len(), 2);
 
         // 删除后该文档从磁盘移除；再删掉 n-1 后磁盘集合为空。
@@ -457,7 +512,10 @@ mod tests {
             .save_note_with_meta("n-empty", "", &meta)
             .await
             .unwrap();
-        assert_eq!(store.load_note("n-empty").await.unwrap().as_deref(), Some(""));
+        assert_eq!(
+            store.load_note("n-empty").await.unwrap().as_deref(),
+            Some("")
+        );
         assert!(store.disk_doc_ids().await.unwrap().contains("n-empty"));
         let state = store.load_state().await.unwrap();
         assert!(
@@ -507,7 +565,10 @@ mod tests {
             ..meta.clone()
         };
         assert!(store_a.write_attachment(&bad_hash, &bytes).await.is_err());
-        let bad_size = AttachmentMeta { size: 1, ..meta.clone() };
+        let bad_size = AttachmentMeta {
+            size: 1,
+            ..meta.clone()
+        };
         assert!(store_a.write_attachment(&bad_size, &bytes).await.is_err());
 
         // 对端路径是不可信输入，目录穿越/非法扩展名必须拒绝。
