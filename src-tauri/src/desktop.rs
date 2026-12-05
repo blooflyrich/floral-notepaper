@@ -893,14 +893,20 @@ fn refresh_window_titles(app: &AppHandle, config: &AppConfig) -> Result<(), AppE
     let locale = locale_from_config(config);
 
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        window.set_title(locales::main_window_title(locale))?;
+        window
+            .set_title(locales::main_window_title(locale))
+            .map_err(crate::tauri_err)?;
     }
 
     for (label, window) in app.webview_windows() {
         if label.starts_with("notepad-") {
-            window.set_title(locales::notepad_window_title(locale))?;
+            window
+                .set_title(locales::notepad_window_title(locale))
+                .map_err(crate::tauri_err)?;
         } else if label.starts_with("tile-") {
-            window.set_title(locales::tile_window_title(locale))?;
+            window
+                .set_title(locales::tile_window_title(locale))
+                .map_err(crate::tauri_err)?;
         }
     }
 
@@ -1159,6 +1165,13 @@ pub fn setup_desktop(app: &mut App) -> Result<(), Box<dyn Error>> {
 }
 
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Focused(true)) {
+        if let Some(rt) = window.app_handle().try_state::<crate::sync_app::SyncRuntime>() {
+            rt.notify_foreground_or_network_resume("foreground");
+        }
+        return;
+    }
+
     if matches!(event, WindowEvent::Destroyed) {
         if let Some(note_id) = window.label().strip_prefix("tile-") {
             let _ = window
@@ -1389,10 +1402,12 @@ pub fn show_main_window(app: &AppHandle) -> Result<(), AppError> {
     let locale = configured_locale();
 
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        window.set_title(locales::main_window_title(locale))?;
-        window.unminimize()?;
-        window.show()?;
-        window.set_focus()?;
+        window
+            .set_title(locales::main_window_title(locale))
+            .map_err(crate::tauri_err)?;
+        window.unminimize().map_err(crate::tauri_err)?;
+        window.show().map_err(crate::tauri_err)?;
+        window.set_focus().map_err(crate::tauri_err)?;
         return Ok(());
     }
 
@@ -1418,9 +1433,9 @@ pub fn show_main_window(app: &AppHandle) -> Result<(), AppError> {
         },
     )?;
     if let Some(window) = app.get_webview_window(&label) {
-        window.unminimize()?;
-        window.show()?;
-        window.set_focus()?;
+        window.unminimize().map_err(crate::tauri_err)?;
+        window.show().map_err(crate::tauri_err)?;
+        window.set_focus().map_err(crate::tauri_err)?;
     }
     Ok(())
 }
@@ -1521,7 +1536,7 @@ pub fn recycle_notepad_window(app: &AppHandle, label: &str) -> Result<(), AppErr
 
     save_surface_size(&window);
 
-    window.hide()?;
+    window.hide().map_err(crate::tauri_err)?;
 
     let recycled = app
         .try_state::<NotepadPool>()
@@ -1529,7 +1544,7 @@ pub fn recycle_notepad_window(app: &AppHandle, label: &str) -> Result<(), AppErr
         .unwrap_or(false);
 
     if !recycled {
-        window.close()?;
+        window.close().map_err(crate::tauri_err)?;
     } else {
         set_webview_memory_usage_level(&window, true);
     }
@@ -1621,7 +1636,8 @@ fn prewarm_notepad(app: &AppHandle) -> Result<(), AppError> {
     .skip_taskbar(true)
     .visible(false)
     .focused(false)
-    .build()?;
+    .build()
+    .map_err(crate::tauri_err)?;
 
     // 预热窗口在池中等待期间保持低内存档位，激活时恢复 Normal
     set_webview_memory_usage_level(&window, true);
@@ -1802,7 +1818,7 @@ fn toggle_tile_window_now(
 ) -> Result<bool, AppError> {
     let label = tile_window_label(note_id);
     if let Some(window) = app.get_webview_window(&label) {
-        window.close()?;
+        window.close().map_err(crate::tauri_err)?;
         return Ok(false);
     }
 
@@ -1820,12 +1836,12 @@ fn open_or_focus_window(
     let visual_options = dynamic_window_visual_options(label);
 
     if let Some(window) = app.get_webview_window(label) {
-        window.set_title(&opts.title)?;
+        window.set_title(&opts.title).map_err(crate::tauri_err)?;
         apply_window_bounds(&window, opts.bounds)?;
-        window.set_shadow(opts.shadow)?;
-        window.unminimize()?;
-        window.show()?;
-        window.set_focus()?;
+        window.set_shadow(opts.shadow).map_err(crate::tauri_err)?;
+        window.unminimize().map_err(crate::tauri_err)?;
+        window.show().map_err(crate::tauri_err)?;
+        window.set_focus().map_err(crate::tauri_err)?;
         return Ok(label.to_string());
     }
 
@@ -1855,7 +1871,7 @@ fn open_or_focus_window(
         builder
     };
 
-    let window = builder.build()?;
+    let window = builder.build().map_err(crate::tauri_err)?;
 
     apply_window_bounds(&window, opts.bounds)?;
 
@@ -1867,8 +1883,12 @@ fn apply_window_bounds(
     bounds: Option<WindowBounds>,
 ) -> Result<(), AppError> {
     if let Some(bounds) = bounds {
-        window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
-        window.set_size(PhysicalSize::new(bounds.width, bounds.height))?;
+        window
+            .set_position(PhysicalPosition::new(bounds.x, bounds.y))
+            .map_err(crate::tauri_err)?;
+        window
+            .set_size(PhysicalSize::new(bounds.width, bounds.height))
+            .map_err(crate::tauri_err)?;
     }
 
     Ok(())

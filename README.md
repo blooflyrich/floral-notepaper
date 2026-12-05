@@ -8,16 +8,16 @@
 
 **素纸轻记 · 纯粹本地 —— 东方宣纸美学 × Apple Liquid Glass 的 Windows & Android 双端笔记**
 
-基于 Tauri 2 + React 19 + Rust + Android 原生悬浮窗构建
+基于 Rust 共享核心（`suji-core`）：Windows Tauri 2 + React 19 / Android 纯原生 Jetpack Compose + JNI 构建
 
 [立即下载 (Releases)](https://github.com/blooflyrich/suji/releases/latest) · [完整更新日志](Docs/更新日志.md) · [构建版本记录](Docs/构建版本记录.md) · [反馈问题](https://github.com/blooflyrich/suji/issues) · QQ 交流群：`1093040272`
 
 [![Release](https://img.shields.io/github/v/release/blooflyrich/suji?color=2d5a3d&label=最新版本)](https://github.com/blooflyrich/suji/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Android%20arm64-355c7d)](#下载安装)
 [![License: MIT](https://img.shields.io/badge/License-MIT-946b1e.svg)](LICENSE)
-![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)
-![React 19](https://img.shields.io/badge/React-19-3b82f6?logo=react&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-2021-1f2421?logo=rust&logoColor=white)
+![Jetpack Compose](https://img.shields.io/badge/Android-Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white)
+![Tauri v2](https://img.shields.io/badge/Desktop-Tauri%20v2-24C8D8?logo=tauri&logoColor=white)
+![Rust](https://img.shields.io/badge/Core-Rust%20suji--core-1f2421?logo=rust&logoColor=white)
 
 </div>
 
@@ -39,6 +39,7 @@
 ## 核心功能亮点
 
 ### 1. 东方古彩「印签（Tag）」系统 & 双列瀑布流卡片墙
+
 - **双源智能印签**：
   - **极简印签条**：每篇笔记标题下方一键 `+ 添加印签`，支持历史印签自动补全、新手推荐印签（复盘 / 灵感 / 待办 / 摘录 / 工作 / 日常）以及层级印签（如 `交易/早盘`、`交易/复盘`）。
   - **正文 `#标签` 自动解析**：在正文任意处输入 `#复盘`、`#交易/早盘` 即可自动提取归档，智能跳过 Markdown 标题、代码块、URL 锚点与十六进制色值，修改正文自动同步且保留手动印签。
@@ -48,6 +49,7 @@
 - **真 GPU FLIP 丝滑筛选动画**：瀑布流顶部内置横向印签筛选轨（支持单击快切、`多选`/`Ctrl+点击` 多标签交集与父标签命中子标签），切换筛选时保留卡片沿弹簧轨迹从旧列位平滑滑行至新列位，新入场卡片错峰轻柔浮现。
 
 ### 2. 双模写作、全能媒体与图片批注
+
 - **Markdown + 普通笔记双模式（支持自定义默认新建类型）**：
   - 在「应用设置 → 写作与阅读」中可自由指定全局默认新建笔记类型（Markdown 或富文本普通笔记），PC 与手机新建入口一键直达。
   - **Markdown 笔记**：支持 GFM 表格/任务列表精确水平对齐勾选动画、代码高亮、KaTeX 数学公式、实时分栏滚动同步、以及桌面端 **760px 黄金阅读版心 ↔ 铺满窗口** 一键切换。
@@ -62,19 +64,22 @@
   - 全局底部「液态玻璃录音灵动条」实时呈现呼吸红点、12 柱麦克风声波与计时器（极简两键「取消 / 完成」，录音超过 3 秒防误触保护）；
   - 全新自定义「清透宣纸语音条」通过内存 Blob URL 解码播放，彻底根治移动端预览卡在 `0:00` 的问题；瀑布流与列表卡片自动渲染竹青 `语音` 微标与声波视觉。
 
-### 3. 纯本地局域网 P2P 加密同步（Windows ↔ Android）
-- **首次 6 位配对码 + 永久无感同步**：通过 3 分钟一次性 6 位配对码完成 **ChaCha20-Poly1305 AEAD** 双向信任建立，过滤办公室同网陌生设备；配对后自动记忆信任列表，支持「家里 PC ↔ 手机 ↔ 办公室 PC」多设备自由漫游。
-- **穿透 VPN / TUN 局域网发现**：自动枚举物理局域网网卡定向子网广播 + 单播探测，即使双端开启代理 / TUN 虚拟网卡也能稳定直连发现。
-- **块级三方合并 + 全量媒体补齐**：正文采用对称幂等块级合并（并发冲突自动保留干净原文副本），标题、多级分类、印签、置顶与软删除回收站随字段级 LWW 一致同步，图片与录音附件经 SHA-256 校验断点补齐。
-- **静默同步呼吸微灯**：顶栏极简状态微灯实时呈现同步脉动，点击可查看已配对设备、上次结果或手动触发即时同步。
+### 3. 纯本地局域网 P2P 加密同步（Windows ↔ Android，v4.0.0 纯事件驱动静默同步）
 
-### 4. Android 大屏单手交互、原生悬浮速记与零残影体验
-- **大屏单手底部 Liquid Glass 交互舱、阻尼回弹 & 键盘伴随格式条**：列表页底部清透毛玻璃三件套集合「搜索 + 分类」「独立圆形快速录音」「分离式竹青 `+` 新建」，瀑布流顶/底部具备苹果级纯 GPU 对数阻尼回弹手感；编辑页顶部精简为单行 48px 导航栏，弹出软键盘时于键盘上沿浮现横向快捷格式条（`☑ 待办`、录音、插图前置黄金位）。
-- **极简磨砂悬浮球、悬浮快速录音与无弹窗截屏（v3.2.1）**：在任意 App 上层一键展开克制雅致的磨砂石英 / 烟墨玻璃悬浮球（中性接触影 + 1dp 细光圈 + 自动同步当前纸色/莫奈主色）与配套快捷菜单（悬浮速记 / 快速录音 / 截图速记 / 全屏素记），支持原地悬浮录音静默入库、Android 11+ 无弹窗无障碍截屏与悬浮涂鸦标注，拖入底部靶区可临时隐藏。
-- **0ms 无阻塞冷启动 & 首开即滑预热（v3.2.1）**：系统开屏直出首帧无阻塞衔接、非瀑布流目录树首帧即按移动端折叠态初始化（告别闪现残影）；非首屏重型组件错峰加载，设置/关于页离屏常驻预热且延迟释放背景层，首次点开与后续点开同样 0ms GPU 顺滑；移动端跟手左滑退出支持顶栏 1:1 交叉淡化，误点空白新建笔记离开时自动静默清理。
-- **全场景原生级手势交互**：Markdown 预览支持单指跟手 GPU 滑出返回，**回收站 / 设置 / 关于 / 分类浏览**全子页均支持 1:1 跟手左滑返回，普通笔记与编辑模式支持**双指平行左/右滑返回**，双指捏合则精确分离为**图上直开灯箱 / 正文对称阻尼字号缩放（`11–28px`）**；完整适配物理返回键逐层弹栈。
+- **首次 6 位配对码 + 永久无感同步**：通过 3 分钟一次性 6 位配对码完成 **ChaCha20-Poly1305 AEAD** 双向信任建立，过滤办公室同网陌生设备；配对后自动记忆信任列表，支持「家里 PC ↔ 手机 ↔ 办公室 PC」多设备自由漫游。
+- **纯事件驱动静默调度**：取消高频死循环后台轮询，依赖 TCP 17321 被动秒收、编辑防抖推送、冷启动单次对账以及前台切回 / Wi-Fi 恢复静默补同步（正常一致零日志刷屏、不闪灯），并内置可选「每 5 分钟低频兜底」应对单向防火墙环境。
+- **穿透 VPN / TUN 局域网发现**：自动枚举物理局域网网卡定向子网广播 + 单播探测，即使双端开启代理 / TUN 虚拟网卡也能稳定直连发现。
+- **块级三方合并 + 全量媒体补齐**：正文采用对称幂等块级合并（并发冲突自动保留干净原文副本），标题、多级分类、印签、置顶、隐私状态与软删除回收站随字段级 LWW 一致同步，图片与录音附件经 SHA-256 校验断点补齐。
+
+### 4. Android 纯原生 Jetpack Compose、原生悬浮速记与 120Hz 零掉帧体验（v4.0.0）
+
+- **纯原生架构与 60% 极致瘦身**：v4.0.0 彻底移除 Android WebView，基于 **Jetpack Compose + Kotlin 2.1 + Rust JNI（`suji-core` / `suji-android`）** 全面重铸，安装包由 `51.1 MB` 锐减至 **`20.63 MB`**，冷启动 `130ms` 淡入直达瀑布流。
+- **双引擎原生编辑器与中文 IME 护航**：Markdown 源码/实时预览（CommonMark + JLaTeXMath 离线公式 + 编辑切预览块级光标锚点 + 首图宽高比预热 + 120fps 吸顶/吸底图片缩放条）与纯原生块级普通笔记编辑器（完整保留每块 IME `composition`、`Enter` 拆块与行首退格合并、支持 `<ol>`/`<a>` 与 PC 端无损互通）。
+- **大屏单手交互舱、防误触设置与 120Hz 零重组侧滑**：底部 Liquid Glass 三件套随键盘帧同步上浮；常驻公开主页 + 独立暗匣双层叠放（左/右滑落锁实时透出普通主页）；设置页采用 6 大可折叠状态卡 + 滑块方向仲裁 + 开关右侧触区隔离 + `150ms` 滚停防误触保护；567×3 真实三语零闪屏瞬切。
+- **极简磨砂悬浮球、原地录音与统一截图标注工作台**：任意 App 上层展开悬浮速记 / 原地 AAC 录音 / 无障碍静默截屏 / 全屏素记；悬浮球截图直连与笔记内 100% 共享的 9 工具 Compose 涂鸦标注工作台（画笔/荧光笔/箭头/矩形/椭圆/底色文字/序号 `①②③`/马赛克/90° 旋转/裁剪/原地恢复原图），且原图备份随入库保留。
 
 ### 5. 东方宣纸美学、长图海报与桌面效率工具
+
 - **5 套精选东方纸色 + 「彩笺莫奈」动态纸色 + 4 层光学凸面液态玻璃折射（v3.1.1）**：**宣纸**（暖白竹青）、**霜白**（天青月白）、**竹露**（浅青护眼）、**暖羊皮**（夜读暖暗）、**松烟墨**（深邃暗黑），以及第 6 套 **「莫奈（随壁纸日夜）」** 动态纸色（提取 Android 12+ Material You / Windows DWM 主题色经东方低饱和矿物护栏柔化，全端联动悬浮窗与桌面磁贴）；开启液态玻璃质感后，瀑布流卡片完整呈现 4 层光学凸面与底缘棱镜折射光晕（含图卡片提取封面主色，无图卡片按印签矿物色或主题莫奈色微偏折射）。
 - **私密防窥与「暗匣」空间（v3.1.0）**：支持**防窥隐藏**（列表与搜索隐藏正文摘要与封面图，防旁人余光窥屏）与**私密暗匣**（从常规列表、分类、印签、搜索与悬浮球中彻底隐身）；支持**移动端瀑布流深拉暗门 / 长按或双击左上角「素记」印徽 / `Ctrl+Shift+L` / 可选顶栏微锁**多入口开启，移动端优先指纹/面容解锁并配独立 4–6 位 PIN 兜底，Android 暗匣与防窥笔记自动开启 `FLAG_SECURE` 防截屏且切后台瞬间自动落锁，隐私级别随局域网同步跨端一致。
 - **东方通栏宣纸「素记长图」（v3.2.0）**：纯本地 `1500px` 视网膜级通栏一体化宣纸高清长图渲染（无割裂外衬边、内嵌极细书笺框线与四角轻雅印标），内置宣纸肌理、思源宋体排版与笔记印签胶囊，支持**自定义底部落款、朱砂/主题小印章与整页斜向平铺防盗水印**，实时切换 6 套东方纸色（含壁纸莫奈取色）；PC 一键复制直贴微信/QQ 或保存 PNG，Android 拆分 **「保存到相册」**（MediaStore 免权限直存 `Pictures/素记/`）与 **「分享」** 双按钮。
@@ -84,8 +89,8 @@
 
 ## 界面预览
 
-| 主窗口与双栏编辑 | 快捷便签小窗 | 桌面磁贴钉屏 |
-| :---: | :---: | :---: |
+|             主窗口与双栏编辑              |                 快捷便签小窗                  |                桌面磁贴钉屏                 |
+| :---------------------------------------: | :-------------------------------------------: | :-----------------------------------------: |
 | ![主窗口截图](Docs/images/主窗口截图.png) | ![小窗多开示例](Docs/images/小窗多开示例.gif) | ![桌面磁贴示例](Docs/images/AI绘画截图.png) |
 
 ---
@@ -94,18 +99,20 @@
 
 前往 [GitHub Releases 最新版本](https://github.com/blooflyrich/suji/releases/latest) 获取对应安装包：
 
-| 平台 | 产物文件 | 说明 |
-| --- | --- | --- |
-| **Windows x64（推荐）** | `suji-desktop-v3.2.2-x64-setup.exe` | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则 |
-| **Windows x64 便携版** | `suji-desktop-v3.2.2-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」） |
-| **Android arm64** | `suji-mobile-v3.2.2-arm64.apk` | 独立新包名 `com.suji.notes`，可与旧版「花笺」和平共存，便于无损迁移后卸载旧版 |
+| 平台                    | 产物文件                               | 说明                                                                                                |
+| ----------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **Windows x64（推荐）** | `suji-desktop-v4.0.0-x64-setup.exe`    | NSIS 安装程序，安装时自动放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则                  |
+| **Windows x64 便携版**  | `suji-desktop-v4.0.0-x64-portable.exe` | 单文件绿色版，免安装双击即用（首次开启局域网同步时请在系统防火墙弹窗点「允许」）                    |
+| **Android arm64**       | `suji-mobile-v4.0.0-arm64.apk`         | 纯原生 Jetpack Compose + Rust JNI（`com.suji.notes`，约 `20.6 MB`，支持从 `v3.x` 原地覆盖无损升级） |
 
 ### 从旧版「花笺」零丢失迁移至「素记 v3.0.0」（3 步完成）
+
 1. **电脑端**：安装并打开「素记 v3.0.0」，进入「设置 → 数据目录」指向原 `花笺` 笔记目录（或将旧目录内笔记复制至新目录），所有笔记、分类、印签、图片与录音即刻原样呈现；
 2. **手机端**：直接安装 `suji-mobile-v3.0.0-arm64.apk`（与旧版花笺并存不覆盖），在「设置 → 局域网同步」与电脑端配对一次，3 秒自动把全部笔记与媒体完整同步至素记；
 3. 核对两端笔记数量与媒体完整无误后，即可安心卸载旧版「花笺」。
 
 ### 局域网双端配对（3 步完成）
+
 1. 确保电脑与手机处于同一局域网 Wi-Fi，并在两端「设置 → 局域网同步」中开启同步；
 2. 在任意一端点击 **「生成 6 位配对码」**，在另一端输入该配对码完成首次信任配对；
 3. 配对成功后即可永久自动无感同步，无需再次输入配对码。
@@ -114,29 +121,30 @@
 
 ## 常用快捷键（桌面端）
 
-| 快捷键 | 功能 |
-| --- | --- |
-| `Ctrl + K` | 打开全局全文快搜与命令面板（键入 `#标签` 搜印签，键入 `>` 执行指令） |
-| `Ctrl + Shift + L` | 快速开启 / 立即落锁私密暗匣（亦支持双击左上角「素记」印徽） |
-| `Ctrl + Space` | 全局呼出快捷便签小窗（可在设置中自定义） |
-| `Ctrl + S` | 立即保存当前笔记 |
-| `/`（编辑器行首或空格后） | 呼出斜杠快捷插入菜单（图片 / 录音 / 待办 / 表格 / 公式 / 分割线等） |
+| 快捷键                              | 功能                                                                                         |
+| ----------------------------------- | -------------------------------------------------------------------------------------------- |
+| `Ctrl + K`                          | 打开全局全文快搜与命令面板（键入 `#标签` 搜印签，键入 `>` 执行指令）                         |
+| `Ctrl + Shift + L`                  | 快速开启 / 立即落锁私密暗匣（亦支持双击左上角「素记」印徽）                                  |
+| `Ctrl + Space`                      | 全局呼出快捷便签小窗（可在设置中自定义）                                                     |
+| `Ctrl + S`                          | 立即保存当前笔记                                                                             |
+| `/`（编辑器行首或空格后）           | 呼出斜杠快捷插入菜单（图片 / 录音 / 待办 / 表格 / 公式 / 分割线等）                          |
 | `V / B / H / A / R / O / T / N / M` | 图片标注画布快捷切换工具（选择 / 画笔 / 荧光笔 / 箭头 / 矩形 / 椭圆 / 文字 / 序号 / 马赛克） |
 
 ---
 
 ## 技术栈与项目结构
 
-- **前端**：React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Konva（图片标注） + KaTeX + Shiki + i18next
-- **后端核心**：Rust（Tauri v2）本地文件存储、全文检索引擎、ChaCha20-Poly1305 局域网同步协议、纯 Rust ZIP 备份写入器
-- **Android 原生层**：Kotlin 原生悬浮球与悬浮速记窗（`FloatingBubbleService`）、媒体投影单帧截屏服务（`ScreenCaptureService`）、原生帧挡板与物理返回键路由（`MainActivity`）
+- **共享核心（Rust Workspace）**：`src-tauri/crates/suji-core`（本地文件存储、全文检索、块级三方合并、ChaCha20-Poly1305 纯事件驱动局域网同步、标准 ZIP 备份）与 `src-tauri/crates/suji-android`（53 个 JNI 原生桥接）
+- **桌面端（Windows / macOS / Linux）**：Tauri v2 + React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Konva + KaTeX + i18next
+- **Android 纯原生端（`android-native/`）**：Kotlin 2.1 + Jetpack Compose + Coil 3 + Telephoto + Haze + CommonMark + JLaTeXMath，并集成原生悬浮球与悬浮速记窗（`FloatingBubbleService`）、媒体投影/无障碍截屏服务（`ScreenCaptureService` / `FloralAccessibilityService`）与统一暗室标注宿主（`FloatingImageAnnotatorActivity`）
 
 ```text
 floral-notepaper/
-├── src/                        # React 前端（主窗口、瀑布流卡片墙、东方印签系统、图片编辑器、长图渲染器等）
-├── src-tauri/                  # Rust 核心（笔记存储、多级分类、回收站、局域网加密同步、附件与备份）
-├── scripts/                    # 版本同步、命令契约校验、Android 权限/主题与 Kotlin 补丁脚本
-└── Docs/                       # 更新日志、构建版本记录与截图资源
+├── android-native/             # Android 纯原生 Jetpack Compose 工程（首页/瀑布流/双引擎编辑器/语音/灯箱/标注/长图/设置/暗匣）
+├── src/                        # 桌面端 React 前端与三语国际化基准源（src/locales/{zh-CN,zh-HK,en-US}）
+├── src-tauri/                  # Rust Workspace（桌面 Tauri 宿主 + crates/suji-core 共享核心 + crates/suji-android JNI 桥）
+├── scripts/                    # 版本同步、三语 XML 生成、命令契约校验、Android/Windows 本地构建脚本
+└── Docs/                       # 更新日志、构建版本记录、开发工程铁律（DEV_NOTES）与 Release Notes
 ```
 
 ---
@@ -144,7 +152,9 @@ floral-notepaper/
 ## 从源码构建
 
 ### 环境要求
+
 - Node.js 20+ & npm
+- Python 3.10+（用于同步 Android 三语资源 `scripts/sync-android-locales.py`）
 - Rust Stable Toolchain（Windows 桌面端需 MSVC + WebView2；Android 端另需 `aarch64-linux-android` target、Android SDK/NDK 27 与 JDK 17+）
 
 ### 常用命令
@@ -156,11 +166,17 @@ npm install
 # 启动桌面端开发模式
 npm run tauri dev
 
-# 运行全量静态检查、单测与双端命令契约校验
+# 运行全量静态检查、前端单测、命令契约与 Rust 工作区测试
 npx tsc --noEmit
-npx vitest run
+npm test
 npm run lint
 npm run check:commands
+cargo test --manifest-path src-tauri/Cargo.toml --workspace
+
+# 同步三语资源并运行 Android 纯原生 JVM 单测 / 构建 Release APK（Windows PowerShell）
+python scripts/sync-android-locales.py
+powershell -ExecutionPolicy Bypass -File scripts/build-android-native.ps1 -Mode test
+powershell -ExecutionPolicy Bypass -File scripts/build-android-native.ps1 -Mode release
 
 # 构建桌面端生产安装包
 npm run build

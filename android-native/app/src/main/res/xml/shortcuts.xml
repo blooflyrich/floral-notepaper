@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_voice"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="com.suji.notes.ACTION_QUICK_VOICE"
+            android:targetPackage="com.suji.notes"
+            android:targetClass="com.suji.notes.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_new_note"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_note"
+        android:shortcutShortLabel="@string/shortcut_note_short"
+        android:shortcutLongLabel="@string/shortcut_note_long">
+        <intent
+            android:action="com.suji.notes.ACTION_QUICK_NEW_NOTE"
+            android:targetPackage="com.suji.notes"
+            android:targetClass="com.suji.notes.MainActivity" />
+    </shortcut>
+</shortcuts>

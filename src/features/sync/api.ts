@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 export interface SyncSettings {
   enabled: boolean;
   debounceMs: number;
+  /** 低频兜底轮询间隔（秒）：0 表示关闭（默认，纯事件驱动）；300 表示每 5 分钟兜底。 */
+  fallbackPollSecs?: number;
   pairCode?: string | null;
 }
 
@@ -83,6 +85,14 @@ export function setSyncEnabled(enabled: boolean): Promise<void> {
 
 export function setSyncDebounce(ms: number): Promise<void> {
   return invoke("sync_set_debounce", { ms });
+}
+
+export function setSyncFallbackPoll(secs: number): Promise<number> {
+  return invoke<number>("sync_set_fallback_poll", { secs });
+}
+
+export function notifySyncResume(reason = "foreground"): Promise<boolean> {
+  return invoke<boolean>("sync_notify_resume", { reason });
 }
 
 export function triggerSync(): Promise<SyncResult> {

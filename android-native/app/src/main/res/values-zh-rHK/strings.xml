@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android system/manifest strings (zh-HK) synced by scripts/sync-android-locales.py -->
+<resources>
+    <string name="app_name">素記</string>
+    <string name="shortcut_voice_short">快速錄音</string>
+    <string name="shortcut_voice_long">開始快速語音筆記</string>
+    <string name="shortcut_note_short">新增筆記</string>
+    <string name="shortcut_note_long">新增一篇素記筆記</string>
+    <string name="accessibility_service_label">素記快捷截圖</string>
+    <string name="floral_accessibility_desc">用於素記懸浮球一鍵靜默截圖（無需每次彈出系統錄屏確認框），不收集或上傳任何螢幕資訊。</string>
+</resources>

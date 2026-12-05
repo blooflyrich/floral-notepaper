@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.suji" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/paper_dark</item>
+        <item name="android:colorBackground">@color/paper_dark</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.suji.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/paper_dark</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_suji_splash</item>
+        <item name="postSplashScreenTheme">@style/Theme.suji</item>
+    </style>
+</resources>
