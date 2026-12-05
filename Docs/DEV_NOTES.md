@@ -341,3 +341,27 @@ Stage 2 主干功能落地后，通过真机逐屏走查暴露出 12 处「逻�
     - 悬浮球截图/选图编辑必须通过独立 `taskAffinity` 且 `excludeFromRecents="true"` 的暗室宿主 `FloatingImageAnnotatorActivity` 直接复用 `StandaloneImageAnnotatorStudio`（与笔记内 `ImageAnnotatorOverlay` 100% 共享画布/工具/导出代码，严禁维护两套独立画板），并经 `imageOriginals` 映射在速记入库时一并写入 `attachments/originals/` 备份，保证入库后仍可原地「恢复原图」；
     - 纵向滚动设置页内的滑条（`SettingsLinearTrackSlider`）严禁在 `ACTION_DOWN` 直接 `consume()` 跳值或对裸轻点跳值，必须使用 `awaitFirstDown(requireUnconsumed = true)` + 方向仲裁（仅当 `|dx| >= |dy| * 1.5` 且达 `<= 7.5dp` 阈值时才锁定消费，既即时让位给 `verticalScroll` 又早于 `SujiSwipeBackContainer` 12dp 阈值阻断误滑返）；同步叠加 **6 大分组可折叠状态卡**、**`SettingsToggleRow` 开关触区右侧隔离（左侧留出安全滚动通道）** 与 **`LocalSujiClickGuard` 150ms 滚停惯性防误触**；
     - 编辑器标签条 `editing` 必须提升至 `EditorOverlayFlags.tagEditing` 作为单一事实源（绝不在子组件内私有化并用 `LaunchedEffect` 延迟回传）：在画布根层用 `PointerEventPass.Initial` 非消费监听外部点击（抬手瞬间在 `Main` 通道前收起避免按下塌缩错位光标）与拖动/滚动自动收回，并在标题/正文 `onFocusChanged(true)` 同步复位；同时 `EditorImagePasteScope` 的 `InterceptPlatformTextInput` 对可编辑正文恒常启用（仅 `OnReceiveContentListener` 按 `!tagEditing` 门控），彻底杜绝打开标签后切回正文导致 IME 格式工具栏消失与剪贴板贴图失效。
+
+---
+
+## 2026-12-05 · v4.0.0 正式发布、双端安全出包与日常维护复盘
+
+### 一、发布期踩坑记录
+
+1. **桌面 `tauri.conf.json` `beforeBuildCommand` 误杀用户运行中进程 + Windows PowerShell 5.1 `--config` 吞引号**：
+   - `tauri.conf.json` 的 `beforeBuildCommand` 包含 `taskkill /F /IM suji.exe`，在开发者/用户电脑正开着素记使用时直接跑 `npm run tauri build` 会强行关闭当前应用；同时在 Windows PowerShell 5.1 中给 `npx tauri bundle --config '{...}'` 传内联 JSON 字符串会被吞掉双引号导致 JSON 解析报错。
+   - _做法_：先 `npm run build` 更新 `dist/`，再 touch `src-tauri/build.rs` 并运行 `cargo build --release --bin suji --features custom-protocol`，最后将 `{"build":{"beforeBuildCommand":""},"bundle":{"useLocalToolsDir":true}}` 写入独立临时 JSON 文件并通过 `--config <file>` 传给 `npx tauri bundle --bundles nsis --no-sign`，全程零干扰用户正在使用的桌面端。
+2. **`lint-staged` 调用 `cargo fmt --manifest-path ... -- <file>` 的全工作区格式化副作用**：
+   - 只要暂存了任意 `.rs` 文件，`.husky/pre-commit` 会触发 `cargo fmt --manifest-path src-tauri/Cargo.toml -- <staged>`；在 Rust 中 `cargo fmt` 忽略位置文件参数而直接格式化整个 workspace，导致工作区多出大量未修改 `.rs` 文件的未暂存格式化 diff；且本机终端必须把 `RUSTUP_HOME`、`CARGO_HOME` 与工具链 `bin` 放进 `PATH` 才能正常执行 pre-commit 钩子。
+3. **历史 `sync_e2e.rs` 集成测试夹具陈旧与 CI 挂死隐患**：
+   - `e2e_auto_trusts_unknown_peer_without_pair_code` 仍停留在 v1.2.6 无条件自动配对假设，在 v1.4.0 白名单拦截后因主动端零建连导致轮询通道死循环挂死；5 项 `e2e_real_fs_*` 用例向 `serve_incoming` 硬编码传入 `"dev-a"`，与 `FsSyncStore` 自动生成的真实 UUID 握手错配触发 20s 超时。现已改为从 `load_state().device_id` 读取真实设备 ID、在测试等待循环检测 `a_task.is_finished()` 防挂死，并升级为 6 位配对码白名单端到端回归（14/14 用例 0.14s 全绿）。
+
+### 二、新增硬性工程约束规则（第 35–36 条，v4.0.x 后续维护必守）
+
+35. **双端安全出包、版本一键同步与升级签名指纹铁律**：
+    - 全仓版本号（`package.json`、`src-tauri/tauri.conf.json`、3 个 `Cargo.toml`、`android-native/app/build.gradle.kts` 共 6 处）一律通过 `node scripts/set-version.mjs <ver>` 幂等同步，严禁手工漏改；
+    - Windows 本地打包前先检查 `Get-Process -Name 'suji','素记'`，若本机正在运行桌面素记，严禁直接跑带 `taskkill` 的 `npm run tauri build`，必须走 `npm run build` → touch `src-tauri/build.rs` → `cargo build --release --bin suji --features custom-protocol` → `npx tauri bundle --bundles nsis --no-sign --config <独立 JSON 文件>`（严禁在 Windows PowerShell 5.1 内联 JSON 传参给 `--config`）；
+    - Android `com.suji.notes` 在 `v3.0.0–v4.0.0` 沿用固定升级签名证书（SHA-256 `5c60e8f7…`）以支持老用户原地覆盖无损升级；若未来启用 `SUJI_KEYSTORE_*` / `android-native/keystore.properties` 切换全新正式 Release Keystore，属于破坏覆盖安装兼容性的签名变更，必须提前在更新说明中指引用户先同步/备份后再卸载重装，并严禁将 `*.jks`/`*.keystore`/`keystore.properties` 提交入库。
+36. **全工作区回归门禁与 `lint-staged` 提交洁净铁律**：
+    - 凡触碰 Rust 核心、同步协议、配对或桌面后端，提交前必须跑通 `cargo test --manifest-path src-tauri/Cargo.toml --workspace`（覆盖 `suji-core` + 桌面 `suji` + `sync_e2e` 全量测试，不得只跑 `-p suji-core`），且 `sync_e2e` 等待通道循环必须检测任务提前退出防 CI 挂死；
+    - 涉及 `.rs` 文件提交时须先配置 `RUSTUP_HOME`/`CARGO_HOME` 入 `PATH` 以正常走通 `.husky/pre-commit`，并在提交后立即执行 `git status` 核查，若 `cargo fmt` 附带修改了未暂存的无关 `.rs` 文件须及时 `git checkout -- <path>` 还原保持工作区洁净；发布 GitHub Release 统一使用 `E:\toolchain\gh\bin\gh.exe` 并核对 `Latest` 标记及全部附件字节大小。
