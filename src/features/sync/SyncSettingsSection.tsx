@@ -17,6 +17,7 @@ import {
   setDeviceName,
   setSyncDebounce,
   setSyncEnabled,
+  setSyncFallbackPoll,
   triggerSync,
   untrustDevice,
   type DiagEntry,
@@ -174,6 +175,15 @@ export function SyncSettingsSection({ active = true }: { active?: boolean }) {
     try {
       await setSyncDebounce(ms);
       setSettings((s) => (s ? { ...s, debounceMs: ms } : s));
+    } catch (e) {
+      setNotice(`${tr("sync.setFailed", "设置失败")}: ${String(e)}`);
+    }
+  };
+
+  const changeFallbackPoll = async (secs: number) => {
+    try {
+      const applied = await setSyncFallbackPoll(secs);
+      setSettings((s) => (s ? { ...s, fallbackPollSecs: applied } : s));
     } catch (e) {
       setNotice(`${tr("sync.setFailed", "设置失败")}: ${String(e)}`);
     }
@@ -342,7 +352,8 @@ export function SyncSettingsSection({ active = true }: { active?: boolean }) {
 
       <div className="rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2.5 py-2 space-y-1.5">
         <p className="text-[10px] leading-relaxed text-ink-soft">
-          首次添加新设备用 6 位配对码校验一次，陌生设备不会误连；配对后同 WiFi 下永久无缝自动同步（纯本地，不经过云）。
+          首次添加新设备用 6 位配对码校验一次，陌生设备不会误连；配对后同 WiFi
+          下永久无缝自动同步（纯本地，不经过云）。
         </p>
         <div className="flex items-center justify-between gap-2">
           <span className="text-[10px] text-ink-faint shrink-0">
@@ -630,14 +641,13 @@ export function SyncSettingsSection({ active = true }: { active?: boolean }) {
         onClick={() => void doTrigger()}
         className="w-full h-8 rounded-lg border border-bamboo/50 text-[11px] text-bamboo hover:bg-bamboo-mist/60 disabled:opacity-50 cursor-pointer"
       >
-        {busy === "trigger"
-          ? tr("sync.syncing", "正在同步…")
-          : tr("sync.syncNow", "立即同步")}
+        {busy === "trigger" ? tr("sync.syncing", "正在同步…") : tr("sync.syncNow", "立即同步")}
       </button>
 
       {/* 去抖项仅桌面展示以保持移动端精简；诊断日志与诊断报告两端都保留，
           排障时用户需要在 App 内直接查看日志或复制报告。 */}
       {!capabilities.mobile && (
+        <div className="space-y-2">
           <div className="flex items-center gap-2">
             <label className="text-[10px] text-ink-faint shrink-0">
               {tr("sync.debounce", "变更后去抖(ms)")}
@@ -654,78 +664,116 @@ export function SyncSettingsSection({ active = true }: { active?: boolean }) {
               {tr("sync.debounceHint", "笔记改动后延迟触发同步")}
             </span>
           </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] text-ink-faint shrink-0">
+                {tr("sync.fallbackPoll", "低频兜底同步")}
+              </span>
+              <div className="flex items-center gap-1">
+                {[
+                  { secs: 0, label: tr("sync.fallbackOff", "关闭（推荐）") },
+                  { secs: 300, label: tr("sync.fallbackFiveMin", "每 5 分钟") },
+                ].map((opt) => {
+                  const activeOpt =
+                    opt.secs === 0
+                      ? (settings?.fallbackPollSecs ?? 0) === 0
+                      : (settings?.fallbackPollSecs ?? 0) > 0;
+                  return (
+                    <button
+                      key={opt.secs}
+                      type="button"
+                      onClick={() => void changeFallbackPoll(opt.secs)}
+                      className={`px-2 h-6 rounded-md text-[10px] transition-colors cursor-pointer whitespace-nowrap ${
+                        activeOpt
+                          ? "bg-bamboo text-cloud"
+                          : "border border-paper-deep/45 text-ink-soft hover:border-bamboo/50"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <p className="text-[10px] leading-relaxed text-ink-ghost">
+              {tr(
+                "sync.fallbackHint",
+                "默认纯事件驱动（编辑即推、切回前台/WiFi 重连补同步，省电且静默）；仅单向防火墙阻断推送时开启 5 分钟兜底。",
+              )}
+            </p>
+          </div>
+        </div>
       )}
 
-          <button
-            type="button"
-            onClick={toggleLogs}
-            className="text-[10px] text-ink-faint hover:text-bamboo cursor-pointer"
-          >
-            {showLogs
-              ? tr("sync.hideLogs", "收起诊断日志")
-              : tr("sync.showLogs", "查看诊断日志")}
-          </button>
+      <button
+        type="button"
+        onClick={toggleLogs}
+        className="text-[10px] text-ink-faint hover:text-bamboo cursor-pointer"
+      >
+        {showLogs ? tr("sync.hideLogs", "收起诊断日志") : tr("sync.showLogs", "查看诊断日志")}
+      </button>
 
-          {showLogs && (
-            <div className="max-h-56 overflow-auto rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2 py-1.5 space-y-0.5">
-              {logs.length === 0 ? (
-                <p className="text-[10px] text-ink-ghost">
-                  {tr("sync.noLogs", "暂无日志，触发一轮同步后查看")}
-                </p>
-              ) : (
-                logs.map((entry, i) => (
-                  <div key={`${entry.at}-${i}`} className="text-[10px] font-mono leading-relaxed">
-                    <span className="text-ink-ghost">{entry.at} </span>
-                    <span
-                      className={
-                        entry.level === "error"
-                          ? "text-red-400"
-                          : entry.level === "warn"
-                            ? "text-amber-500"
-                            : "text-ink-soft"
-                      }
-                    >
-                      [{entry.phase}] {entry.message}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
+      {showLogs && (
+        <div className="max-h-56 overflow-auto rounded-lg border border-paper-deep/35 bg-paper-warm/40 px-2 py-1.5 space-y-0.5">
+          {logs.length === 0 ? (
+            <p className="text-[10px] text-ink-ghost">
+              {tr("sync.noLogs", "暂无日志，触发一轮同步后查看")}
+            </p>
+          ) : (
+            logs.map((entry, i) => (
+              <div key={`${entry.at}-${i}`} className="text-[10px] font-mono leading-relaxed">
+                <span className="text-ink-ghost">{entry.at} </span>
+                <span
+                  className={
+                    entry.level === "error"
+                      ? "text-red-400"
+                      : entry.level === "warn"
+                        ? "text-amber-500"
+                        : "text-ink-soft"
+                  }
+                >
+                  [{entry.phase}] {entry.message}
+                </span>
+              </div>
+            ))
           )}
+        </div>
+      )}
 
-          <div className="pt-1 border-t border-paper-deep/20">
+      <div className="pt-1 border-t border-paper-deep/20">
+        <button
+          type="button"
+          disabled={busy !== ""}
+          onClick={() => void doExportReport()}
+          className="text-[10px] text-ink-faint hover:text-bamboo cursor-pointer disabled:opacity-50"
+        >
+          {tr("sync.exportReport", "生成诊断报告（反馈问题时发这段文本）")}
+        </button>
+      </div>
+
+      {showReport && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] text-ink-ghost">
+              {tr("sync.reportHint", "长按或点下方按钮全选复制，发给开发者即可")}
+            </span>
             <button
               type="button"
-              disabled={busy !== ""}
-              onClick={() => void doExportReport()}
-              className="text-[10px] text-ink-faint hover:text-bamboo cursor-pointer disabled:opacity-50"
+              onClick={selectAllReport}
+              className="text-[10px] text-bamboo hover:underline cursor-pointer"
             >
-              {tr("sync.exportReport", "生成诊断报告（反馈问题时发这段文本）")}
+              {tr("sync.selectAll", "全选")}
             </button>
           </div>
-
-          {showReport && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] text-ink-ghost">
-                  {tr("sync.reportHint", "长按或点下方按钮全选复制，发给开发者即可")}
-                </span>
-                <button
-                  type="button"
-                  onClick={selectAllReport}
-                  className="text-[10px] text-bamboo hover:underline cursor-pointer"
-                >
-                  {tr("sync.selectAll", "全选")}
-                </button>
-              </div>
-              <textarea
-                id="diagnostics-report-text"
-                readOnly
-                value={report}
-                className="w-full h-44 rounded-lg border border-paper-deep/35 bg-paper-warm/50 px-2 py-1.5 text-[9px] font-mono leading-relaxed text-ink-soft outline-none resize-y select-all"
-              />
-            </div>
-          )}
+          <textarea
+            id="diagnostics-report-text"
+            readOnly
+            value={report}
+            className="w-full h-44 rounded-lg border border-paper-deep/35 bg-paper-warm/50 px-2 py-1.5 text-[9px] font-mono leading-relaxed text-ink-soft outline-none resize-y select-all"
+          />
+        </div>
+      )}
       {notice && <p className="text-[10px] text-ink-faint px-0.5">{notice}</p>}
     </section>
   );

@@ -2,7 +2,12 @@ param(
     [ValidateSet("debug", "release", "test")]
     [string]$Mode = "release",
     [switch]$SkipRust,
-    [string]$BuildDir = "E:\suji-android-build"
+    [switch]$RerunTests,
+    [string]$BuildDir = "E:\suji-android-build",
+    [string]$KeystoreFile = "",
+    [string]$KeystorePassword = "",
+    [string]$KeyAlias = "",
+    [string]$KeyPassword = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +20,11 @@ $env:ANDROID_HOME = "E:\Android"
 $env:ANDROID_NDK_HOME = "E:\Android\ndk\27.0.12077973"
 $env:GRADLE_USER_HOME = "E:\toolchain\gradle-home"
 $env:PATH = "$env:JAVA_HOME\bin;E:\toolchain\cargo-home\bin;E:\toolchain\rustup-home\toolchains\stable-x86_64-pc-windows-msvc\bin;$env:PATH"
+
+if (-not [string]::IsNullOrWhiteSpace($KeystoreFile)) { $env:SUJI_KEYSTORE_FILE = (Resolve-Path $KeystoreFile).Path }
+if (-not [string]::IsNullOrWhiteSpace($KeystorePassword)) { $env:SUJI_KEYSTORE_PASSWORD = $KeystorePassword }
+if (-not [string]::IsNullOrWhiteSpace($KeyAlias)) { $env:SUJI_KEY_ALIAS = $KeyAlias }
+if (-not [string]::IsNullOrWhiteSpace($KeyPassword)) { $env:SUJI_KEY_PASSWORD = $KeyPassword }
 
 $soSrc = Join-Path $repoRoot "src-tauri\target\aarch64-linux-android\release\libsuji_android.so"
 if (-not $SkipRust -and $Mode -ne "test") {
@@ -63,7 +73,11 @@ try {
         "release" { ":app:assembleRelease" }
         "test" { ":app:testDebugUnitTest" }
     }
-    & .\gradlew.bat $task --console=plain
+    $gradleArgs = @($task, "--console=plain")
+    if ($Mode -eq "test" -and $RerunTests) {
+        $gradleArgs += "--rerun-tasks"
+    }
+    & .\gradlew.bat @gradleArgs
     if ($LASTEXITCODE -ne 0) { throw "Gradle $task failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location
@@ -72,7 +86,15 @@ try {
 if ($Mode -eq "release") {
     $apk = Join-Path $BuildDir "app\build\outputs\apk\release\app-release.apk"
     if (Test-Path $apk) {
-        Write-Host "APK_READY: $apk ($([math]::Round((Get-Item $apk).Length / 1MB, 2)) MB)" -ForegroundColor Green
+        $item = Get-Item $apk
+        $sha = (Get-FileHash -Path $apk -Algorithm SHA256).Hash
+        Write-Host "APK_READY: $apk ($([math]::Round($item.Length / 1MB, 2)) MB, $($item.Length) bytes)" -ForegroundColor Green
+        Write-Host "APK_SHA256: $sha" -ForegroundColor Green
+        $apksigner = Get-ChildItem -Path "$env:ANDROID_HOME\build-tools" -Recurse -Filter "apksigner.bat" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+        if ($apksigner) {
+            & $apksigner.FullName verify --print-certs $apk
+            if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed ($LASTEXITCODE)" }
+        }
     }
 } elseif ($Mode -eq "debug") {
     $apk = Join-Path $BuildDir "app\build\outputs\apk\debug\app-debug.apk"

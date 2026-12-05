@@ -1,9 +1,41 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+// 支持正式发布签名配置（优先读取环境变量 SUJI_KEYSTORE_*，其次读取本地未入库的 keystore.properties）。
+// 未配置时自动回退至与 v3.0.0–v3.2.2 一致的签名密钥，确保老用户原地覆盖升级 com.suji.notes 零数据丢失。
+val keystoreProps = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.isFile) {
+        FileInputStream(propsFile).use { load(it) }
+    }
+}
+val releaseStorePath = System.getenv("SUJI_KEYSTORE_FILE")
+    ?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = System.getenv("SUJI_KEYSTORE_PASSWORD")
+    ?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("SUJI_KEY_ALIAS")
+    ?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("SUJI_KEY_PASSWORD")
+    ?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+val releaseStoreFile = releaseStorePath?.let { path ->
+    val f = file(path)
+    if (f.isFile) f else rootProject.file(path).takeIf { it.isFile }
+}
+val hasReleaseKeystore = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.suji.notes"
@@ -25,6 +57,20 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isDebuggable = true
@@ -36,8 +82,12 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             manifestPlaceholders["usesCleartextTraffic"] = "false"
-            // 沿用与 v3.2.2 一致的签名密钥，支持直接原地覆盖升级 com.suji.notes 且零数据丢失
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                // 沿用与 v3.2.2 一致的签名密钥，支持直接原地覆盖升级 com.suji.notes 且零数据丢失
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -38,6 +38,7 @@ jobs:
     outputs:
       frontend: ${{ steps.diff.outputs.frontend }}
       rust: ${{ steps.diff.outputs.rust }}
+      android: ${{ steps.diff.outputs.android }}
       checkout_ref: ${{ steps.diff.outputs.checkout_ref }}
       build: ${{ steps.diff.outputs.build }}
 
@@ -55,6 +56,7 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "frontend=true" >> "$GITHUB_OUTPUT"
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "checkout_ref=" >> "$GITHUB_OUTPUT"
             echo "Manual run: all diff-gated checks are executed unconditionally." >> "$GITHUB_STEP_SUMMARY"
@@ -86,6 +88,16 @@ jobs:
           const rustFiles = new Set([
             "rust-toolchain",
             "rust-toolchain.toml",
+          ]);
+
+          const androidPrefixes = [
+            "android-native/",
+            "src/locales/",
+            ".github/workflows/",
+          ];
+
+          const androidFiles = new Set([
+            "scripts/sync-android-locales.py",
           ]);
 
           const frontendPrefixes = [
@@ -193,11 +205,18 @@ jobs:
                 || frontendPrefixes.some((prefix) => filename.startsWith(prefix));
             });
 
+            const androidSideFiles = changedFiles.filter((filename) => {
+              return androidFiles.has(filename)
+                || androidPrefixes.some((prefix) => filename.startsWith(prefix));
+            });
+
             const rustChanged = rustSideFiles.length > 0;
             const frontendChanged = frontendSideFiles.length > 0;
+            const androidChanged = androidSideFiles.length > 0;
 
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `rust=${rustChanged ? "true" : "false"}\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `frontend=${frontendChanged ? "true" : "false"}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `android=${androidChanged ? "true" : "false"}\n`);
 
             const buildChanged = rustChanged || frontendChanged;
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `build=${buildChanged ? "true" : "false"}\n`);
@@ -232,6 +251,20 @@ jobs:
               );
             }
 
+            if (androidChanged) {
+              summary.push(
+                "Android-native changes detected:",
+                "",
+                ...androidSideFiles.map((file) => `- ${file}`),
+                ""
+              );
+            } else {
+              summary.push(
+                "No Android-native changes detected. Android JVM tests will be skipped.",
+                ""
+              );
+            }
+
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join("\n"));
           }
 
@@ -246,6 +279,7 @@ jobs:
           if [ "$detect_failed" = true ]; then
             echo "frontend=true" >> "$GITHUB_OUTPUT"
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
             echo "build=true" >> "$GITHUB_OUTPUT"
             {
               echo "Change detection failed due to GitHub API/network issues."
@@ -422,12 +456,54 @@ jobs:
       - name: Run cargo tests
         if: ${{ needs.detect-changes.outputs.rust == 'true' }}
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --workspace
 
       - name: Run clippy
         if: ${{ needs.detect-changes.outputs.rust == 'true' }}
         working-directory: src-tauri
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --workspace -- -D warnings
+
+  android-native-test:
+    name: Android JVM tests & locales / Linux
+    needs: detect-changes
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          ref: ${{ needs.detect-changes.outputs.checkout_ref || github.ref }}
+
+      - name: Skip Android checks
+        if: ${{ needs.detect-changes.outputs.android != 'true' }}
+        run: echo "No Android-native changes detected. Android JVM tests are skipped." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Android i18n XML is in sync
+        if: ${{ needs.detect-changes.outputs.android == 'true' }}
+        run: |
+          python3 scripts/sync-android-locales.py
+          git diff --exit-code android-native/app/src/main/res/
+
+      - name: Setup JDK 17
+        if: ${{ needs.detect-changes.outputs.android == 'true' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        if: ${{ needs.detect-changes.outputs.android == 'true' }}
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android JVM unit tests
+        if: ${{ needs.detect-changes.outputs.android == 'true' }}
+        working-directory: android-native
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --console=plain
 
   tauri-build-windows:
     name: tauri build / Windows
@@ -493,20 +569,24 @@ jobs:
           }
 
           $setupSource = $setupCandidates[0]
-          $portableSource = 'src-tauri/target/release/floral-notepaper.exe'
+          $portableSource = if (Test-Path 'src-tauri/target/release/suji.exe') {
+            'src-tauri/target/release/suji.exe'
+          } else {
+            'src-tauri/target/release/floral-notepaper.exe'
+          }
           if (-not (Test-Path $portableSource)) {
             throw "No Windows portable executable found at $portableSource."
           }
 
-          Copy-Item $setupSource.FullName "$artifactDir/floral-notepaper_windows_x64-setup.exe" -Force
-          Copy-Item $portableSource "$artifactDir/floral-notepaper_windows_portable.exe" -Force
+          Copy-Item $setupSource.FullName "$artifactDir/suji_windows_x64-setup.exe" -Force
+          Copy-Item $portableSource "$artifactDir/suji_windows_portable.exe" -Force
 
       - name: Upload Windows setup artifact
         if: ${{ github.event_name != 'issue_comment' || needs.detect-changes.outputs.build == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: floral-notepaper_windows_x64-setup.exe
-          path: release-assets/floral-notepaper_windows_x64-setup.exe
+          name: suji_windows_x64-setup.exe
+          path: release-assets/suji_windows_x64-setup.exe
           if-no-files-found: error
           archive: false
 
@@ -514,8 +594,8 @@ jobs:
         if: ${{ github.event_name != 'issue_comment' || needs.detect-changes.outputs.build == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: floral-notepaper_windows_portable.exe
-          path: release-assets/floral-notepaper_windows_portable.exe
+          name: suji_windows_portable.exe
+          path: release-assets/suji_windows_portable.exe
           if-no-files-found: error
           archive: false
 

@@ -62,6 +62,17 @@ src-tauri/icons/macOS
 ## Generated
 src/generated/contributors.json
 
+## Android Native & Signing Secrets
+*.jks
+*.keystore
+android-native/keystore.properties
+android-native/local.properties
+android-native/.gradle/
+android-native/build/
+android-native/app/build/
+android-native/app/src/main/jniLibs/
+android-native/app/src/main/assets/fonts/
+
 ## Temp
 temp/
 nul

@@ -31,7 +31,7 @@ use suji_lib::sync::store::SyncDataStore;
 use suji_lib::transport::channel::Channel;
 use suji_lib::transport::discovery::{Connector, Discovery};
 use suji_lib::transport::error::TransportError;
-use suji_lib::transport::pairing::{derive_psk, PairingStore};
+use suji_lib::transport::pairing::{derive_pair_psk, derive_psk, PairingStore};
 use suji_lib::transport::peer::Peer;
 
 // ==================== 内存全双工通道 ====================
@@ -61,8 +61,14 @@ fn mem_channel_pair() -> (MemChannel, MemChannel) {
     let (tx_ab, rx_ab) = mpsc::unbounded_channel();
     let (tx_ba, rx_ba) = mpsc::unbounded_channel();
     (
-        MemChannel { tx: tx_ab, rx: rx_ba }, // A 端：发往 B，收自 B
-        MemChannel { tx: tx_ba, rx: rx_ab }, // B 端：发往 A，收自 A
+        MemChannel {
+            tx: tx_ab,
+            rx: rx_ba,
+        }, // A 端：发往 B，收自 B
+        MemChannel {
+            tx: tx_ba,
+            rx: rx_ab,
+        }, // B 端：发往 A，收自 A
     )
 }
 
@@ -115,8 +121,20 @@ impl MemStore {
             .get(doc_id)
             .map(|d| d.content_hash.clone())
             .unwrap_or_default();
-        let clock = g.state.watermarks.get(&g.state.device_id.clone()).copied().unwrap_or(0) + 1;
-        mark_deleted(&mut g.state, doc_id, self.clock.load(Ordering::SeqCst), clock, &h);
+        let clock = g
+            .state
+            .watermarks
+            .get(&g.state.device_id.clone())
+            .copied()
+            .unwrap_or(0)
+            + 1;
+        mark_deleted(
+            &mut g.state,
+            doc_id,
+            self.clock.load(Ordering::SeqCst),
+            clock,
+            &h,
+        );
         g.notes.remove(doc_id);
         self.clock.fetch_add(1, Ordering::SeqCst);
     }
@@ -154,7 +172,11 @@ impl SyncDataStore for MemStore {
         Ok(self.note(doc_id))
     }
     async fn save_note(&self, doc_id: &str, content: &str) -> Result<(), SyncError> {
-        self.inner.lock().unwrap().notes.insert(doc_id.into(), content.into());
+        self.inner
+            .lock()
+            .unwrap()
+            .notes
+            .insert(doc_id.into(), content.into());
         Ok(())
     }
     async fn delete_note(&self, doc_id: &str) -> Result<(), SyncError> {
@@ -178,7 +200,11 @@ impl SyncDataStore for MemStore {
         Ok(self.inner.lock().unwrap().bases.get(doc_id).cloned())
     }
     async fn save_base(&self, doc_id: &str, content: &str) -> Result<(), SyncError> {
-        self.inner.lock().unwrap().bases.insert(doc_id.into(), content.into());
+        self.inner
+            .lock()
+            .unwrap()
+            .bases
+            .insert(doc_id.into(), content.into());
         Ok(())
     }
     fn now_ms(&self) -> i64 {
@@ -283,10 +309,14 @@ fn make_engine(
 async fn run_round(a: Arc<Engine>, b: Arc<Engine>, hub: &LoopbackHub) -> (SyncResult, SyncResult) {
     let a2 = a.clone();
     let a_task = tokio::spawn(async move { a2.run_round().await });
-    // 等主动端 connect 产生的被动端通道就绪。
+    // 等主动端 connect 产生的被动端通道就绪；若主动端未发起连接就提前退出则直接返回，避免死循环。
     let passive = loop {
         if let Some(ch) = hub.incoming.lock().unwrap().pop() {
             break ch;
+        }
+        if a_task.is_finished() {
+            let a_result = a_task.await.unwrap();
+            panic!("主动端未发起连接便提前返回: {a_result:?}");
         }
         tokio::task::yield_now().await;
     };
@@ -358,7 +388,11 @@ async fn e2e_repeat_sync_is_idempotent() {
         "第二轮应正常完成: {ra:?}"
     );
     let _ = rb;
-    assert_eq!(snapshot_a, (a_store.note("n1"), a_store.note("n2")), "内容不应变化");
+    assert_eq!(
+        snapshot_a,
+        (a_store.note("n1"), a_store.note("n2")),
+        "内容不应变化"
+    );
     assert_eq!(
         a_store.conflict_count() + b_store.conflict_count(),
         conflict_before,
@@ -447,13 +481,28 @@ async fn e2e_offline_changes_backfill_after_reconnect() {
 
     // —— 重连：跑一轮，离线改动应全部补齐 ——
     let (ra, rb) = run_round(a.clone(), b.clone(), &hub).await;
-    assert!(matches!(ra, SyncResult::Completed { .. }), "重连轮主动端应完成: {ra:?}");
+    assert!(
+        matches!(ra, SyncResult::Completed { .. }),
+        "重连轮主动端应完成: {ra:?}"
+    );
     let _ = rb;
 
-    assert_eq!(a_store.note("offline-from-a"), b_store.note("offline-from-a"));
-    assert_eq!(a_store.note("offline-from-b"), b_store.note("offline-from-b"));
-    assert_eq!(a_store.note("offline-from-a").as_deref(), Some("A 离线时新建"));
-    assert_eq!(b_store.note("offline-from-b").as_deref(), Some("B 离线时新建"));
+    assert_eq!(
+        a_store.note("offline-from-a"),
+        b_store.note("offline-from-a")
+    );
+    assert_eq!(
+        a_store.note("offline-from-b"),
+        b_store.note("offline-from-b")
+    );
+    assert_eq!(
+        a_store.note("offline-from-a").as_deref(),
+        Some("A 离线时新建")
+    );
+    assert_eq!(
+        b_store.note("offline-from-b").as_deref(),
+        Some("B 离线时新建")
+    );
     // 基准笔记的离线修改也应收敛到一致。
     assert_eq!(a_store.note("base-note"), b_store.note("base-note"));
 }
@@ -512,15 +561,19 @@ async fn e2e_master_switch_off_prevents_any_connection() {
         b.set_enabled(false);
         b.serve_incoming(&mut b_side, "dev-a").await
     };
-    assert_eq!(passive_result, SyncResult::Disabled, "被动端总开关关闭也应拒绝");
+    assert_eq!(
+        passive_result,
+        SyncResult::Disabled,
+        "被动端总开关关闭也应拒绝"
+    );
 }
 
-/// v1.2.6 回归：去掉配对码后，两台「从未配对」的设备跑一轮同步，
-/// 主动端与被动端都应自动写入信任并派生出完全相同的 PSK，最终内容收敛。
-/// 该测试完全在内存通道上跑，不依赖 UDP/TCP，因此可绕开 Windows 防火墙
-/// 验证自动信任协议本身是否正确。
+/// v1.4.0+ 安全白名单与 6 位配对码回归：
+/// 1) 未配对的陌生设备在主动端被直接拦截返回 `NotTrusted`（零建连），被动端亦拒绝入站；
+/// 2) 经 6 位一次性配对码认证后（双端对称派生相同配对密钥、入站通道携带 `paired_peer_slot`），
+///    双端永久写入信任并派生出完全一致的 per-peer PSK，完成双向收敛且后续自动同步零冲突。
 #[tokio::test]
-async fn e2e_auto_trusts_unknown_peer_without_pair_code() {
+async fn e2e_untrusted_peer_is_rejected_and_pair_code_grants_permanent_trust() {
     let hub = Arc::new(LoopbackHub::new());
     let a_store = Arc::new(MemStore::new("dev-a"));
     let b_store = Arc::new(MemStore::new("dev-b"));
@@ -528,7 +581,7 @@ async fn e2e_auto_trusts_unknown_peer_without_pair_code() {
     b_store.local_write("note-b", "来自 B 的内容");
 
     let dir = std::env::temp_dir().join(format!(
-        "floral-auto-pair-e2e-{}-{}",
+        "floral-pair-whitelist-e2e-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -537,33 +590,118 @@ async fn e2e_auto_trusts_unknown_peer_without_pair_code() {
     ));
     let pa = PairingStore::new(dir.join("a-pairing.json"));
     let pb = PairingStore::new(dir.join("b-pairing.json"));
-    assert!(pa.psk().is_none() && pb.psk().is_none(), "两端起始都没有凭据");
-    assert!(!pa.is_trusted("dev-b") && !pb.is_trusted("dev-a"), "两端起始都未互信");
+    assert!(
+        pa.psk().is_none() && pb.psk().is_none(),
+        "两端起始都没有凭据"
+    );
+    assert!(
+        !pa.is_trusted("dev-b") && !pb.is_trusted("dev-a"),
+        "两端起始都未互信"
+    );
 
-    // 设备 ID 顺序无关，两端各自派生必须得到同一个 PSK。
+    // 长期 PSK 与一次性 6 位配对码 PSK 均与设备 ID 顺序无关。
     assert_eq!(derive_psk("dev-a", "dev-b"), derive_psk("dev-b", "dev-a"));
+    assert_eq!(
+        derive_pair_psk("482913", "dev-a", "dev-b"),
+        derive_pair_psk("482913", "dev-b", "dev-a")
+    );
 
     let a = make_engine_with_pairings("dev-a", "dev-b", a_store.clone(), hub.clone(), pa.clone());
     let b = make_engine_with_pairings("dev-b", "dev-a", b_store.clone(), hub.clone(), pb.clone());
 
-    let (ra, rb) = run_round(a, b, &hub).await;
-    assert!(matches!(ra, SyncResult::Completed { .. }), "主动端应完成: {ra:?}");
-    assert!(matches!(rb, SyncResult::Completed { .. }), "被动端应完成: {rb:?}");
-
-    assert!(pa.is_trusted("dev-b"), "主动端应自动信任对端");
-    assert!(pb.is_trusted("dev-a"), "被动端应自动信任对端");
-    assert_eq!(pa.psk(), pb.psk(), "两端 PSK 必须一致");
+    // 1) 尚未配对：主动端拦截且零建连，被动端亦拒绝未配对设备。
+    let blocked = a.run_round().await;
+    assert!(
+        matches!(blocked, SyncResult::NotTrusted { .. }),
+        "未配对设备应被主动端白名单拦截: {blocked:?}"
+    );
     assert_eq!(
-        pa.psk(),
-        Some(derive_psk("dev-a", "dev-b")),
-        "PSK 必须只由两端设备 ID 派生"
+        hub.connect_calls.load(Ordering::SeqCst),
+        0,
+        "未配对不得发起任何建连"
     );
 
-    // 双向收敛，且没有因为自动信任产生多余冲突副本。
+    let (mut fake_a, mut fake_b) = mem_channel_pair();
+    let reject_task = tokio::spawn({
+        let b2 = b.clone();
+        async move { b2.serve_incoming(&mut fake_b, "dev-a").await }
+    });
+    let hello_bytes =
+        suji_lib::sync::envelope::encode(&suji_lib::sync::envelope::Envelope::Hello {
+            device_id: "dev-a".into(),
+            attachments: true,
+            device_name: "Device A".into(),
+        })
+        .unwrap();
+    fake_a.send(&hello_bytes).await.unwrap();
+    let passive_blocked = reject_task.await.unwrap();
+    assert!(
+        matches!(passive_blocked, SyncResult::NotTrusted { .. }),
+        "未配对设备应被被动端拒绝: {passive_blocked:?}"
+    );
+
+    // 2) 模拟 6 位配对码校验通过：A 侧先记信任并发起首轮，B 侧通过 paired_peer_slot 自动落盘永久信任。
+    pa.auto_pair("dev-a", "dev-b").unwrap();
+    let paired_slot = Arc::new(StdMutex::new(Some("dev-a".to_string())));
+    let a2 = a.clone();
+    let a_task = tokio::spawn(async move { a2.run_round().await });
+    let mut passive = loop {
+        if let Some(ch) = hub.incoming.lock().unwrap().pop() {
+            break ch;
+        }
+        if a_task.is_finished() {
+            let r = a_task.await.unwrap();
+            panic!("配对后主动端未建连即返回: {r:?}");
+        }
+        tokio::task::yield_now().await;
+    };
+    let rb = b
+        .serve_incoming_checked(&mut passive, "dev-a", Some(paired_slot))
+        .await;
+    let ra = a_task.await.unwrap();
+    assert!(
+        matches!(ra, SyncResult::Completed { .. }),
+        "配对首轮主动端应完成: {ra:?}"
+    );
+    assert!(
+        matches!(rb, SyncResult::Completed { .. }),
+        "配对首轮被动端应完成: {rb:?}"
+    );
+
+    assert!(pa.is_trusted("dev-b"), "主动端应永久信任对端");
+    assert!(pb.is_trusted("dev-a"), "被动端经配对码校验后应永久信任对端");
+    assert_eq!(
+        pa.psk_for("dev-a", "dev-b"),
+        pb.psk_for("dev-b", "dev-a"),
+        "两端每对端 PSK 必须一致"
+    );
+    assert_eq!(
+        pa.psk_for("dev-a", "dev-b"),
+        Some(derive_psk("dev-a", "dev-b")),
+        "PSK 必须由两端设备 ID 确定性派生"
+    );
+
+    // 双向收敛，无多余冲突副本。
     assert_eq!(a_store.note("note-b"), b_store.note("note-b"));
     assert_eq!(a_store.note("note-a"), b_store.note("note-a"));
     assert_eq!(a_store.conflict_count(), 0, "不应产生冲突副本");
     assert_eq!(b_store.conflict_count(), 0, "不应产生冲突副本");
+
+    // 3) 后续常规自动同步无需配对码槽位即可直接完成。
+    let (ra2, rb2) = run_round(a, b, &hub).await;
+    assert!(
+        matches!(
+            ra2,
+            SyncResult::Completed {
+                pushed: 0,
+                pulled: 0,
+                merged: 0,
+                ..
+            }
+        ),
+        "{ra2:?}"
+    );
+    assert!(matches!(rb2, SyncResult::Completed { .. }), "{rb2:?}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -599,9 +737,23 @@ fn make_fs_engine(
     ))
 }
 
+async fn make_fs_engine_pair(
+    a_store: Arc<FsSyncStore>,
+    b_store: Arc<FsSyncStore>,
+    hub: Arc<LoopbackHub>,
+) -> (Arc<FsEngine>, Arc<FsEngine>, String) {
+    // 使用每个真实 FsSyncStore 持久化的真实 device_id，确保握手 Hello 与预期对端一致。
+    let a_id = a_store.load_state().await.unwrap().device_id;
+    let b_id = b_store.load_state().await.unwrap().device_id;
+    let a = make_fs_engine(&a_id, &b_id, a_store, hub.clone());
+    let b = make_fs_engine(&b_id, &a_id, b_store, hub);
+    (a, b, a_id)
+}
+
 async fn run_round_fs(
     a: Arc<FsEngine>,
     b: Arc<FsEngine>,
+    expected_initiator_id: &str,
     hub: &LoopbackHub,
 ) -> (SyncResult, SyncResult) {
     let a2 = a.clone();
@@ -610,10 +762,14 @@ async fn run_round_fs(
         if let Some(ch) = hub.incoming.lock().unwrap().pop() {
             break ch;
         }
+        if a_task.is_finished() {
+            let a_result = a_task.await.unwrap();
+            panic!("FsSyncStore 主动端未发起连接即返回: {a_result:?}");
+        }
         tokio::task::yield_now().await;
     };
     let mut passive = passive;
-    let b_result = b.serve_incoming(&mut passive, "dev-a").await;
+    let b_result = b.serve_incoming(&mut passive, expected_initiator_id).await;
     let a_result = a_task.await.unwrap();
     (a_result, b_result)
 }
@@ -650,7 +806,8 @@ async fn e2e_real_fs_store_syncs_image_and_audio_bytes() {
     };
 
     // A 端：真实笔记正文只引用相对路径，字节真实存在于各自媒体目录。
-    let content = "![图片](images/_shared/pic.png)\n\n<audio controls src=\"audio/note-a/rec.webm\"></audio>";
+    let content =
+        "![图片](images/_shared/pic.png)\n\n<audio controls src=\"audio/note-a/rec.webm\"></audio>";
     a_store.save_note("note-a", content).await.unwrap();
     assert!(a_store.write_attachment(&image_meta, &image).await.unwrap());
     assert!(a_store.write_attachment(&audio_meta, &audio).await.unwrap());
@@ -660,18 +817,35 @@ async fn e2e_real_fs_store_syncs_image_and_audio_bytes() {
     assert!(b_store.list_attachments().await.unwrap().is_empty());
     assert!(b_store.load_note("note-a").await.unwrap().is_none());
 
-    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
-    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
-    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &hub).await;
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
 
-    assert!(matches!(ra, SyncResult::Completed { .. }), "主动端应完成: {ra:?}");
-    assert!(matches!(rb, SyncResult::Completed { .. }), "被动端应完成: {rb:?}");
     assert!(
-        matches!(ra, SyncResult::Completed { attachments_pushed: 2, .. }),
+        matches!(ra, SyncResult::Completed { .. }),
+        "主动端应完成: {ra:?}"
+    );
+    assert!(
+        matches!(rb, SyncResult::Completed { .. }),
+        "被动端应完成: {rb:?}"
+    );
+    assert!(
+        matches!(
+            ra,
+            SyncResult::Completed {
+                attachments_pushed: 2,
+                ..
+            }
+        ),
         "A 应发出 2 个媒体附件: {ra:?}"
     );
     assert!(
-        matches!(rb, SyncResult::Completed { attachments_pulled: 2, .. }),
+        matches!(
+            rb,
+            SyncResult::Completed {
+                attachments_pulled: 2,
+                ..
+            }
+        ),
         "B 应补齐 2 个媒体附件: {rb:?}"
     );
 
@@ -681,20 +855,38 @@ async fn e2e_real_fs_store_syncs_image_and_audio_bytes() {
         Some(content),
         "同步不得改写正文里的图片/录音引用"
     );
-    assert_eq!(b_store.read_attachment(&image_meta.path).await.unwrap(), image);
-    assert_eq!(b_store.read_attachment(&audio_meta.path).await.unwrap(), audio);
+    assert_eq!(
+        b_store.read_attachment(&image_meta.path).await.unwrap(),
+        image
+    );
+    assert_eq!(
+        b_store.read_attachment(&audio_meta.path).await.unwrap(),
+        audio
+    );
     let b_catalog = b_store.list_attachments().await.unwrap();
     assert_eq!(b_catalog.len(), 2);
     assert!(b_catalog.contains(&image_meta) && b_catalog.contains(&audio_meta));
 
     // 第二轮：清单完全一致，附件不得重传。
-    let (ra2, rb2) = run_round_fs(a, b, &hub).await;
+    let (ra2, rb2) = run_round_fs(a, b, &a_id, &hub).await;
     assert!(
-        matches!(ra2, SyncResult::Completed { attachments_pushed: 0, .. }),
+        matches!(
+            ra2,
+            SyncResult::Completed {
+                attachments_pushed: 0,
+                ..
+            }
+        ),
         "第二轮不应重复推送附件: {ra2:?}"
     );
     assert!(
-        matches!(rb2, SyncResult::Completed { attachments_pulled: 0, .. }),
+        matches!(
+            rb2,
+            SyncResult::Completed {
+                attachments_pulled: 0,
+                ..
+            }
+        ),
         "第二轮不应重复拉取附件: {rb2:?}"
     );
 
@@ -715,8 +907,7 @@ async fn e2e_real_fs_store_syncs_image_and_audio_bytes() {
 async fn e2e_old_peer_without_attachment_support_still_synchronizes() {
     // 直接验证信封层的向后兼容：老 JSON 缺字段时解析为 false。
     let old_hello = br#"{"kind":"hello","device_id":"dev-b"}"#;
-    let env: suji_lib::sync::envelope::Envelope =
-        serde_json::from_slice(old_hello).unwrap();
+    let env: suji_lib::sync::envelope::Envelope = serde_json::from_slice(old_hello).unwrap();
     match env {
         suji_lib::sync::envelope::Envelope::Hello {
             device_id,
@@ -780,11 +971,16 @@ async fn e2e_real_fs_converges_after_concurrent_edits() {
         .await
         .unwrap();
 
-    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
-    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
-    let (r1a, r1b) = run_round_fs(a.clone(), b.clone(), &hub).await;
-    assert!(matches!(r1a, SyncResult::Completed { .. }), "首轮主动端: {r1a:?}");
-    assert!(matches!(r1b, SyncResult::Completed { .. }), "首轮被动端: {r1b:?}");
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (r1a, r1b) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(
+        matches!(r1a, SyncResult::Completed { .. }),
+        "首轮主动端: {r1a:?}"
+    );
+    assert!(
+        matches!(r1b, SyncResult::Completed { .. }),
+        "首轮被动端: {r1b:?}"
+    );
     assert_eq!(
         b_store.load_note("doc").await.unwrap().as_deref(),
         Some(base_body)
@@ -802,7 +998,7 @@ async fn e2e_real_fs_converges_after_concurrent_edits() {
         .await
         .unwrap();
 
-    let (r2a, r2b) = run_round_fs(a.clone(), b.clone(), &hub).await;
+    let (r2a, r2b) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
     assert!(
         matches!(r2a, SyncResult::Completed { merged: 1, .. }),
         "本轮应发生一次三方合并: {r2a:?}"
@@ -821,7 +1017,7 @@ async fn e2e_real_fs_converges_after_concurrent_edits() {
 
     // 核心验收：后续连续多轮必须彻底静止，不能再 push/pull/merge 来回顶。
     for round in 3..=5 {
-        let (ra, rb) = run_round_fs(a.clone(), b.clone(), &hub).await;
+        let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
         match ra {
             SyncResult::Completed {
                 pushed,
@@ -854,23 +1050,39 @@ async fn e2e_real_fs_new_note_keeps_real_title_and_kind() {
     let hub = Arc::new(LoopbackHub::new());
     // 空正文的「文本笔记」：v1.2.8 会因为猜不到标题写死「同步笔记」。
     let meta = sample_meta("我的文本笔记", 1_700_000_000_000, "plain");
-    a_store.save_note_with_meta("plain-note", "", &meta).await.unwrap();
+    a_store
+        .save_note_with_meta("plain-note", "", &meta)
+        .await
+        .unwrap();
 
-    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
-    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
-    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &hub).await;
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
     assert!(matches!(ra, SyncResult::Completed { .. }), "主动端: {ra:?}");
     assert!(matches!(rb, SyncResult::Completed { .. }), "被动端: {rb:?}");
 
     let got = b_store.note_meta("plain-note").await;
-    assert_eq!(got.title, "我的文本笔记", "标题必须随正文同步，不能变成同步笔记");
+    assert_eq!(
+        got.title, "我的文本笔记",
+        "标题必须随正文同步，不能变成同步笔记"
+    );
     assert_ne!(got.title, "同步笔记");
     assert_eq!(got.kind, "plain", "普通笔记类型不能在对端被降级成 Markdown");
-    assert_eq!(b_store.load_note("plain-note").await.unwrap().as_deref(), Some(""));
+    assert_eq!(
+        b_store.load_note("plain-note").await.unwrap().as_deref(),
+        Some("")
+    );
 
-    let (ra2, _) = run_round_fs(a, b, &hub).await;
+    let (ra2, _) = run_round_fs(a, b, &a_id, &hub).await;
     assert!(
-        matches!(ra2, SyncResult::Completed { pushed: 0, pulled: 0, merged: 0, .. }),
+        matches!(
+            ra2,
+            SyncResult::Completed {
+                pushed: 0,
+                pulled: 0,
+                merged: 0,
+                ..
+            }
+        ),
         "第二轮必须已收敛: {ra2:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -881,24 +1093,40 @@ async fn e2e_real_fs_title_only_edit_propagates_and_converges() {
     let (dir, a_store, b_store) = fs_pair("titleonly");
     let hub = Arc::new(LoopbackHub::new());
     let m0 = sample_meta("原标题", 1_700_000_000_000, "markdown");
-    a_store.save_note_with_meta("doc", "正文不变", &m0).await.unwrap();
+    a_store
+        .save_note_with_meta("doc", "正文不变", &m0)
+        .await
+        .unwrap();
 
-    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
-    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
-    let _ = run_round_fs(a.clone(), b.clone(), &hub).await;
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let _ = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
     assert_eq!(b_store.note_meta("doc").await.title, "原标题");
 
     // 只改标题、正文一字不动：靠 meta_updated_at 触发同步。
     let m1 = sample_meta("手机改的新标题", 1_700_000_000_999, "markdown");
-    a_store.save_note_with_meta("doc", "正文不变", &m1).await.unwrap();
-    let (r2a, _) = run_round_fs(a.clone(), b.clone(), &hub).await;
-    assert!(matches!(r2a, SyncResult::Completed { .. }), "标题同步轮: {r2a:?}");
+    a_store
+        .save_note_with_meta("doc", "正文不变", &m1)
+        .await
+        .unwrap();
+    let (r2a, _) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(
+        matches!(r2a, SyncResult::Completed { .. }),
+        "标题同步轮: {r2a:?}"
+    );
     assert_eq!(b_store.note_meta("doc").await.title, "手机改的新标题");
     assert_eq!(a_store.note_meta("doc").await.title, "手机改的新标题");
 
-    let (r3a, _) = run_round_fs(a, b, &hub).await;
+    let (r3a, _) = run_round_fs(a, b, &a_id, &hub).await;
     assert!(
-        matches!(r3a, SyncResult::Completed { pushed: 0, pulled: 0, merged: 0, .. }),
+        matches!(
+            r3a,
+            SyncResult::Completed {
+                pushed: 0,
+                pulled: 0,
+                merged: 0,
+                ..
+            }
+        ),
         "标题收敛后不得再传输: {r3a:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -925,12 +1153,32 @@ async fn e2e_real_fs_store_syncs_edited_attachment_files_and_skips_originals() {
     std::fs::create_dir_all(&orig_dir).unwrap();
     std::fs::write(orig_dir.join("raw.png"), b"local-only-original").unwrap();
 
-    let a = make_fs_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
-    let b = make_fs_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
-    let (ra, rb) = run_round_fs(a, b, &hub).await;
-    assert!(matches!(ra, SyncResult::Completed { attachments_pushed: 1, .. }), "{ra:?}");
-    assert!(matches!(rb, SyncResult::Completed { attachments_pulled: 1, .. }), "{rb:?}");
-    assert_eq!(b_store.read_attachment(&att_meta.path).await.unwrap(), edited);
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra, rb) = run_round_fs(a, b, &a_id, &hub).await;
+    assert!(
+        matches!(
+            ra,
+            SyncResult::Completed {
+                attachments_pushed: 1,
+                ..
+            }
+        ),
+        "{ra:?}"
+    );
+    assert!(
+        matches!(
+            rb,
+            SyncResult::Completed {
+                attachments_pulled: 1,
+                ..
+            }
+        ),
+        "{rb:?}"
+    );
+    assert_eq!(
+        b_store.read_attachment(&att_meta.path).await.unwrap(),
+        edited
+    );
     assert!(!dir.join("b").join("attachments").join("originals").exists());
 
     let _ = std::fs::remove_dir_all(&dir);
