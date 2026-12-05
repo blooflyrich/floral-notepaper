@@ -540,6 +540,8 @@
       "backupDesc": "Pack all notes, tags, images, audio and folders into a standard ZIP and share or save.",
       "exportBackup": "Export ZIP",
       "exporting": "Packing…",
+      "backupFilePrefix": "Suji-Backup",
+      "backupZipFilter": "ZIP Backup Archive",
       "cleanTitle": "Clean Unused Images",
       "cleanDesc": "Scan all active notes and safely remove orphaned image files no longer referenced.",
       "cleanNow": "Clean Now",
@@ -555,7 +557,12 @@
     "saveFailed": "Failed to save image",
     "loadFailed": "Failed to load image",
     "restored": "Original restored",
-    "restoreFailed": "Failed to restore original"
+    "restoreFailed": "Failed to restore original",
+    "copyImage": "Copy image",
+    "copyImageShortcut": "Copy image (Ctrl+C)",
+    "copied": "Image copied",
+    "copiedShort": "Copied",
+    "copyFailed": "Failed to copy image"
   },
   "sync": {
     "title": "LAN Sync",

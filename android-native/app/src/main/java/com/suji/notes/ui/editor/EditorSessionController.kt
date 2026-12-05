@@ -13,9 +13,7 @@ import com.suji.notes.core.SujiRepository
 import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class MarkdownViewMode { EDIT, PREVIEW }
@@ -88,6 +86,7 @@ class EditorSessionController(
     private val plainHistory = PlainBlockHistory()
     private var historyTick by mutableIntStateOf(0)
     private var previewFocusSeq = 0
+    private var lastSyncedMeta: NoteMetadata? = initialMeta
 
     private val persistence = EditorDraftPersistence(
         sessionKey = route.sessionKey, freshDraftNoteId = freshDraftNoteId, repo = repo, scope = persistScope,
@@ -96,7 +95,9 @@ class EditorSessionController(
         },
         onStateUpdate = { saveState = it },
         onMaterialized = { id, at, key -> noteId = id; updatedAt = at; onBindMaterializedId(id, key) },
-        onUpdatedAt = { updatedAt = it }, onNotesChanged = onNotesChanged, onToast = onToast
+        onUpdatedAt = { updatedAt = it },
+        onTagsSynced = { nextTags -> if (tags != nextTags) tags = nextTags },
+        onNotesChanged = onNotesChanged, onToast = onToast
     )
 
     val canUndo: Boolean get() { historyTick; return if (isPlain) plainHistory.canUndo else mdHistory.canUndo }
@@ -112,21 +113,15 @@ class EditorSessionController(
         persistScope.launch {
             val loaded = repo.getNote(route.noteId).getOrNull()
             if (loaded == null) { isLoading = false; noteNotFound = true; return@launch }
-            val preParsedPlain = if (loaded.isPlain) withContext(Dispatchers.Default) { PlainHtmlCodec.parseHtmlToBlocks(loaded.content) } else null
-            val preParsedMd = if (!loaded.isPlain) {
-                val effHtml = shouldRenderHtmlMarkdown(loaded.content, renderHtmlMarkdown)
-                val blks = withContext(Dispatchers.Default) { SujiMarkdownParser.parse(loaded.content, renderHtml = effHtml) }
-                PreparsedMarkdownBlocks(loaded.content, effHtml, blks)
-            } else null
-            EditorImageAspectCache.prewarmFromContent(loaded.content, repo::resolveMediaFile)
+            val prepared = persistence.prepareLoadedNote(loaded, renderHtmlMarkdown)
             noteId = loaded.id; isPlain = loaded.isPlain; title = loaded.title; category = loaded.category
             updatedAt = loaded.updatedAt; pinned = loaded.pinned; tags = loaded.tags; privacy = loaded.privacy
-            if (preParsedPlain != null) {
-                plainBlocks = preParsedPlain
-                activePlainBlockId = preParsedPlain.firstOrNull { it is PlainBlock.Text }?.id
+            if (prepared.plainBlocks != null) {
+                plainBlocks = prepared.plainBlocks
+                activePlainBlockId = prepared.plainBlocks.firstOrNull { it is PlainBlock.Text }?.id
                 plainHistory.clear()
             } else {
-                preparsedPreview = preParsedMd
+                preparsedPreview = prepared.preparsedMarkdown
                 markdownValue = TextFieldValue(loaded.content, TextRange(loaded.content.length))
                 mdHistory.reset()
                 val blankNote = loaded.title.isBlank() && loaded.content.isBlank()
@@ -143,11 +138,49 @@ class EditorSessionController(
         }
     }
 
-    fun syncExternalMetadata(meta: NoteMetadata?) {
+    fun syncExternalMetadata(meta: NoteMetadata?, renderHtmlMarkdown: Boolean = false) {
         if (meta == null || meta.id != noteId) return
+        val prevMeta = lastSyncedMeta
+        lastSyncedMeta = meta
         if (privacy != meta.privacy) privacy = meta.privacy
         if (pinned != meta.pinned) pinned = meta.pinned
-        if (category != meta.category && saveState == EditorSaveState.SAVED) category = meta.category
+        if (saveState == EditorSaveState.SAVED) {
+            if (category != meta.category) category = meta.category
+            if (tags != meta.tags) tags = meta.tags
+        }
+        if (isLoading || saveState != EditorSaveState.SAVED) return
+        val maybeBodyChanged = meta.updatedAt != updatedAt || meta.title != title ||
+            (prevMeta != null && (meta.preview != prevMeta.preview || meta.wordCount != prevMeta.wordCount))
+        if (!maybeBodyChanged) return
+        persistence.scheduleExternalReload(
+            targetNoteId = meta.id,
+            renderHtmlMarkdown = renderHtmlMarkdown,
+            shouldSkip = { loaded ->
+                if (loaded.id != noteId || saveState != EditorSaveState.SAVED) true
+                else if (loaded.title == title && loaded.content == currentContent && loaded.isPlain == isPlain) {
+                    updatedAt = loaded.updatedAt; tags = loaded.tags; category = loaded.category; true
+                } else !loaded.isPlain && markdownMode == MarkdownViewMode.EDIT && markdownValue.composition != null
+            },
+            onPrepared = { prepared ->
+                val loaded = prepared.note
+                if (loaded.id != noteId || saveState != EditorSaveState.SAVED) return@scheduleExternalReload
+                if (!loaded.isPlain && markdownMode == MarkdownViewMode.EDIT && markdownValue.composition != null) return@scheduleExternalReload
+                isPlain = loaded.isPlain; title = loaded.title; category = loaded.category
+                updatedAt = loaded.updatedAt; pinned = loaded.pinned; tags = loaded.tags; privacy = loaded.privacy
+                if (prepared.plainBlocks != null) {
+                    plainBlocks = prepared.plainBlocks
+                    if (prepared.plainBlocks.none { it.id == activePlainBlockId }) {
+                        activePlainBlockId = prepared.plainBlocks.firstOrNull { it is PlainBlock.Text }?.id
+                    }
+                } else {
+                    preparsedPreview = prepared.preparsedMarkdown
+                    val s = markdownValue.selection.start.coerceIn(0, loaded.content.length)
+                    val e = markdownValue.selection.end.coerceIn(0, loaded.content.length)
+                    markdownValue = TextFieldValue(loaded.content, TextRange(s, e))
+                }
+                persistence.seedSavedBaseline(loaded.title, loaded.content, loaded.category)
+            }
+        )
     }
 
     fun onTitleChange(next: String) {

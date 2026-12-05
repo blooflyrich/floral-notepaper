@@ -175,6 +175,9 @@ pub struct NoteMetadata {
     /// v1.9.1：标记该笔记已完成标签初始化或人工编辑；一旦置 true，清空全部标签也不会再被旧文 `#标签` 自动复活。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tags_initialized: bool,
+    /// v4.0.1：标记该笔记已完成存量清单「待办」自动印签初始化（仅本地持久化，不影响跨端同步协议）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub todo_tag_initialized: bool,
     /// v3.0.0：笔记是否包含语音录音（用于瀑布流/列表卡片渲染音频小徽章与声波视觉标识）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_audio: bool,
@@ -301,7 +304,9 @@ pub fn default_store() -> Result<NoteStore, AppError> {
 }
 
 pub fn default_config_dir() -> Result<PathBuf, AppError> {
-    if let Ok(path) = env::var("SUJI_CONFIG_DIR").or_else(|_| env::var("FLORAL_NOTEPAPER_CONFIG_DIR")) {
+    if let Ok(path) =
+        env::var("SUJI_CONFIG_DIR").or_else(|_| env::var("FLORAL_NOTEPAPER_CONFIG_DIR"))
+    {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
@@ -893,18 +898,21 @@ impl NoteStore {
 
     pub fn list_notes(&self) -> Result<Vec<NoteMetadata>, AppError> {
         self.ensure_storage()?;
-        let mut metadata = self.load_metadata()?.notes;
-        metadata.retain(|note| {
-            note.deleted_at.is_none()
-                && self
-                    .note_path_in_category(&note.file_name, &note.category)
-                    .exists()
-        });
-        // v1.6.0 / v1.9.1 / v3.0.0：对存量旧 metadata.json 自动补齐首图封面、语音标记与正文 `#标签` 索引。
-        for note in &mut metadata {
+        let mut metadata_file = self.load_metadata()?;
+        let mut metadata_dirty = false;
+        // v1.6.0 / v1.9.1 / v3.0.0 / v4.0.1：对存量旧 metadata.json 自动补齐首图封面、语音标记、正文 `#标签` 与未完成清单「待办」印签。
+        // 仅在完整 metadata_file 上原地补标（完整保留回收站条目）且不推进 updated_at，避免老笔记排序跳动或引发跨端 LWW 冲突。
+        for note in &mut metadata_file.notes {
+            if note.deleted_at.is_some() {
+                continue;
+            }
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if !path.exists() {
+                continue;
+            }
             let needs_tags = !note.tags_initialized && note.tags.is_empty();
-            if note.cover_image.is_none() || needs_tags || !note.has_audio {
-                let path = self.note_path_in_category(&note.file_name, &note.category);
+            let needs_todo_init = !note.todo_tag_initialized;
+            if note.cover_image.is_none() || needs_tags || !note.has_audio || needs_todo_init {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if note.cover_image.is_none() {
                         note.cover_image = extract_cover_image(&raw);
@@ -918,9 +926,39 @@ impl NoteStore {
                             note.tags = inline;
                         }
                     }
+                    if needs_todo_init {
+                        let stats = extract_checklist_stats(&raw, &note.kind);
+                        let inline_has_todo =
+                            extract_inline_tags(&raw).iter().any(|t| t == AUTO_TODO_TAG);
+                        if stats.has_unchecked() {
+                            if !note.tags.iter().any(|t| t == AUTO_TODO_TAG) {
+                                note.tags.push(AUTO_TODO_TAG.to_string());
+                                note.tags = normalize_tags(std::mem::take(&mut note.tags));
+                            }
+                            note.tags_initialized = true;
+                        } else if stats.all_completed()
+                            && !inline_has_todo
+                            && note.tags.iter().any(|t| t == AUTO_TODO_TAG)
+                        {
+                            note.tags.retain(|t| t != AUTO_TODO_TAG);
+                            note.tags_initialized = true;
+                        }
+                        note.todo_tag_initialized = true;
+                        metadata_dirty = true;
+                    }
                 }
             }
         }
+        if metadata_dirty {
+            let _ = self.save_metadata(&metadata_file);
+        }
+        let mut metadata = metadata_file.notes;
+        metadata.retain(|note| {
+            note.deleted_at.is_none()
+                && self
+                    .note_path_in_category(&note.file_name, &note.category)
+                    .exists()
+        });
         metadata.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
@@ -958,11 +996,12 @@ impl NoteStore {
             .find(|note| note.id == id)
             .ok_or_else(|| AppError::note_not_found(id))?;
         let normalized = normalize_tags(tags);
-        if note.tags != normalized || !note.tags_initialized {
+        if note.tags != normalized || !note.tags_initialized || !note.todo_tag_initialized {
             let now_ms = Utc::now().timestamp_millis();
             let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
             note.tags = normalized;
             note.tags_initialized = true;
+            note.todo_tag_initialized = true;
             note.updated_at = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
             let updated = note.clone();
             self.save_metadata(&metadata_file)?;
@@ -1051,11 +1090,23 @@ impl NoteStore {
         let content = fs::read_to_string(
             self.note_path_in_category(&metadata.file_name, &metadata.category),
         )?;
-        let tags = if !metadata.tags_initialized && metadata.tags.is_empty() {
+        let mut tags = if !metadata.tags_initialized && metadata.tags.is_empty() {
             extract_inline_tags(&content)
         } else {
             metadata.tags
         };
+        if !metadata.todo_tag_initialized {
+            let stats = extract_checklist_stats(&content, &metadata.kind);
+            let inline_has_todo = extract_inline_tags(&content)
+                .iter()
+                .any(|t| t == AUTO_TODO_TAG);
+            if stats.has_unchecked() && !tags.iter().any(|t| t == AUTO_TODO_TAG) {
+                tags.push(AUTO_TODO_TAG.to_string());
+                tags = normalize_tags(tags);
+            } else if stats.all_completed() && !inline_has_todo {
+                tags.retain(|t| t != AUTO_TODO_TAG);
+            }
+        }
         Ok(Note {
             id: metadata.id,
             title: metadata.title,
@@ -1083,7 +1134,8 @@ impl NoteStore {
         if let Some(parent) = note_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let inline_tags = extract_inline_tags(&request.content);
+        let normalized_kind = normalize_kind(&request.kind);
+        let initial_tags = extract_initial_tags(&request.content, &normalized_kind);
         let metadata = NoteMetadata {
             id: id.clone(),
             title: request.title,
@@ -1093,12 +1145,13 @@ impl NoteStore {
             updated_at: now,
             word_count,
             preview: preview(&request.content),
-            kind: normalize_kind(&request.kind),
+            kind: normalized_kind,
             deleted_at: None,
             pinned: false,
             cover_image: extract_cover_image(&request.content),
-            tags: inline_tags.clone(),
+            tags: initial_tags.clone(),
             tags_initialized: true,
+            todo_tag_initialized: true,
             has_audio: extract_has_audio(&request.content),
             privacy: String::new(),
         };
@@ -1119,7 +1172,7 @@ impl NoteStore {
             content: request.content,
             kind: metadata.kind.clone(),
             pinned: false,
-            tags: inline_tags,
+            tags: initial_tags,
             privacy: String::new(),
         })
     }
@@ -1135,14 +1188,27 @@ impl NoteStore {
 
         let old_file_name = note.file_name.clone();
         let old_category = note.category.clone();
+        let old_kind = note.kind.clone();
+        let was_todo_initialized = note.todo_tag_initialized;
         let old_path = self.note_path_in_category(&old_file_name, &old_category);
         let old_content = fs::read_to_string(&old_path).unwrap_or_default();
         let prev_inline_tags = extract_inline_tags(&old_content);
         let next_inline_tags = extract_inline_tags(&request.content);
+        let next_kind = if !request.kind.is_empty() {
+            normalize_kind(&request.kind)
+        } else {
+            old_kind.clone()
+        };
+        let prev_checklist = extract_checklist_stats(&old_content, &old_kind);
+        let next_checklist = extract_checklist_stats(&request.content, &next_kind);
 
         let new_file_name = self.file_name_for(id, &request.title);
         let new_category = request.category.clone();
-        let now = Utc::now();
+        // 与 set_tags/toggle_pin/set_privacy 一致采用单调 LWW 时钟，防止 PC 与手机存在数秒时钟偏差时
+        // 后编辑一端的 updated_at 反而落后于旧版，导致同步元数据回退或被对端误判为旧回声。
+        let now_ms = Utc::now().timestamp_millis();
+        let clock_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
+        let now = Self::ms_to_datetime(clock_ms).unwrap_or_else(Utc::now);
         let word_count = count_words(&request.content);
 
         let new_path = self.note_path_in_category(&new_file_name, &new_category);
@@ -1161,12 +1227,19 @@ impl NoteStore {
         note.preview = preview(&request.content);
         note.cover_image = extract_cover_image(&request.content);
         note.has_audio = extract_has_audio(&request.content);
-        note.tags = merge_manual_and_inline_tags(&note.tags, &prev_inline_tags, &next_inline_tags);
+        let merged_inline =
+            merge_manual_and_inline_tags(&note.tags, &prev_inline_tags, &next_inline_tags);
+        note.tags = reconcile_todo_tag(
+            merged_inline,
+            prev_checklist,
+            next_checklist,
+            &next_inline_tags,
+            was_todo_initialized,
+        );
         note.tags_initialized = true;
+        note.todo_tag_initialized = true;
         // 旧前端不传 kind（空串），此时保持原类型，避免把普通笔记降级成 Markdown。
-        if !request.kind.is_empty() {
-            note.kind = normalize_kind(&request.kind);
-        }
+        note.kind = next_kind;
 
         let result = Note {
             id: note.id.clone(),
@@ -1309,8 +1382,7 @@ impl NoteStore {
             let snippet = if is_masked {
                 "私密内容已隐藏".to_string()
             } else {
-                extract_search_snippet(&plain_body, &terms)
-                    .unwrap_or_else(|| note.preview.clone())
+                extract_search_snippet(&plain_body, &terms).unwrap_or_else(|| note.preview.clone())
             };
 
             hits.push((
@@ -1540,9 +1612,11 @@ impl NoteStore {
                 }
                 // v1.9.1：印签（标签）随字段级 LWW 完整同步，尊重显式清空（不再把空集合重新复活为正文旧标签）。
                 let synced_tags = normalize_tags(m.tags.clone());
-                if note.tags != synced_tags || !note.tags_initialized {
+                if note.tags != synced_tags || !note.tags_initialized || !note.todo_tag_initialized
+                {
                     note.tags = synced_tags;
                     note.tags_initialized = true;
+                    note.todo_tag_initialized = true;
                     dirty_metadata = true;
                 }
                 // v3.1.0：隐私级别（普通 / 防窥遮罩 / 私密暗匣）随字段级 LWW 跨端同步。
@@ -1592,8 +1666,15 @@ impl NoteStore {
             // v1.3.0：新建笔记也要带着胜者分类，否则手机新建的分类笔记
             // 同步到 PC 后会落到「未分类」。
             let category = winner.map(|m| m.category.clone()).unwrap_or_default();
-            let created = winner.and_then(|m| Self::ms_to_datetime(m.created_at)).unwrap_or(now);
-            let updated = winner.and_then(|m| Self::ms_to_datetime(m.updated_at)).unwrap_or(now);
+            let created = winner
+                .and_then(|m| Self::ms_to_datetime(m.created_at))
+                .unwrap_or(now);
+            let updated = winner
+                .and_then(|m| Self::ms_to_datetime(m.updated_at))
+                .unwrap_or(now);
+            let synced_kind = winner
+                .map(|m| normalize_kind(&m.kind))
+                .unwrap_or_else(|| "markdown".to_string());
             metadata_file.notes.push(NoteMetadata {
                 id: id.to_string(),
                 title,
@@ -1603,18 +1684,19 @@ impl NoteStore {
                 updated_at: updated,
                 word_count: count_words(content),
                 preview: plain.chars().take(80).collect(),
-                kind: winner
-                    .map(|m| normalize_kind(&m.kind))
-                    .unwrap_or_else(|| "markdown".to_string()),
+                kind: synced_kind.clone(),
                 deleted_at: winner.and_then(|m| (m.deleted_at > 0).then_some(m.deleted_at)),
                 pinned: winner.map(|m| m.pinned).unwrap_or(false),
                 cover_image: extract_cover_image(content),
                 tags: winner
                     .map(|m| normalize_tags(m.tags.clone()))
-                    .unwrap_or_else(|| extract_inline_tags(content)),
+                    .unwrap_or_else(|| extract_initial_tags(content, &synced_kind)),
                 tags_initialized: true,
+                todo_tag_initialized: true,
                 has_audio: extract_has_audio(content),
-                privacy: winner.map(|m| normalize_privacy(&m.privacy)).unwrap_or_default(),
+                privacy: winner
+                    .map(|m| normalize_privacy(&m.privacy))
+                    .unwrap_or_default(),
             });
             dirty_metadata = true;
             self.note_path_in_category(&file_name, &category)
@@ -1977,7 +2059,9 @@ impl NoteStore {
             "images" => IMAGE_EXT,
             "attachments" => {
                 if parts.len() != 2 {
-                    return Err(reject("attachments 下只允许单层图片文件，不跨端同步 originals/"));
+                    return Err(reject(
+                        "attachments 下只允许单层图片文件，不跨端同步 originals/",
+                    ));
                 }
                 IMAGE_EXT
             }
@@ -2082,11 +2166,7 @@ impl NoteStore {
     /// 落盘前强制校验 SHA-256 与字节数，防止传输损坏或被篡改；
     /// 已存在且哈希一致时直接返回 false（幂等，不重写、不触发 UI 刷新）。
     /// 同名但内容不同时不覆盖本地文件，明确报错交给诊断日志暴露。
-    pub fn sync_write_media(
-        &self,
-        meta: &AttachmentMeta,
-        bytes: &[u8],
-    ) -> Result<bool, AppError> {
+    pub fn sync_write_media(&self, meta: &AttachmentMeta, bytes: &[u8]) -> Result<bool, AppError> {
         let path = self.safe_media_path(&meta.path)?;
         let actual_hash = sha256_hex(bytes);
         if actual_hash != meta.hash || bytes.len() as u64 != meta.size {
@@ -2126,10 +2206,7 @@ impl NoteStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("media");
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("media");
         let tmp = path.with_file_name(format!(
             ".{file_name}.{}.{}.tmp",
             std::process::id(),
@@ -2373,7 +2450,9 @@ impl NoteStore {
         note.category = new_category.to_string();
         // v1.3.0：分类变更必须推进 LWW 时钟，否则两端判 in_sync，改动传不过去。
         let now = Utc::now();
-        let next_ms = now.timestamp_millis().max(note.updated_at.timestamp_millis() + 1);
+        let next_ms = now
+            .timestamp_millis()
+            .max(note.updated_at.timestamp_millis() + 1);
         note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
         let result = note.clone();
         self.save_metadata(&metadata_file)?;
@@ -2751,8 +2830,9 @@ impl NoteStore {
                 deleted_at: None,
                 pinned: false,
                 cover_image: extract_cover_image(&content),
-                tags: extract_inline_tags(&content),
+                tags: extract_initial_tags(&content, "markdown"),
                 tags_initialized: true,
+                todo_tag_initialized: true,
                 has_audio: extract_has_audio(&content),
                 privacy: String::new(),
             });
@@ -3074,11 +3154,7 @@ fn is_hex_color_like(tag: &str) -> bool {
 }
 
 fn sanitize_single_tag(raw: &str) -> Option<String> {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches('#')
-        .trim()
-        .trim_matches('/');
+    let trimmed = raw.trim().trim_start_matches('#').trim().trim_matches('/');
     if trimmed.is_empty() {
         return None;
     }
@@ -3251,6 +3327,150 @@ fn merge_manual_and_inline_tags(
         }
     }
     normalize_tags(merged)
+}
+
+/// v4.0.1：未完成清单自动印签名称（与双端预置印签一致）。
+pub const AUTO_TODO_TAG: &str = "待办";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ChecklistStats {
+    pub unchecked: usize,
+    pub checked: usize,
+}
+
+impl ChecklistStats {
+    pub(crate) fn has_unchecked(self) -> bool {
+        self.unchecked > 0
+    }
+
+    pub(crate) fn all_completed(self) -> bool {
+        self.unchecked == 0 && self.checked > 0
+    }
+}
+
+/// v4.0.1：解析 Markdown 正文中的 GFM 待办清单完成度（自动跳过围栏代码块与普通富文本笔记）。
+/// 兼容无序（`-`/`*`/`+`）、有序（`1.`/`1)`）、嵌套缩进与引用块（`> - [ ]`）内的任务项，
+/// 要求 `]` 后为行尾或空白字符，避免将 `- [x](https://...)` 链接误判为待办清单。
+pub(crate) fn extract_checklist_stats(content: &str, kind: &str) -> ChecklistStats {
+    if normalize_kind(kind) == "plain" {
+        return ChecklistStats::default();
+    }
+    let mut stats = ChecklistStats::default();
+    let mut fence: Option<(u8, usize)> = None;
+
+    for raw_line in content.lines() {
+        let mut rest = raw_line.trim_start_matches([' ', '\t']);
+        if let Some((fence_ch, fence_len)) = fence {
+            let leading = rest.bytes().take_while(|&b| b == fence_ch).count();
+            if leading >= fence_len && rest[leading..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        } else if rest.starts_with("```") || rest.starts_with("~~~") {
+            let fence_ch = rest.as_bytes()[0];
+            let fence_len = rest.bytes().take_while(|&b| b == fence_ch).count();
+            fence = Some((fence_ch, fence_len));
+            continue;
+        }
+
+        while let Some(after_quote) = rest.strip_prefix('>') {
+            rest = after_quote.trim_start_matches([' ', '\t']);
+        }
+
+        let after_marker = match rest.as_bytes().first().copied() {
+            Some(b'-' | b'*' | b'+') => {
+                let tail = &rest[1..];
+                if tail.starts_with(' ') || tail.starts_with('\t') {
+                    Some(tail.trim_start_matches([' ', '\t']))
+                } else {
+                    None
+                }
+            }
+            Some(first) if first.is_ascii_digit() => {
+                let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if (1..=9).contains(&digits) {
+                    let after_digits = &rest[digits..];
+                    if after_digits.starts_with('.') || after_digits.starts_with(')') {
+                        let tail = &after_digits[1..];
+                        if tail.starts_with(' ') || tail.starts_with('\t') {
+                            Some(tail.trim_start_matches([' ', '\t']))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        let Some(after_marker) = after_marker else {
+            continue;
+        };
+
+        let bytes = after_marker.as_bytes();
+        if bytes.len() < 3 || bytes[0] != b'[' || bytes[2] != b']' {
+            continue;
+        }
+        if !after_marker[3..]
+            .chars()
+            .next()
+            .map_or(true, char::is_whitespace)
+        {
+            continue;
+        }
+        match bytes[1] {
+            b' ' => stats.unchecked += 1,
+            b'x' | b'X' => stats.checked += 1,
+            _ => {}
+        }
+    }
+
+    stats
+}
+
+fn extract_initial_tags(content: &str, kind: &str) -> Vec<String> {
+    let mut tags = extract_inline_tags(content);
+    if extract_checklist_stats(content, kind).has_unchecked()
+        && !tags.iter().any(|t| t == AUTO_TODO_TAG)
+    {
+        tags.push(AUTO_TODO_TAG.to_string());
+    }
+    normalize_tags(tags)
+}
+
+/// 根据待办清单状态差分维护「待办」自动印签：
+/// - 从无未完成清单变为有未完成清单、或新增了未完成项、或存量笔记首次初始化 → 自动打标「待办」；
+/// - 清单全部完成（checked > 0 && unchecked == 0）或原本的未完成清单被全部清空 → 自动去标「待办」（正文显式写 `#待办` 除外）；
+/// - 无清单笔记手动打的「待办」以及用户在未完成项数未增加时手动 × 删掉的「待办」均严格尊重，不误删、不反复复活。
+fn reconcile_todo_tag(
+    mut tags: Vec<String>,
+    prev_checklist: ChecklistStats,
+    next_checklist: ChecklistStats,
+    next_inline_tags: &[String],
+    was_todo_initialized: bool,
+) -> Vec<String> {
+    let has_inline_todo = next_inline_tags.iter().any(|t| t == AUTO_TODO_TAG);
+    if next_checklist.has_unchecked() {
+        if !was_todo_initialized
+            || !prev_checklist.has_unchecked()
+            || next_checklist.unchecked > prev_checklist.unchecked
+        {
+            if !tags.iter().any(|t| t == AUTO_TODO_TAG) {
+                tags.push(AUTO_TODO_TAG.to_string());
+            }
+        }
+    } else if next_checklist.all_completed()
+        || (prev_checklist.has_unchecked() && !next_checklist.has_unchecked())
+    {
+        if !has_inline_todo {
+            tags.retain(|t| t != AUTO_TODO_TAG);
+        }
+    }
+    normalize_tags(tags)
 }
 
 /// v1.6.0：从 Markdown 或 HTML 富文本正文中提取首张图片引用，供列表卡片展示圆角封面缩略图。
@@ -3601,7 +3821,10 @@ fn migrate_html_image_tags(content: &str) -> String {
         let start = cursor + offset;
         // 只处理真正的 <img ...> 标签，跳过 <image> 之类的误匹配。
         let after_tag_name = lower.as_bytes().get(start + 4).copied();
-        if !matches!(after_tag_name, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
+        if !matches!(
+            after_tag_name,
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')
+        ) {
             out.push_str(&content[cursor..start + 4]);
             cursor = start + 4;
             continue;
@@ -3639,7 +3862,10 @@ fn is_percent_width_attr(value: &str) -> bool {
     let Some(num) = trimmed.strip_suffix('%') else {
         return false;
     };
-    !num.is_empty() && num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0 && v <= 100.0)
+    !num.is_empty()
+        && num
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v > 0.0 && v <= 100.0)
 }
 
 fn is_local_image_ref(src: &str) -> bool {
@@ -3669,9 +3895,13 @@ fn isolate_markdown_images(content: &str) -> String {
         let mut found = false;
         while let Some(offset) = line[cursor..].find("![") {
             let start = cursor + offset;
-            let Some(alt_offset) = line[start..].find("](") else { break };
+            let Some(alt_offset) = line[start..].find("](") else {
+                break;
+            };
             let alt_end = start + alt_offset;
-            let Some(paren_offset) = line[alt_end + 2..].find(')') else { break };
+            let Some(paren_offset) = line[alt_end + 2..].find(')') else {
+                break;
+            };
             let end = alt_end + 2 + paren_offset + 1;
             let image = &line[start..end];
             cursor = end;
@@ -3766,13 +3996,12 @@ fn cleanup_html_markup(content: &str) -> String {
                 let tag = &content[i..end];
                 match html_tag_name(tag).as_str() {
                     "br" => out.push('\n'),
-                    "p" | "/p" | "div" | "/div" | "section" | "/section"
-                    | "blockquote" | "/blockquote" | "hr" | "h1" | "/h1"
-                    | "h2" | "/h2" | "h3" | "/h3" | "h4" | "/h4"
-                    | "h5" | "/h5" | "h6" | "/h6" => out.push_str("\n\n"),
-                    "span" | "/span" | "u" | "/u" | "b" | "/b"
-                    | "strong" | "/strong" | "i" | "/i" | "em" | "/em"
-                    | "font" | "/font" | "center" | "/center" | "mark" | "/mark" => {}
+                    "p" | "/p" | "div" | "/div" | "section" | "/section" | "blockquote"
+                    | "/blockquote" | "hr" | "h1" | "/h1" | "h2" | "/h2" | "h3" | "/h3" | "h4"
+                    | "/h4" | "h5" | "/h5" | "h6" | "/h6" => out.push_str("\n\n"),
+                    "span" | "/span" | "u" | "/u" | "b" | "/b" | "strong" | "/strong" | "i"
+                    | "/i" | "em" | "/em" | "font" | "/font" | "center" | "/center" | "mark"
+                    | "/mark" => {}
                     _ => out.push_str(tag),
                 }
                 i = end;
@@ -3860,31 +4089,47 @@ mod tests {
         assert_eq!(store.list_trash_notes().unwrap().len(), 1);
         let snapshot = store.sync_snapshot().expect("sync snapshot");
         assert!(
-            snapshot.iter().any(|(doc_id, body)| doc_id == &id && body == "正文必须保留"),
+            snapshot
+                .iter()
+                .any(|(doc_id, body)| doc_id == &id && body == "正文必须保留"),
             "软删笔记正文必须仍参与同步，否则对端回收站拿不到正文"
         );
         let meta = store.sync_get_meta(&id);
         assert!(meta.deleted_at > 0, "删除标记要写进同步元数据");
-        assert!(meta.updated_at > created.updated_at.timestamp_millis(), "LWW 时钟必须推进");
+        assert!(
+            meta.updated_at > created.updated_at.timestamp_millis(),
+            "LWW 时钟必须推进"
+        );
 
         store.restore_note(&id).expect("restore");
         assert_eq!(store.list_notes().unwrap().len(), 1);
         assert!(store.list_trash_notes().unwrap().is_empty());
         assert_eq!(store.sync_get_meta(&id).deleted_at, 0);
-        assert!(store.sync_get_meta(&id).updated_at > meta.updated_at, "恢复也要推进时钟");
+        assert!(
+            store.sync_get_meta(&id).updated_at > meta.updated_at,
+            "恢复也要推进时钟"
+        );
     }
 
     /// v1.3.0：分类路径允许多级，但拒绝路径穿越。
     #[test]
     fn multi_level_categories_are_enumerated_and_paths_stay_safe() {
         let store = test_store("multi-level-category");
-        store.create_category("交易笔记/Brahim/基础课程").expect("nested category");
+        store
+            .create_category("交易笔记/Brahim/基础课程")
+            .expect("nested category");
         let categories = store.list_categories().expect("list categories");
         assert!(categories.contains(&"交易笔记".to_string()));
         assert!(categories.contains(&"交易笔记/Brahim".to_string()));
         assert!(categories.contains(&"交易笔记/Brahim/基础课程".to_string()));
-        assert!(store.create_category("交易笔记/../越界").is_err(), "必须拒绝 .. 路径穿越");
-        assert!(store.create_category("C:////Windows").is_err(), "必须拒绝 Windows 分隔符");
+        assert!(
+            store.create_category("交易笔记/../越界").is_err(),
+            "必须拒绝 .. 路径穿越"
+        );
+        assert!(
+            store.create_category("C:////Windows").is_err(),
+            "必须拒绝 Windows 分隔符"
+        );
 
         let created = store
             .create_note(SaveNoteRequest {
@@ -3896,7 +4141,10 @@ mod tests {
             .expect("create nested note");
         let path = store.note_path_in_category(&created.file_name, &created.category);
         assert!(path.exists(), "正文应落在多级子目录");
-        assert_eq!(store.list_notes().unwrap()[0].category, "交易笔记/Brahim/基础课程");
+        assert_eq!(
+            store.list_notes().unwrap()[0].category,
+            "交易笔记/Brahim/基础课程"
+        );
     }
 
     #[test]
@@ -4727,7 +4975,10 @@ mod tests {
             "<u>灰绿色块</u><span style=\"color:red\">标记</span></div>"
         );
         let cleaned = cleanup_html_markup(input);
-        assert!(!cleaned.contains('<'), "编辑区不应再出现 HTML 标签: {cleaned}");
+        assert!(
+            !cleaned.contains('<'),
+            "编辑区不应再出现 HTML 标签: {cleaned}"
+        );
         assert!(cleaned.contains("和高级课程第14节课结合理解"));
         assert!(cleaned.contains("2. 有效区间：灰绿色块标记"));
         assert_eq!(cleanup_html_markup(&cleaned), cleaned, "清理必须幂等");
@@ -4801,7 +5052,9 @@ mod tests {
             .expect("create categorized note");
         let clock0 = store.sync_get_meta(&created.id).updated_at;
 
-        store.rename_category("A", "X").expect("rename parent category");
+        store
+            .rename_category("A", "X")
+            .expect("rename parent category");
         let meta1 = store.sync_get_meta(&created.id);
         assert_eq!(meta1.category, "X/B");
         assert!(meta1.updated_at > clock0, "重命名分类必须推进 LWW 时钟");
@@ -4809,13 +5062,18 @@ mod tests {
         store.delete_category("X").expect("delete parent category");
         let meta2 = store.sync_get_meta(&created.id);
         assert_eq!(meta2.category, "");
-        assert!(meta2.updated_at > meta1.updated_at, "删除分类也必须推进 LWW 时钟");
+        assert!(
+            meta2.updated_at > meta1.updated_at,
+            "删除分类也必须推进 LWW 时钟"
+        );
     }
 
     #[test]
     fn sync_list_media_includes_edited_attachments_and_skips_originals() {
         let store = test_store("sync-media-attachments");
-        let ref_path = store.save_attachment(b"\x89PNG-edited", "png").expect("save attachment");
+        let ref_path = store
+            .save_attachment(b"\x89PNG-edited", "png")
+            .expect("save attachment");
         store
             .save_original_image("backup.png", b"\x89PNG-original")
             .expect("save original");
@@ -4824,7 +5082,9 @@ mod tests {
         let rel = ref_path.trim_start_matches('/');
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].path, rel);
-        assert!(store.safe_media_path("attachments/originals/backup.png").is_err());
+        assert!(store
+            .safe_media_path("attachments/originals/backup.png")
+            .is_err());
     }
 
     #[test]
@@ -4844,23 +5104,39 @@ mod tests {
                 category: String::new(),
             })
             .expect("create note");
-        let att_ref = store.save_attachment(b"\x89PNG-att", "png").expect("save att");
-        let audio_rel = store.save_audio(&note.id, b"WEBM-audio", "webm").expect("save audio");
+        let att_ref = store
+            .save_attachment(b"\x89PNG-att", "png")
+            .expect("save att");
+        let audio_rel = store
+            .save_audio(&note.id, b"WEBM-audio", "webm")
+            .expect("save audio");
         fs::create_dir_all(data_dir.join("sync")).expect("create sync dir");
-        fs::write(data_dir.join("sync").join("state.json"), r#"{"version":1,"deviceId":"d1"}"#)
-            .expect("write sync state");
+        fs::write(
+            data_dir.join("sync").join("state.json"),
+            r#"{"version":1,"deviceId":"d1"}"#,
+        )
+        .expect("write sync state");
 
         let target = root.join("migrated");
         let new_store = store.migrate_data_to(&target).expect("migrate all");
-        assert_eq!(new_store.get_attachment(&att_ref).expect("att after migrate"), b"\x89PNG-att");
+        assert_eq!(
+            new_store
+                .get_attachment(&att_ref)
+                .expect("att after migrate"),
+            b"\x89PNG-att"
+        );
         assert!(target.join(&audio_rel).exists());
         assert!(target.join("sync").join("state.json").exists());
     }
 
     #[test]
     fn html_attr_ignores_data_floral_src_when_reading_src() {
-        let tag = r#"<img data-floral-src="http://asset.localhost/foo" src="images/_shared/real.png">"#;
-        assert_eq!(html_attr(tag, "src").as_deref(), Some("images/_shared/real.png"));
+        let tag =
+            r#"<img data-floral-src="http://asset.localhost/foo" src="images/_shared/real.png">"#;
+        assert_eq!(
+            html_attr(tag, "src").as_deref(),
+            Some("images/_shared/real.png")
+        );
     }
 
     #[test]
@@ -4874,8 +5150,14 @@ mod tests {
         fs::write(notes_dir.join(&old_file), "内容").expect("write old");
         fs::write(notes_dir.join(&new_file), "内容").expect("write new");
 
-        let older = Utc.timestamp_millis_opt(1_795_273_088_000).single().unwrap();
-        let newer = Utc.timestamp_millis_opt(1_795_352_301_000).single().unwrap();
+        let older = Utc
+            .timestamp_millis_opt(1_795_273_088_000)
+            .single()
+            .unwrap();
+        let newer = Utc
+            .timestamp_millis_opt(1_795_352_301_000)
+            .single()
+            .unwrap();
         let meta = MetadataFile {
             notes: vec![
                 NoteMetadata {
@@ -4893,6 +5175,7 @@ mod tests {
                     cover_image: None,
                     tags: Vec::new(),
                     tags_initialized: false,
+                    todo_tag_initialized: false,
                     has_audio: false,
                     privacy: String::new(),
                 },
@@ -4911,6 +5194,7 @@ mod tests {
                     cover_image: None,
                     tags: Vec::new(),
                     tags_initialized: false,
+                    todo_tag_initialized: false,
                     has_audio: false,
                     privacy: String::new(),
                 },
@@ -4998,9 +5282,305 @@ mod tests {
         assert!(store.read_note(&created.id).unwrap().tags.is_empty());
 
         // 重新贴「核心」并验证全文检索命中 #核心
-        store.set_tags(&created.id, vec!["核心".into()]).expect("re-tag");
+        store
+            .set_tags(&created.id, vec!["核心".into()])
+            .expect("re-tag");
         let hits = store.search_notes("#核心").expect("search by tag");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, created.id);
+    }
+
+    #[test]
+    fn extract_checklist_stats_handles_gfm_variants_and_ignores_code_links_and_plain() {
+        let md = "\
+# 清单测试
+- [ ] 未完成一
+  * [X] 已完成缩进
+> + [ ] 引用内未完成
+1. [x] 有序已完成
+- [x](https://example.com) 这不是待办而是链接
+- [ ]
+```markdown
+- [ ] 代码块里不算待办
+- [x] 代码块里不算已完成
+```";
+        let stats = extract_checklist_stats(md, "markdown");
+        assert_eq!(
+            stats,
+            ChecklistStats {
+                unchecked: 3,
+                checked: 2,
+            }
+        );
+        // 普通富文本笔记不参与 Markdown 清单打标
+        assert_eq!(
+            extract_checklist_stats("<p>- [ ] 普通笔记文本</p>", "plain"),
+            ChecklistStats::default()
+        );
+    }
+
+    #[test]
+    fn auto_todo_tag_lifecycle_adds_removes_and_respects_manual_tags() {
+        let store = test_store("auto-todo-lifecycle");
+
+        // 1. 新建含未完成清单的笔记 → 自动打标「待办」
+        let created = store
+            .create_note(SaveNoteRequest {
+                title: "购物清单".into(),
+                content: "- [ ] 买牛奶\n- [ ] 买鸡蛋".into(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .expect("create checklist note");
+        assert_eq!(created.tags, vec!["待办"]);
+
+        // 2. 完成其中一项仍有未完成项 → 保留「待办」
+        let partial = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "购物清单".into(),
+                    content: "- [x] 买牛奶\n- [ ] 买鸡蛋".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("partial check");
+        assert_eq!(partial.tags, vec!["待办"]);
+
+        // 3. 全部清单完成 → 自动去标「待办」
+        let all_done = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "购物清单".into(),
+                    content: "- [x] 买牛奶\n- [x] 买鸡蛋".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("all checked");
+        assert!(all_done.tags.is_empty());
+
+        // 4. 反勾选一项变回未完成 → 自动重新打标「待办」
+        let reopened = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "购物清单".into(),
+                    content: "- [x] 买牛奶\n- [ ] 买鸡蛋".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("reopen task");
+        assert_eq!(reopened.tags, vec!["待办"]);
+
+        // 5. 用户手动 × 去掉「待办」后修改无关文案 → 不反复复活；新增新未完成项时重新打标
+        store
+            .set_tags(&created.id, vec!["生活".into()])
+            .expect("manual remove todo");
+        let minor_edit = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "购物清单".into(),
+                    content: "补充说明\n- [x] 买牛奶\n- [ ] 买鸡蛋".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("minor edit");
+        assert_eq!(minor_edit.tags, vec!["生活"]);
+
+        let added_task = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "购物清单".into(),
+                    content: "补充说明\n- [x] 买牛奶\n- [ ] 买鸡蛋\n- [ ] 买面包".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("add another task");
+        assert_eq!(added_task.tags, vec!["生活", "待办"]);
+
+        // 6. 删除全部清单项 → 自动去标「待办」且保留其他手动标签
+        let removed_list = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "购物清单".into(),
+                    content: "纯文本记录".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("remove checklist");
+        assert_eq!(removed_list.tags, vec!["生活"]);
+
+        // 7. 无清单笔记手动贴「待办」→ 编辑正文后绝不误删
+        store
+            .set_tags(&created.id, vec!["生活".into(), "待办".into()])
+            .expect("manual todo on plain md");
+        let manual_preserved = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "购物清单".into(),
+                    content: "纯文本记录，再加一句".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("preserve manual todo");
+        assert_eq!(manual_preserved.tags, vec!["生活", "待办"]);
+    }
+
+    #[test]
+    fn list_notes_backfills_legacy_checklist_todo_tag_once_without_moving_timestamps_or_dropping_trash(
+    ) {
+        let store = test_store("legacy-todo-backfill");
+        let notes_dir = store.notes_dir();
+        fs::create_dir_all(&notes_dir).expect("create notes dir");
+
+        let open_id = "11111111-1111-4111-8111-111111111111";
+        let done_id = "22222222-2222-4222-8222-222222222222";
+        let trash_id = "33333333-3333-4333-8333-333333333333";
+        fs::write(
+            notes_dir.join(format!("{open_id}_open.md")),
+            "- [ ] 遗留任务",
+        )
+        .unwrap();
+        fs::write(notes_dir.join(format!("{done_id}_done.md")), "- [x] 已完成").unwrap();
+        fs::write(
+            notes_dir.join(format!("{trash_id}_trash.md")),
+            "- [ ] 回收站",
+        )
+        .unwrap();
+
+        let old_ts = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let legacy_meta = MetadataFile {
+            notes: vec![
+                NoteMetadata {
+                    id: open_id.into(),
+                    title: "open".into(),
+                    file_name: format!("{open_id}_open.md"),
+                    category: String::new(),
+                    created_at: old_ts,
+                    updated_at: old_ts,
+                    word_count: 4,
+                    preview: "遗留任务".into(),
+                    kind: "markdown".into(),
+                    deleted_at: None,
+                    pinned: false,
+                    cover_image: None,
+                    tags: vec!["工作".into()],
+                    tags_initialized: true,
+                    todo_tag_initialized: false,
+                    has_audio: false,
+                    privacy: String::new(),
+                },
+                NoteMetadata {
+                    id: done_id.into(),
+                    title: "done".into(),
+                    file_name: format!("{done_id}_done.md"),
+                    category: String::new(),
+                    created_at: old_ts,
+                    updated_at: old_ts,
+                    word_count: 3,
+                    preview: "已完成".into(),
+                    kind: "markdown".into(),
+                    deleted_at: None,
+                    pinned: false,
+                    cover_image: None,
+                    tags: vec!["待办".into()],
+                    tags_initialized: true,
+                    todo_tag_initialized: false,
+                    has_audio: false,
+                    privacy: String::new(),
+                },
+                NoteMetadata {
+                    id: trash_id.into(),
+                    title: "trash".into(),
+                    file_name: format!("{trash_id}_trash.md"),
+                    category: String::new(),
+                    created_at: old_ts,
+                    updated_at: old_ts,
+                    word_count: 3,
+                    preview: "回收站".into(),
+                    kind: "markdown".into(),
+                    deleted_at: Some(1_700_000_000_000),
+                    pinned: false,
+                    cover_image: None,
+                    tags: Vec::new(),
+                    tags_initialized: true,
+                    todo_tag_initialized: false,
+                    has_audio: false,
+                    privacy: String::new(),
+                },
+            ],
+        };
+        store
+            .save_metadata(&legacy_meta)
+            .expect("write legacy metadata");
+
+        let listed = store.list_notes().expect("list notes");
+        let open_meta = listed.iter().find(|n| n.id == open_id).expect("open note");
+        let done_meta = listed.iter().find(|n| n.id == done_id).expect("done note");
+        assert_eq!(open_meta.tags, vec!["工作", "待办"]);
+        assert_eq!(open_meta.updated_at, old_ts, "被动补标不得改变原有更新时间");
+        assert!(done_meta.tags.is_empty(), "存量全部完成清单应自动去标");
+        // 回收站软删条目必须完整保留
+        let trash = store.list_trash_notes().expect("trash preserved");
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0].id, trash_id);
+
+        // 用户手动移除「待办」后，再次 list_notes 绝不复活
+        store
+            .set_tags(open_id, vec!["工作".into()])
+            .expect("remove todo");
+        let listed_again = store.list_notes().expect("list again");
+        let open_again = listed_again.iter().find(|n| n.id == open_id).unwrap();
+        assert_eq!(open_again.tags, vec!["工作"]);
+    }
+
+    #[test]
+    fn update_note_advances_updated_at_monotonically_under_clock_skew() {
+        let store = test_store("monotonic-update-clock");
+        let created = store
+            .create_note(SaveNoteRequest {
+                title: "时钟测试".into(),
+                content: "- [ ] 任务".into(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .expect("create note");
+
+        // 模拟另一台设备时钟快了 60 秒并已同步写入本地 metadata
+        let future_ts = Utc::now() + chrono::Duration::seconds(60);
+        let mut meta = store.load_metadata().expect("load metadata");
+        meta.notes[0].updated_at = future_ts;
+        store.save_metadata(&meta).expect("save future timestamp");
+
+        let updated = store
+            .update_note(
+                &created.id,
+                SaveNoteRequest {
+                    title: "时钟测试".into(),
+                    content: "- [x] 任务".into(),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .expect("update note");
+        assert!(
+            updated.updated_at.timestamp_millis() > future_ts.timestamp_millis(),
+            "update_note 必须严格推进 LWW 时钟以抵抗跨端时钟偏差"
+        );
+        assert!(updated.tags.is_empty());
     }
 }

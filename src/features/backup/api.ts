@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
+import i18n from "../../locales";
 import { shareNativeBackupFile } from "../platform/floatingBubble";
 
 export interface BackupExportResult {
@@ -13,11 +14,11 @@ export interface BackupExportResult {
   archiveBytes: number;
 }
 
-function defaultBackupFileName(): string {
-  const now = new Date();
+export function defaultBackupFileName(now: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `花笺备份-${stamp}.zip`;
+  const prefix = i18n.t("settings.storage.backupFilePrefix", { defaultValue: "素记备份" });
+  return `${prefix}-${stamp}.zip`;
 }
 
 export function formatByteSize(bytes: number): string {
@@ -35,7 +36,12 @@ export async function exportFullBackup(isMobile: boolean): Promise<BackupExportR
   if (!isMobile) {
     const selected = await save({
       defaultPath: defaultBackupFileName(),
-      filters: [{ name: "ZIP 备份压缩包", extensions: ["zip"] }],
+      filters: [
+        {
+          name: i18n.t("settings.storage.backupZipFilter", { defaultValue: "ZIP 备份压缩包" }),
+          extensions: ["zip"],
+        },
+      ],
     });
     if (!selected) return null;
     targetPath = selected;

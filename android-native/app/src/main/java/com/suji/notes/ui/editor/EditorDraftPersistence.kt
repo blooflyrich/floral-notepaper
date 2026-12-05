@@ -1,8 +1,10 @@
 package com.suji.notes.ui.editor
 
+import com.suji.notes.core.Note
 import com.suji.notes.core.SaveNoteRequest
 import com.suji.notes.core.SujiRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -10,6 +12,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+internal data class PreparedLoadedNote(
+    val note: Note,
+    val plainBlocks: List<PlainBlock>?,
+    val preparsedMarkdown: PreparsedMarkdownBlocks?
+)
 
 enum class EditorSaveState { SAVED, DIRTY, SAVING, ERROR }
 
@@ -45,11 +53,13 @@ class EditorDraftPersistence(
     private val onStateUpdate: (EditorSaveState) -> Unit,
     private val onMaterialized: (noteId: String, updatedAt: String, sessionKey: Long) -> Unit,
     private val onUpdatedAt: (String) -> Unit,
+    private val onTagsSynced: (List<String>) -> Unit = {},
     private val onNotesChanged: () -> Unit,
     private val onToast: (String) -> Unit
 ) {
     private val mutex = Mutex()
     private var debounceJob: Job? = null
+    private var externalReloadJob: Job? = null
     private var lastSaved: SavedContentTuple? = null
     private var exitFlushed = false
 
@@ -62,6 +72,7 @@ class EditorDraftPersistence(
     }
 
     fun scheduleDebouncedSave() {
+        externalReloadJob?.cancel()
         onStateUpdate(EditorSaveState.DIRTY)
         debounceJob?.cancel()
         debounceJob = scope.launch {
@@ -71,8 +82,43 @@ class EditorDraftPersistence(
     }
 
     fun saveNow(manual: Boolean) {
+        externalReloadJob?.cancel()
         debounceJob?.cancel()
         scope.launch { persistLocked(manual = manual) }
+    }
+
+    /** 后台预解析 Markdown/普通笔记块并预热本地图片真实宽高比，供首开与远端热同步复用。 */
+    internal suspend fun prepareLoadedNote(loaded: Note, renderHtmlMarkdown: Boolean): PreparedLoadedNote {
+        val preParsedPlain = if (loaded.isPlain) {
+            withContext(Dispatchers.Default) { PlainHtmlCodec.parseHtmlToBlocks(loaded.content) }
+        } else null
+        val preParsedMd = if (!loaded.isPlain) {
+            val effHtml = shouldRenderHtmlMarkdown(loaded.content, renderHtmlMarkdown)
+            val blks = withContext(Dispatchers.Default) { SujiMarkdownParser.parse(loaded.content, renderHtml = effHtml) }
+            PreparsedMarkdownBlocks(loaded.content, effHtml, blks)
+        } else null
+        EditorImageAspectCache.prewarmFromContent(loaded.content, repo::resolveMediaFile)
+        return PreparedLoadedNote(loaded, preParsedPlain, preParsedMd)
+    }
+
+    /** 在无本地未保存修改且串行持锁的前提下热拉取远端同步正文，避免与本地保存竞态或打断用户输入。 */
+    internal fun scheduleExternalReload(
+        targetNoteId: String,
+        renderHtmlMarkdown: Boolean,
+        shouldSkip: (Note) -> Boolean,
+        onPrepared: (PreparedLoadedNote) -> Unit
+    ) {
+        if (exitFlushed || targetNoteId.isBlank()) return
+        externalReloadJob?.cancel()
+        externalReloadJob = scope.launch {
+            mutex.withLock {
+                if (exitFlushed) return@withLock
+                val loaded = repo.getNote(targetNoteId).getOrNull() ?: return@withLock
+                if (shouldSkip(loaded)) return@withLock
+                val prepared = prepareLoadedNote(loaded, renderHtmlMarkdown)
+                if (!exitFlushed) onPrepared(prepared)
+            }
+        }
     }
 
     suspend fun ensureMaterialized(): String? = mutex.withLock {
@@ -87,6 +133,7 @@ class EditorDraftPersistence(
     fun cancelPendingAndSkipFlush() {
         exitFlushed = true
         debounceJob?.cancel()
+        externalReloadJob?.cancel()
     }
 
     /** 退页同步捕获当前快照并经 `NonCancellable` 串行冲刷或静默清理空白草稿。 */
@@ -94,6 +141,7 @@ class EditorDraftPersistence(
         if (exitFlushed) return
         exitFlushed = true
         debounceJob?.cancel()
+        externalReloadJob?.cancel()
         val snap = readSnapshot()
         val isEmpty = MarkdownEditHelpers.isEffectivelyEmpty(
             snap.title, snap.content, snap.tags, snap.pinned, snap.privacy
@@ -151,6 +199,7 @@ class EditorDraftPersistence(
             .onSuccess { updated ->
                 lastSaved = target
                 onUpdatedAt(updated.updatedAt)
+                onTagsSynced(updated.tags)
                 onStateUpdate(EditorSaveState.SAVED)
                 onNotesChanged()
                 if (manual) onToast("已保存")
@@ -166,7 +215,14 @@ class EditorDraftPersistence(
             .onFailure { onToast("创建笔记失败：${it.message}") }
             .getOrNull() ?: return null
         if (snap.privacy.isNotBlank()) repo.setPrivacy(created.id, snap.privacy)
-        if (snap.tags.isNotEmpty()) repo.setTags(created.id, snap.tags)
+        val mergedTags = LinkedHashMap<String, String>().apply {
+            snap.tags.forEach { t -> putIfAbsent(t.lowercase(), t) }
+            created.tags.forEach { t -> putIfAbsent(t.lowercase(), t) }
+        }.values.toList()
+        if (mergedTags != created.tags) {
+            repo.setTags(created.id, mergedTags)
+        }
+        onTagsSynced(mergedTags)
         if (snap.pinned) repo.togglePin(created.id)
         lastSaved = SavedContentTuple(snap.title, snap.content, snap.category)
         onMaterialized(created.id, created.updatedAt, sessionKey)

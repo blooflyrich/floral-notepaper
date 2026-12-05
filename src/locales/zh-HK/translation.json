@@ -521,6 +521,8 @@
       "backupDesc": "打包全部筆記、印籤、圖片、錄音與分類為標準 ZIP 並調起系統儲存/分享。",
       "exportBackup": "匯出備份",
       "exporting": "打包中…",
+      "backupFilePrefix": "素記備份",
+      "backupZipFilter": "ZIP 備份壓縮包",
       "cleanTitle": "清理全庫未使用圖片",
       "cleanDesc": "掃描全部活躍筆記附件目錄，安全清除正文已不再引用的殘留圖片。",
       "cleanNow": "立即清理",
@@ -536,7 +538,12 @@
     "saveFailed": "儲存圖片失敗",
     "loadFailed": "載入圖片失敗",
     "restored": "已還原原圖",
-    "restoreFailed": "還原原圖失敗"
+    "restoreFailed": "還原原圖失敗",
+    "copyImage": "複製圖片",
+    "copyImageShortcut": "複製圖片（Ctrl+C）",
+    "copied": "已複製圖片",
+    "copiedShort": "已複製",
+    "copyFailed": "複製圖片失敗"
   },
   "sync": {
     "title": "區域網路同步",

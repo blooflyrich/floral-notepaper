@@ -4,15 +4,34 @@ import { listen } from "@tauri-apps/api/event";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getConfig } from "../features/settings/api";
 import type { AppConfig } from "../features/settings/types";
+import { copyImageToClipboard, extractCopyableImageSource } from "../features/images/copyImage";
+import { getErrorMessage } from "../features/notes/api";
 import { requestSurfaceAction } from "../features/windows/surfaceActions";
 import { getTileContextMenuItems } from "../features/windows/tileContextMenu";
 import { POPUP_VIEWPORT_MARGIN, useViewportPopupPosition } from "./popupPosition";
+import { showToast } from "./Toast";
 
 interface MenuState {
   x: number;
   y: number;
   hasSelection: boolean;
-  type: "edit" | "tile";
+  hasImage: boolean;
+  type: "edit" | "tile" | "image";
+}
+
+function findCopyableImage(target: HTMLElement): HTMLImageElement | null {
+  const img = target.closest<HTMLImageElement>("img");
+  if (!img) return null;
+  if (
+    img.hasAttribute("data-floral-raw-src") ||
+    img.hasAttribute("data-floral-src") ||
+    img.hasAttribute("data-floral-image") ||
+    img.classList.contains("floral-lightbox-img") ||
+    img.closest(".markdown-selectable, .floral-rich-editor, .floral-lightbox-backdrop")
+  ) {
+    return img;
+  }
+  return null;
 }
 
 const textareaSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
@@ -29,6 +48,7 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   const editableTargetRef = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLElement | null>(
     null,
   );
+  const imageTargetRef = useRef<HTMLImageElement | null>(null);
   const tileCtrlCloseRef = useRef(true);
   const tileContextMenuItems = useMemo(() => getTileContextMenuItems(t), [t]);
 
@@ -52,8 +72,9 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
       const isEditable =
         target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable;
       const tileTarget = target.closest<HTMLElement>('[data-context-menu="tile"]');
+      const imageTarget = findCopyableImage(target);
 
-      if (!isEditable && !tileTarget) {
+      if (!isEditable && !tileTarget && !imageTarget) {
         event.preventDefault();
         return;
       }
@@ -71,22 +92,40 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
 
       if (tileTarget) {
         editableTargetRef.current = null;
+        imageTargetRef.current = imageTarget;
         setMenuClosing(false);
         setMenu({
           x: event.clientX,
           y: event.clientY,
           hasSelection: false,
+          hasImage: Boolean(imageTarget),
           type: "tile",
         });
         return;
       }
 
+      if (imageTarget && !isEditable) {
+        editableTargetRef.current = null;
+        imageTargetRef.current = imageTarget;
+        setMenuClosing(false);
+        setMenu({
+          x: event.clientX,
+          y: event.clientY,
+          hasSelection: false,
+          hasImage: true,
+          type: "image",
+        });
+        return;
+      }
+
       editableTargetRef.current = target;
+      imageTargetRef.current = imageTarget;
       setMenuClosing(false);
       setMenu({
         x: event.clientX,
         y: event.clientY,
         hasSelection: selection.length > 0,
+        hasImage: Boolean(imageTarget),
         type: "edit",
       });
     }
@@ -169,51 +208,77 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
     dismissMenu();
   };
 
+  const runCopyImage = useCallback(async () => {
+    const img = imageTargetRef.current;
+    dismissMenu();
+    if (!img) return;
+    try {
+      await copyImageToClipboard(extractCopyableImageSource(img));
+      showToast(t("imageEditor.copied", { defaultValue: "已复制图片" }), "info");
+    } catch (err) {
+      showToast(
+        `${t("imageEditor.copyFailed", { defaultValue: "复制图片失败" })}：${getErrorMessage(err)}`,
+        "error",
+      );
+    }
+  }, [dismissMenu, t]);
+
   const runSurfaceAction = (action: (typeof tileContextMenuItems)[number]["action"]) => {
     requestSurfaceAction(action);
     dismissMenu();
   };
 
-  const items = useMemo(
-    () =>
-      menu
-        ? menu.type === "tile"
-          ? tileContextMenuItems.map((item) => ({
-              ...item,
-              shortcut: "",
-              action: () => runSurfaceAction(item.action),
-              disabled: false,
-            }))
-          : [
-              {
-                label: t("contextMenu.edit.cut", { defaultValue: "剪切" }),
-                shortcut: "Ctrl+X",
-                action: () => runCommand("cut"),
-                disabled: !menu.hasSelection,
-              },
-              {
-                label: t("contextMenu.edit.copy", { defaultValue: "复制" }),
-                shortcut: "Ctrl+C",
-                action: () => runCommand("copy"),
-                disabled: !menu.hasSelection,
-              },
-              {
-                label: t("contextMenu.edit.paste", { defaultValue: "粘贴" }),
-                shortcut: "Ctrl+V",
-                action: () => runCommand("paste"),
-                disabled: false,
-              },
-              { separator: true as const },
-              {
-                label: t("contextMenu.edit.selectAll", { defaultValue: "全选" }),
-                shortcut: "Ctrl+A",
-                action: () => runCommand("selectAll"),
-                disabled: false,
-              },
-            ]
-        : [],
-    [menu, runCommand, t, tileContextMenuItems],
-  );
+  const items = useMemo(() => {
+    if (!menu) return [];
+    const copyImageItem = {
+      label: t("imageEditor.copyImage", { defaultValue: "复制图片" }),
+      shortcut: "Ctrl+C",
+      action: () => runCopyImage(),
+      disabled: false,
+    };
+    if (menu.type === "image") {
+      return [copyImageItem];
+    }
+    if (menu.type === "tile") {
+      const tileItems = tileContextMenuItems.map((item) => ({
+        ...item,
+        shortcut: "",
+        action: () => runSurfaceAction(item.action),
+        disabled: false,
+      }));
+      return menu.hasImage
+        ? [copyImageItem, { separator: true as const }, ...tileItems]
+        : tileItems;
+    }
+    const editItems = [
+      {
+        label: t("contextMenu.edit.cut", { defaultValue: "剪切" }),
+        shortcut: "Ctrl+X",
+        action: () => runCommand("cut"),
+        disabled: !menu.hasSelection,
+      },
+      {
+        label: t("contextMenu.edit.copy", { defaultValue: "复制" }),
+        shortcut: "Ctrl+C",
+        action: () => runCommand("copy"),
+        disabled: !menu.hasSelection,
+      },
+      {
+        label: t("contextMenu.edit.paste", { defaultValue: "粘贴" }),
+        shortcut: "Ctrl+V",
+        action: () => runCommand("paste"),
+        disabled: false,
+      },
+      { separator: true as const },
+      {
+        label: t("contextMenu.edit.selectAll", { defaultValue: "全选" }),
+        shortcut: "Ctrl+A",
+        action: () => runCommand("selectAll"),
+        disabled: false,
+      },
+    ];
+    return menu.hasImage ? [copyImageItem, { separator: true as const }, ...editItems] : editItems;
+  }, [menu, runCommand, runCopyImage, t, tileContextMenuItems]);
 
   return (
     <>

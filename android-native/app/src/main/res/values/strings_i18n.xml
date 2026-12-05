@@ -100,6 +100,11 @@
     <string name="tr_errors_unsupported_shortcut">%1$s 配置无效</string>
     <string name="tr_errors_unsupported_shortcut_generic">快捷键配置无效</string>
     <string name="tr_image_editor_click_to_edit">点击编辑图片</string>
+    <string name="tr_image_editor_copied">已复制图片</string>
+    <string name="tr_image_editor_copied_short">已复制</string>
+    <string name="tr_image_editor_copy_failed">复制图片失败</string>
+    <string name="tr_image_editor_copy_image">复制图片</string>
+    <string name="tr_image_editor_copy_image_shortcut">复制图片（Ctrl+C）</string>
     <string name="tr_image_editor_load_failed">加载图片失败</string>
     <string name="tr_image_editor_restore_failed">恢复原图失败</string>
     <string name="tr_image_editor_restored">已恢复原图</string>
@@ -345,7 +350,9 @@
     <string name="tr_settings_shortcut_press_hint">按下快捷键；按 Delete 清空。</string>
     <string name="tr_settings_split_scroll_sync">分栏同步滚动</string>
     <string name="tr_settings_storage_backup_desc">打包全部笔记、印签、图片、录音与分类为标准 ZIP 并调起系统保存/分享。</string>
+    <string name="tr_settings_storage_backup_file_prefix">素记备份</string>
     <string name="tr_settings_storage_backup_title">一键全量 ZIP 备份</string>
+    <string name="tr_settings_storage_backup_zip_filter">ZIP 备份压缩包</string>
     <string name="tr_settings_storage_clean_desc">扫描全部活跃笔记附件目录，安全清除正文已不再引用的残留图片。</string>
     <string name="tr_settings_storage_clean_now">立即清理</string>
     <string name="tr_settings_storage_clean_title">清理全库未使用图片</string>

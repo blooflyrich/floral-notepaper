@@ -149,6 +149,9 @@ export function NotePad({
   const tileDragIntentRef = useRef<{ x: number; y: number } | null>(null);
   const windowLabelRef = useRef("");
   const statusRef = useRef<NotePadStatus>("empty");
+  const editingNoteIdRef = useRef<string | null>(editingNoteId);
+  editingNoteIdRef.current = editingNoteId;
+  const lastLocalSaveRef = useRef<{ id: string; updatedAt: string } | null>(null);
   const contentValueRef = useRef(content);
   contentValueRef.current = content;
   const titleValueRef = useRef(title);
@@ -237,7 +240,33 @@ export function NotePad({
 
   useEffect(() => {
     const unlisten = listen("notes-changed", () => {
-      void refreshNotes().catch(() => undefined);
+      void refreshNotes()
+        .then((loaded) => {
+          const currentId = editingNoteIdRef.current;
+          if (!currentId || dormantRef.current || statusRef.current === "dirty") return;
+          const currentMeta = loaded.find((item) => item.id === currentId);
+          if (!currentMeta) return;
+          const isOwnEcho =
+            lastLocalSaveRef.current?.id === currentId &&
+            lastLocalSaveRef.current.updatedAt === currentMeta.updatedAt;
+          if (isOwnEcho) return;
+          void getNote(currentId)
+            .then((note) => {
+              if (editingNoteIdRef.current !== currentId || statusRef.current === "dirty") return;
+              if (
+                note.title === titleValueRef.current &&
+                note.content === contentValueRef.current
+              ) {
+                return;
+              }
+              titleValueRef.current = note.title;
+              contentValueRef.current = note.content;
+              setTitle(note.title);
+              setContent(note.content);
+            })
+            .catch(() => undefined);
+        })
+        .catch(() => undefined);
     });
     return () => {
       void unlisten.then((fn) => fn());
@@ -343,6 +372,7 @@ export function NotePad({
       ? await updateNote(editingNoteId, request)
       : await createNote(request);
 
+    lastLocalSaveRef.current = { id: note.id, updatedAt: note.updatedAt };
     setEditingNoteId(note.id);
     setNotes((current) => {
       const metadata = metadataFromNote(note);

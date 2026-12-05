@@ -22,6 +22,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -292,6 +293,8 @@ object FloatingBubbleStore {
   private const val KEY_TEMP_DISMISSED = "temp_dismissed"
   private const val KEY_POS_X = "pos_x"
   private const val KEY_POS_Y = "pos_y"
+  private const val KEY_LAND_ON_RIGHT = "land_on_right"
+  private const val KEY_LAND_Y = "land_y"
   private const val KEY_CARD_W = "card_w"
   private const val KEY_CARD_H = "card_h"
   private const val KEY_PENDING = "pending_quick_notes"
@@ -425,9 +428,28 @@ object FloatingBubbleStore {
     return Pair(sp.getInt(KEY_POS_X, defaultX), sp.getInt(KEY_POS_Y, defaultY))
   }
 
+  fun loadSavedPortraitPosition(context: Context): Pair<Int?, Int?> {
+    val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val x = if (sp.contains(KEY_POS_X)) sp.getInt(KEY_POS_X, 0) else null
+    val y = if (sp.contains(KEY_POS_Y)) sp.getInt(KEY_POS_Y, 0) else null
+    return Pair(x, y)
+  }
+
   fun savePosition(context: Context, x: Int, y: Int) {
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
       .putInt(KEY_POS_X, x).putInt(KEY_POS_Y, y).apply()
+  }
+
+  fun loadSavedLandscapePosition(context: Context): Pair<Boolean?, Int?> {
+    val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val onRight = if (sp.contains(KEY_LAND_ON_RIGHT)) sp.getBoolean(KEY_LAND_ON_RIGHT, true) else null
+    val y = if (sp.contains(KEY_LAND_Y)) sp.getInt(KEY_LAND_Y, 0) else null
+    return Pair(onRight, y)
+  }
+
+  fun saveLandscapePosition(context: Context, onRight: Boolean, y: Int) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putBoolean(KEY_LAND_ON_RIGHT, onRight).putInt(KEY_LAND_Y, y).apply()
   }
 
   fun loadCardSize(context: Context, defaultW: Int, defaultH: Int): Pair<Int, Int> {
@@ -632,6 +654,10 @@ private class BubbleButtonView(context: Context) : View(context) {
     lastW = w
     lastH = h
     rebuildShaders(w, h)
+    // Android 10+ 仅对 54dp 悬浮球本体声明系统边缘返回手势排除区，避免横屏贴边时轻点或拖拉误触发系统返回
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && w > 0 && h > 0) {
+      systemGestureExclusionRects = listOf(Rect(0, 0, w, h))
+    }
   }
 
   override fun onDraw(canvas: Canvas) {
@@ -920,7 +946,9 @@ class FloatingBubbleService : Service() {
 
   private val ui = Handler(Looper.getMainLooper())
   private var idleDimRunnable: Runnable? = null
+  private var orientationSyncRunnable: Runnable? = null
   private var snapAnimator: ValueAnimator? = null
+  private var currentPlacement: BubblePlacement? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1058,37 +1086,105 @@ class FloatingBubbleService : Service() {
     return Pair(dm.widthPixels, dm.heightPixels)
   }
 
+  private fun bubbleEdgeMetrics(): BubbleEdgeMetrics =
+    BubbleEdgeMetrics.fromDensity(resources.displayMetrics.density)
+
+  private fun computeCurrentPlacement(screenW: Int, screenH: Int, sizePx: Int): BubblePlacement {
+    val (portraitX, portraitY) = FloatingBubbleStore.loadSavedPortraitPosition(this)
+    val (landOnRight, landY) = FloatingBubbleStore.loadSavedLandscapePosition(this)
+    return FloatingBubbleLayoutMath.resolvePlacement(
+      screenW = screenW,
+      screenH = screenH,
+      sizePx = sizePx,
+      savedPortraitX = portraitX,
+      savedPortraitY = portraitY,
+      savedLandscapeOnRight = landOnRight,
+      savedLandscapeY = landY,
+      metrics = bubbleEdgeMetrics(),
+    )
+  }
+
+  private fun animateBubbleX(
+    view: View,
+    params: WindowManager.LayoutParams,
+    targetX: Int,
+    durationMs: Long = 220L,
+  ) {
+    val wm = windowManager ?: return
+    if (params.x == targetX) return
+    snapAnimator?.cancel()
+    snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
+      duration = durationMs
+      interpolator = DecelerateInterpolator()
+      addUpdateListener { anim ->
+        params.x = anim.animatedValue as Int
+        try { wm.updateViewLayout(view, params) } catch (_: Throwable) {}
+      }
+      start()
+    }
+  }
+
+  private fun syncBubbleToCurrentOrientation(animate: Boolean) {
+    val wm = windowManager ?: return
+    val v = bubbleView ?: return
+    val bp = bubbleParams ?: return
+    val (screenW, screenH) = realDisplaySize()
+    val sizePx = dp(54f)
+    val prevLandscape = currentPlacement?.landscape
+    val next = computeCurrentPlacement(screenW, screenH, sizePx)
+    currentPlacement = next
+    bp.y = next.y
+    if (animate && prevLandscape == next.landscape) {
+      try { wm.updateViewLayout(v, bp) } catch (_: Throwable) {}
+      animateBubbleX(v, bp, next.activeX, durationMs = 180L)
+    } else {
+      snapAnimator?.cancel()
+      bp.x = next.activeX
+      try { wm.updateViewLayout(v, bp) } catch (_: Throwable) {}
+    }
+  }
+
+  private fun clampFloatingCardToDisplay(screenW: Int, screenH: Int) {
+    val wm = windowManager ?: return
+    val card = floatingCardView ?: return
+    val cp = floatingCardParams ?: return
+    val maxW = (screenW - dp(12f)).coerceAtLeast(dp(264f))
+    val maxH = (screenH * 0.82f).toInt().coerceAtLeast(dp(272f))
+    cp.width = cp.width.coerceAtMost(maxW)
+    cp.height = cp.height.coerceAtMost(maxH)
+    cp.x = cp.x.coerceIn(0, (screenW - cp.width).coerceAtLeast(0))
+    cp.y = cp.y.coerceIn(dp(24f), (screenH - dp(120f)).coerceAtLeast(dp(24f)))
+    try { wm.updateViewLayout(card, cp) } catch (_: Throwable) {}
+  }
+
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    ui.post {
+    orientationSyncRunnable?.let { ui.removeCallbacks(it); orientationSyncRunnable = null }
+    val applyOrientationSync = {
       dismissQuickMenu()
-      val wm = windowManager ?: return@post
       val (screenW, screenH) = realDisplaySize()
-      val v = bubbleView
-      val bp = bubbleParams
-      if (v != null && bp != null) {
-        val sizePx = dp(54f)
-        val marginPx = dp(8f)
-        bp.x = if (bp.x + sizePx / 2 < screenW / 2) {
-          marginPx
-        } else {
-          (screenW - sizePx - marginPx).coerceAtLeast(marginPx)
-        }
-        bp.y = bp.y.coerceIn(dp(28f), (screenH - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
-        try { wm.updateViewLayout(v, bp) } catch (_: Throwable) {}
-      }
-      val card = floatingCardView
-      val cp = floatingCardParams
-      if (card != null && cp != null) {
-        val maxW = (screenW - dp(12f)).coerceAtLeast(dp(264f))
-        val maxH = (screenH * 0.82f).toInt().coerceAtLeast(dp(272f))
-        cp.width = cp.width.coerceAtMost(maxW)
-        cp.height = cp.height.coerceAtMost(maxH)
-        cp.x = cp.x.coerceIn(0, (screenW - cp.width).coerceAtLeast(0))
-        cp.y = cp.y.coerceIn(dp(24f), (screenH - dp(120f)).coerceAtLeast(dp(24f)))
-        try { wm.updateViewLayout(card, cp) } catch (_: Throwable) {}
+      syncBubbleToCurrentOrientation(animate = false)
+      clampFloatingCardToDisplay(screenW, screenH)
+      if (bubbleView?.visibility == View.VISIBLE && floatingCardView == null && quickVoicePillView == null) {
+        bubbleView?.alpha = 1f
+        scheduleIdleDim()
       }
     }
+    ui.post(applyOrientationSync)
+    // 部分定制 ROM 在 onConfigurationChanged 首帧尚未更新 maximumWindowMetrics，160ms 后复核一次确保贴齐新物理边界
+    val followUp = Runnable {
+      orientationSyncRunnable = null
+      val (screenW, screenH) = realDisplaySize()
+      val nextLandscape = FloatingBubbleLayoutMath.isLandscape(screenW, screenH)
+      val cur = currentPlacement
+      if (cur == null || cur.landscape != nextLandscape) {
+        applyOrientationSync()
+      } else {
+        clampFloatingCardToDisplay(screenW, screenH)
+      }
+    }
+    orientationSyncRunnable = followUp
+    ui.postDelayed(followUp, 160L)
   }
 
   private fun overlayWindowType(): Int =
@@ -1123,6 +1219,7 @@ class FloatingBubbleService : Service() {
       }
       val v = bubbleView ?: return@Runnable
       if (floatingCardView == null && quickVoicePillView == null) {
+        syncBubbleToCurrentOrientation(animate = false)
         v.visibility = View.VISIBLE
         v.alpha = 1f
         scheduleIdleDim()
@@ -1147,21 +1244,25 @@ class FloatingBubbleService : Service() {
     val wm = windowManager ?: return
     val (screenW, screenH) = realDisplaySize()
     val sizePx = dp(54f)
-    val marginPx = dp(8f)
-    val defaultX = screenW - sizePx - marginPx
-    val defaultY = (screenH * 0.42f).toInt()
-    val (savedX, savedY) = FloatingBubbleStore.loadPosition(this, defaultX, defaultY)
+    val placement = computeCurrentPlacement(screenW, screenH, sizePx)
+    currentPlacement = placement
 
     val params = WindowManager.LayoutParams(
       sizePx,
       sizePx,
       overlayWindowType(),
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.START
-      x = savedX.coerceIn(marginPx, (screenW - sizePx - marginPx).coerceAtLeast(marginPx))
-      y = savedY.coerceIn(dp(48f), (screenH - sizePx - dp(72f)).coerceAtLeast(dp(48f)))
+      x = placement.activeX
+      y = placement.y
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
     }
 
     val bubble = BubbleButtonView(this)
@@ -1179,6 +1280,7 @@ class FloatingBubbleService : Service() {
         MotionEvent.ACTION_DOWN -> {
           snapAnimator?.cancel()
           cancelIdleDim()
+          v.animate().cancel()
           v.alpha = 1f
           v.scaleX = 0.94f
           v.scaleY = 0.94f
@@ -1200,8 +1302,16 @@ class FloatingBubbleService : Service() {
           }
           if (moved) {
             val (curW, curH) = realDisplaySize()
+            val landscape = FloatingBubbleLayoutMath.isLandscape(curW, curH)
             params.x = (startX + dx).coerceIn(0, (curW - sizePx).coerceAtLeast(0))
-            params.y = (startY + dy).coerceIn(dp(28f), (curH - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
+            params.y = FloatingBubbleLayoutMath.clampY(
+              rawY = startY + dy,
+              screenH = curH,
+              sizePx = sizePx,
+              landscape = landscape,
+              dragging = true,
+              metrics = bubbleEdgeMetrics(),
+            )
             try { wm.updateViewLayout(v, params) } catch (_: Throwable) {}
             val nowInTrash = isPointInTrashZone(
               params.x + sizePx / 2f,
@@ -1229,11 +1339,17 @@ class FloatingBubbleService : Service() {
             if (inTrashZone && event.actionMasked == MotionEvent.ACTION_UP) {
               dismissTemporarilyByDrag()
             } else {
-              snapToNearestEdge(v, params, sizePx, marginPx)
+              snapToNearestEdge(v, params, sizePx)
               scheduleIdleDim()
             }
           } else if (event.actionMasked == MotionEvent.ACTION_UP) {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            // 横屏静置贴边收进状态下轻点时先平滑探回激活位，再展开快捷菜单
+            currentPlacement?.let { cur ->
+              if (params.x != cur.activeX) {
+                animateBubbleX(v, params, cur.activeX, durationMs = 150L)
+              }
+            }
             toggleQuickActionMenu()
           }
           true
@@ -1352,13 +1468,25 @@ class FloatingBubbleService : Service() {
     val menuWidth = dp(146f)
     val menuHeightEst = dp(208f)
     val bubbleSize = dp(54f)
-    val onRightHalf = bp.x + bubbleSize / 2 > screenW / 2
-    val targetX = if (onRightHalf) {
-      (bp.x - menuWidth - dp(10f)).coerceAtLeast(dp(12f))
-    } else {
-      (bp.x + bubbleSize + dp(10f)).coerceAtMost((screenW - menuWidth - dp(12f)).coerceAtLeast(dp(12f)))
-    }
-    val targetY = (bp.y - dp(44f)).coerceIn(dp(44f), (screenH - menuHeightEst - dp(44f)).coerceAtLeast(dp(44f)))
+    val landscape = FloatingBubbleLayoutMath.isLandscape(screenW, screenH)
+    val curPlacement = currentPlacement
+    val onRightHalf = curPlacement?.onRight ?: (bp.x + bubbleSize / 2 >= screenW / 2)
+    val anchorBubbleX = curPlacement?.activeX ?: bp.x
+    val (targetX, targetY) = FloatingBubbleLayoutMath.quickMenuOrigin(
+      bubbleActiveX = anchorBubbleX,
+      bubbleY = bp.y,
+      bubbleSizePx = bubbleSize,
+      onRight = onRightHalf,
+      menuWidthPx = menuWidth,
+      menuHeightEstPx = menuHeightEst,
+      screenW = screenW,
+      screenH = screenH,
+      landscape = landscape,
+      gapPx = dp(10f),
+      sideMarginPx = dp(12f),
+      portraitVerticalMarginPx = dp(44f),
+      landscapeVerticalMarginPx = dp(16f),
+    )
 
     root.addView(
       menuCard,
@@ -1676,6 +1804,7 @@ class FloatingBubbleService : Service() {
       try { windowManager?.removeView(view) } catch (_: Throwable) {}
     }
     if (restoreBubble && floatingCardView == null) {
+      syncBubbleToCurrentOrientation(animate = false)
       bubbleView?.visibility = View.VISIBLE
       bubbleView?.alpha = 1f
       scheduleIdleDim()
@@ -2942,6 +3071,7 @@ class FloatingBubbleService : Service() {
     existingPreviewBody = null
     saveBtnText = null
     if (restoreBubble) {
+      syncBubbleToCurrentOrientation(animate = false)
       bubbleView?.visibility = View.VISIBLE
       bubbleView?.alpha = 1f
       scheduleIdleDim()
@@ -3036,14 +3166,17 @@ class FloatingBubbleService : Service() {
   }
 
   private fun isPointInTrashZone(cx: Float, cy: Float, screenW: Float, screenH: Float): Boolean {
+    val landscape = screenW > screenH
     val targetX = screenW / 2f
-    val targetY = screenH - dp(84f)
+    val targetY = screenH - dp(if (landscape) 64f else 84f)
     return hypot((cx - targetX).toDouble(), (cy - targetY).toDouble()) <= dp(92f).toDouble()
   }
 
   private fun showTrashZone() {
     if (trashView != null) return
     val wm = windowManager ?: return
+    val (screenW, screenH) = realDisplaySize()
+    val landscape = FloatingBubbleLayoutMath.isLandscape(screenW, screenH)
     val zone = TrashDropZoneView(this)
     zone.alpha = 0f
     zone.translationY = dp(24f).toFloat()
@@ -3057,7 +3190,7 @@ class FloatingBubbleService : Service() {
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-      y = dp(44f)
+      y = dp(if (landscape) 20f else 44f)
     }
     try {
       wm.addView(zone, params)
@@ -3078,22 +3211,24 @@ class FloatingBubbleService : Service() {
     stopSelf()
   }
 
-  private fun snapToNearestEdge(view: View, params: WindowManager.LayoutParams, sizePx: Int, marginPx: Int) {
-    val wm = windowManager ?: return
+  private fun snapToNearestEdge(view: View, params: WindowManager.LayoutParams, sizePx: Int) {
     val (width, height) = realDisplaySize()
-    params.y = params.y.coerceIn(dp(28f), (height - sizePx - dp(24f)).coerceAtLeast(dp(28f)))
-    val targetX = if (params.x + sizePx / 2 < width / 2) marginPx else (width - sizePx - marginPx).coerceAtLeast(marginPx)
-    snapAnimator?.cancel()
-    snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
-      duration = 220L
-      interpolator = DecelerateInterpolator()
-      addUpdateListener { anim ->
-        params.x = anim.animatedValue as Int
-        try { wm.updateViewLayout(view, params) } catch (_: Throwable) {}
-      }
-      start()
+    val placement = FloatingBubbleLayoutMath.resolveSnapAfterDrag(
+      currentX = params.x,
+      currentY = params.y,
+      screenW = width,
+      screenH = height,
+      sizePx = sizePx,
+      metrics = bubbleEdgeMetrics(),
+    )
+    currentPlacement = placement
+    params.y = placement.y
+    animateBubbleX(view, params, placement.activeX, durationMs = 220L)
+    if (placement.landscape) {
+      FloatingBubbleStore.saveLandscapePosition(this, placement.onRight, placement.y)
+    } else {
+      FloatingBubbleStore.savePosition(this, placement.activeX, placement.y)
     }
-    FloatingBubbleStore.savePosition(this, targetX, params.y)
   }
 
   private fun cancelIdleDim() {
@@ -3102,15 +3237,28 @@ class FloatingBubbleService : Service() {
 
   private fun scheduleIdleDim() {
     cancelIdleDim()
+    val (screenW, screenH) = realDisplaySize()
+    val placement = currentPlacement ?: computeCurrentPlacement(screenW, screenH, dp(54f)).also {
+      currentPlacement = it
+    }
     val runnable = Runnable {
-      bubbleView?.animate()?.alpha(0.78f)?.setDuration(260L)?.start()
+      val v = bubbleView ?: return@Runnable
+      val bp = bubbleParams ?: return@Runnable
+      if (v.visibility != View.VISIBLE || quickMenuOverlay != null || floatingCardView != null || quickVoicePillView != null) {
+        return@Runnable
+      }
+      v.animate().alpha(placement.idleAlpha).setDuration(260L).start()
+      if (placement.landscape && bp.x != placement.idleX) {
+        animateBubbleX(v, bp, placement.idleX, durationMs = 260L)
+      }
     }
     idleDimRunnable = runnable
-    ui.postDelayed(runnable, 3000L)
+    ui.postDelayed(runnable, placement.idleDelayMs)
   }
 
   override fun onDestroy() {
     ui.removeCallbacksAndMessages(null)
+    orientationSyncRunnable = null
     if (activeService?.get() === this) {
       activeService = null
     }

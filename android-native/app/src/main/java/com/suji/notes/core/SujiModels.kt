@@ -30,6 +30,7 @@ data class NoteMetadata(
     val coverImage: String? = null,
     val tags: List<String> = emptyList(),
     val tagsInitialized: Boolean = false,
+    val todoTagInitialized: Boolean = false,
     val hasAudio: Boolean = false,
     val privacy: String = ""
 ) {

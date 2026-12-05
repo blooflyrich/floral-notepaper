@@ -16,10 +16,10 @@ use locales::Locale;
 use services::notes::{
     default_store, AppConfig, AppError, Note, NoteMetadata, NoteSearchHit, SaveNoteRequest,
 };
-use std::{fs, path::PathBuf};
-use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(target_os = "android"))]
 use std::{env, io::Write};
+use std::{fs, path::PathBuf};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[tauri::command]
 fn app_name() -> Result<String, AppError> {
@@ -136,9 +136,9 @@ fn notes_get(id: String) -> Result<Note, AppError> {
     // 两端各自执行后正文一致，不会制造同步冲突。
     let needs_image_migration = note.kind != "plain"
         && (note.content.contains("data:image/")
-        || note.content.to_ascii_lowercase().contains("<img")
-        || note.content.contains("images/")
-        || note.content.contains("attachments/"));
+            || note.content.to_ascii_lowercase().contains("<img")
+            || note.content.contains("images/")
+            || note.content.contains("attachments/"));
     if needs_image_migration {
         if let Ok(migrated) = store.migrate_note_images(&id) {
             return Ok(migrated);
@@ -278,7 +278,7 @@ fn notes_export_markdown(id: String, path: String) -> Result<(), AppError> {
 
 /// 一键导出全量备份压缩包（标准 ZIP）：
 /// - 桌面端由前端文件保存对话框指定 `target_path`；
-/// - Android 端传入 `None`，自动写到应用缓存目录 `backups/花笺备份-YYYYMMDD-HHmmss.zip`，
+/// - Android 端传入 `None`，自动写到应用缓存目录 `backups/素记备份-YYYYMMDD-HHmmss.zip`，
 ///   再由原生 FileProvider 调起系统分享/保存面板，无需申请存储权限。
 #[tauri::command]
 fn backup_export(
@@ -286,7 +286,10 @@ fn backup_export(
     target_path: Option<String>,
 ) -> Result<services::backup::BackupExportResult, AppError> {
     let store = default_store()?;
-    let dest = match target_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    let dest = match target_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         Some(custom) => PathBuf::from(custom),
         None => {
             let base = app
@@ -305,9 +308,9 @@ fn backup_export(
     Ok(result)
 }
 
-/// v1.8.0：导出「花笺长图」高清 PNG 海报。
+/// v1.8.0：导出「素记长图」高清 PNG 海报。
 /// - 桌面端传入系统保存对话框选定的路径；
-/// - Android 端传入 `None`，自动写到 `app_cache_dir/posters/花笺长图-YYYYMMDD-HHmmss.png` 并由原生分享面板保存/分享。
+/// - Android 端传入 `None`，自动写到 `app_cache_dir/posters/素记长图-YYYYMMDD-HHmmss.png` 并由原生分享面板保存/分享。
 #[tauri::command]
 fn poster_export_png(
     app: AppHandle,
@@ -327,7 +330,10 @@ fn poster_export_png(
             details: Default::default(),
         })?;
     let store = default_store()?;
-    let dest = match target_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    let dest = match target_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         Some(custom) => PathBuf::from(custom),
         None => {
             let base = app
@@ -561,6 +567,83 @@ fn images_clean_unused(note_id: String, content: String) -> Result<Vec<String>, 
     default_store()?.clean_unused_images(&note_id, &content)
 }
 
+/// 将前端解码后的 RGBA 像素以 raw binary payload 直接写入桌面系统剪贴板，
+/// 避免 WebView2 异步读图后临时手势失效、跨域 Canvas 限制或 JSON 字节数组序列化卡顿。
+#[tauri::command]
+fn images_copy_rgba(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), AppError> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, request);
+        Err(AppError {
+            code: "unsupported".into(),
+            message: "Android 端暂不支持通过桌面命令复制图片".into(),
+            details: Default::default(),
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt as _;
+        let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+            return Err(AppError {
+                code: "invalidPayload".into(),
+                message: "images_copy_rgba expects a raw binary payload".into(),
+                details: Default::default(),
+            });
+        };
+        let parse_dim = |name: &str| -> Result<u32, AppError> {
+            let raw = request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| AppError {
+                    code: "invalidPayload".into(),
+                    message: format!("missing {name} header"),
+                    details: Default::default(),
+                })?;
+            let dim = raw.parse::<u32>().map_err(|_| AppError {
+                code: "invalidPayload".into(),
+                message: format!("invalid {name} header"),
+                details: Default::default(),
+            })?;
+            if dim == 0 || dim > 32_768 {
+                return Err(AppError {
+                    code: "invalidPayload".into(),
+                    message: format!("out-of-range {name}: {dim}"),
+                    details: Default::default(),
+                });
+            }
+            Ok(dim)
+        };
+        let width = parse_dim("x-image-width")?;
+        let height = parse_dim("x-image-height")?;
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| AppError {
+                code: "invalidPayload".into(),
+                message: "image dimensions overflow".into(),
+                details: Default::default(),
+            })?;
+        const MAX_CLIPBOARD_RGBA_BYTES: usize = 128 * 1024 * 1024;
+        if expected_len > MAX_CLIPBOARD_RGBA_BYTES || data.len() != expected_len {
+            return Err(AppError {
+                code: "invalidPayload".into(),
+                message: format!(
+                    "RGBA buffer size mismatch or exceeds limit: got {}, expected {expected_len}",
+                    data.len()
+                ),
+                details: Default::default(),
+            });
+        }
+        let image = tauri::image::Image::new(data, width, height);
+        app.clipboard().write_image(&image).map_err(|err| AppError {
+            code: "clipboard".into(),
+            message: format!("写入系统剪贴板图片失败: {err}"),
+            details: Default::default(),
+        })
+    }
+}
+
 // ===== 数据层附件命令（attachments/ 独立文件 + 原图保留 + base64 迁移）=====
 // 双端通用：桌面与 Android 的 invoke_handler 均注册。
 
@@ -595,7 +678,9 @@ fn notes_migrate_images(app: AppHandle, id: String) -> Result<Note, AppError> {
 // ---------- 局域网同步命令（桌面与 Android 双端通用）----------
 
 #[tauri::command]
-fn sync_get_settings(runtime: tauri::State<'_, sync_app::SyncRuntime>) -> sync::model::SyncSettings {
+fn sync_get_settings(
+    runtime: tauri::State<'_, sync_app::SyncRuntime>,
+) -> sync::model::SyncSettings {
     runtime.get_settings()
 }
 
@@ -1024,11 +1109,7 @@ fn flush_attached_console_stdout() {
 
 #[cfg(not(target_os = "android"))]
 fn print_cli_version() {
-    let _ = writeln!(
-        std::io::stdout(),
-        "suji {}",
-        env!("CARGO_PKG_VERSION")
-    );
+    let _ = writeln!(std::io::stdout(), "suji {}", env!("CARGO_PKG_VERSION"));
     flush_attached_console_stdout();
 }
 
@@ -1150,6 +1231,7 @@ pub fn run() {
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,
+            images_copy_rgba,
             attachments_save,
             attachments_get,
             attachments_save_original,
@@ -1325,7 +1407,7 @@ pub fn run() {
                     let _ = scope.allow_directory(data.join("images"), true);
                     let _ = scope.allow_directory(data.join("backgrounds"), true);
                     let _ = scope.allow_directory(data.join("attachments"), true);
-                let _ = scope.allow_directory(data.join("audio"), true);
+                    let _ = scope.allow_directory(data.join("audio"), true);
                 }
                 Err(e) => app_log::error(format!("获取 NoteStore 失败: {e}")),
             }
@@ -1378,6 +1460,7 @@ pub fn run() {
             images_save_from_path,
             images_get_base_dir,
             images_clean_unused,
+            images_copy_rgba,
             attachments_save,
             attachments_get,
             attachments_save_original,

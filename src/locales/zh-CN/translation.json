@@ -540,6 +540,8 @@
       "backupDesc": "打包全部笔记、印签、图片、录音与分类为标准 ZIP 并调起系统保存/分享。",
       "exportBackup": "导出备份",
       "exporting": "打包中…",
+      "backupFilePrefix": "素记备份",
+      "backupZipFilter": "ZIP 备份压缩包",
       "cleanTitle": "清理全库未使用图片",
       "cleanDesc": "扫描全部活跃笔记附件目录，安全清除正文已不再引用的残留图片。",
       "cleanNow": "立即清理",
@@ -555,7 +557,12 @@
     "saveFailed": "保存图片失败",
     "loadFailed": "加载图片失败",
     "restored": "已恢复原图",
-    "restoreFailed": "恢复原图失败"
+    "restoreFailed": "恢复原图失败",
+    "copyImage": "复制图片",
+    "copyImageShortcut": "复制图片（Ctrl+C）",
+    "copied": "已复制图片",
+    "copiedShort": "已复制",
+    "copyFailed": "复制图片失败"
   },
   "sync": {
     "title": "局域网同步",

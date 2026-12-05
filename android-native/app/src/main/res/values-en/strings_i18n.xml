@@ -100,6 +100,11 @@
     <string name="tr_errors_unsupported_shortcut">%1$s configuration is invalid</string>
     <string name="tr_errors_unsupported_shortcut_generic">Shortcut configuration is invalid</string>
     <string name="tr_image_editor_click_to_edit">Click to edit image</string>
+    <string name="tr_image_editor_copied">Image copied</string>
+    <string name="tr_image_editor_copied_short">Copied</string>
+    <string name="tr_image_editor_copy_failed">Failed to copy image</string>
+    <string name="tr_image_editor_copy_image">Copy image</string>
+    <string name="tr_image_editor_copy_image_shortcut">Copy image (Ctrl+C)</string>
     <string name="tr_image_editor_load_failed">Failed to load image</string>
     <string name="tr_image_editor_restore_failed">Failed to restore original</string>
     <string name="tr_image_editor_restored">Original restored</string>
@@ -345,7 +350,9 @@
     <string name="tr_settings_shortcut_press_hint">Press shortcut...; press Delete to clear.</string>
     <string name="tr_settings_split_scroll_sync">Split view scroll sync</string>
     <string name="tr_settings_storage_backup_desc">Pack all notes, tags, images, audio and folders into a standard ZIP and share or save.</string>
+    <string name="tr_settings_storage_backup_file_prefix">Suji-Backup</string>
     <string name="tr_settings_storage_backup_title">Full ZIP Backup</string>
+    <string name="tr_settings_storage_backup_zip_filter">ZIP Backup Archive</string>
     <string name="tr_settings_storage_clean_desc">Scan all active notes and safely remove orphaned image files no longer referenced.</string>
     <string name="tr_settings_storage_clean_now">Clean Now</string>
     <string name="tr_settings_storage_clean_title">Clean Unused Images</string>

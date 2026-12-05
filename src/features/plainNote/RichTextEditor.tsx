@@ -38,7 +38,11 @@ import {
   type SelectionFormatAction,
 } from "../../components/EditorAssistOverlays";
 import { InlineImageResizeOverlay } from "../../components/InlineImageResizeOverlay";
+import { showToast } from "../../components/Toast";
+import { copyImageToClipboard } from "../images/copyImage";
+import { getErrorMessage } from "../notes/api";
 import { parseImageWidthPercent } from "../markdown/imageResize";
+import i18n from "../../locales";
 import "./RichTextEditor.css";
 
 const PLAIN_SELECTION_ACTIONS: readonly SelectionFormatAction[] = [
@@ -95,7 +99,11 @@ function ensureTrailingEditableLine(root: HTMLElement): HTMLElement | null {
 function placeCaretInside(node: Node, atEnd = true) {
   try {
     const range = document.createRange();
-    if (node.nodeType === Node.ELEMENT_NODE && (node as Element).childNodes.length === 1 && (node as Element).firstChild?.nodeName === "BR") {
+    if (
+      node.nodeType === Node.ELEMENT_NODE &&
+      (node as Element).childNodes.length === 1 &&
+      (node as Element).firstChild?.nodeName === "BR"
+    ) {
       range.setStart(node, 0);
       range.collapse(true);
     } else {
@@ -199,7 +207,11 @@ function findAdjacentMediaForDeletion(
           idx -= 1;
           continue;
         }
-        if (!skippedBr && prev.nodeType === Node.ELEMENT_NODE && (prev as Element).tagName === "BR") {
+        if (
+          !skippedBr &&
+          prev.nodeType === Node.ELEMENT_NODE &&
+          (prev as Element).tagName === "BR"
+        ) {
           skippedBr = true;
           idx -= 1;
           continue;
@@ -391,7 +403,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         return;
       }
       const range = sel.getRangeAt(0);
-      if (!root.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) {
+      if (
+        !root.contains(range.startContainer) ||
+        range.startContainer.nodeType !== Node.TEXT_NODE
+      ) {
         setSlashMenu(null);
         return;
       }
@@ -452,7 +467,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         const stored = el.getAttribute("data-floral-src") ?? el.getAttribute("src") ?? "";
         const barWidth = 96;
         const top = Math.max(12, Math.min(window.innerHeight - 44, rect.top - 36));
-        const left = Math.max(12, Math.min(window.innerWidth - barWidth - 12, rect.right - barWidth - 4));
+        const left = Math.max(
+          12,
+          Math.min(window.innerWidth - barWidth - 12, rect.right - barWidth - 4),
+        );
         setSelectedAudioOverlay({ src: stored, top, left });
       },
       [clearSelectedMedia],
@@ -733,10 +751,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     useLayoutEffect(() => {
       const el = divRef.current;
       if (!el) return;
-      if (
-        lastEmitted.current?.stored === content &&
-        lastEmitted.current?.base === imageBaseDir
-      ) {
+      if (lastEmitted.current?.stored === content && lastEmitted.current?.base === imageBaseDir) {
         return;
       }
       clearSelectedMedia();
@@ -915,12 +930,22 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                     // 忽略节点已失效
                   }
                   const runPlainAction = (id: PlainSlashAction) => {
-                    if (id === "image") { onPickImages?.(); return; }
-                    if (id === "pasteImage") { onPasteClipboardImage?.(); return; }
-                    if (id === "audio") { onToggleRecording?.(); return; }
+                    if (id === "image") {
+                      onPickImages?.();
+                      return;
+                    }
+                    if (id === "pasteImage") {
+                      onPasteClipboardImage?.();
+                      return;
+                    }
+                    if (id === "audio") {
+                      onToggleRecording?.();
+                      return;
+                    }
                     try {
                       if (id === "h2") document.execCommand("formatBlock", false, "h2");
-                      else if (id === "quote") document.execCommand("formatBlock", false, "blockquote");
+                      else if (id === "quote")
+                        document.execCommand("formatBlock", false, "blockquote");
                       else if (id === "ul") document.execCommand("insertUnorderedList", false, "");
                       else if (id === "hr") document.execCommand("insertHorizontalRule", false, "");
                     } catch {
@@ -970,9 +995,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                 const line = document.createElement("div");
                 line.appendChild(document.createElement("br"));
                 const anchor =
-                  media.parentElement && media.parentElement !== el
-                    ? media.parentElement
-                    : media;
+                  media.parentElement && media.parentElement !== el ? media.parentElement : media;
                 anchor.insertAdjacentElement("afterend", line);
                 el.focus();
                 placeCaretInside(line, true);
@@ -1079,7 +1102,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           onDragOver={(event) => {
             if (disabled || !onPasteFiles) return;
             const hasImage = Array.from(event.dataTransfer.items).some(
-              (item) => item.kind === "file" && (item.type.startsWith("image/") || item.type === ""),
+              (item) =>
+                item.kind === "file" && (item.type.startsWith("image/") || item.type === ""),
             );
             if (hasImage) {
               event.preventDefault();
@@ -1102,7 +1126,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             divRef.current?.focus();
             try {
               if (actionId === "h2") document.execCommand("formatBlock", false, "h2");
-              else if (actionId === "quote") document.execCommand("formatBlock", false, "blockquote");
+              else if (actionId === "quote")
+                document.execCommand("formatBlock", false, "blockquote");
               else if (actionId === "clear") document.execCommand("removeFormat", false, "");
               else document.execCommand(actionId, false, "");
             } catch {
@@ -1137,12 +1162,22 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                 // 忽略节点已失效
               }
             }
-            if (item.id === "image") { onPickImages?.(); return; }
-            if (item.id === "pasteImage") { onPasteClipboardImage?.(); return; }
-            if (item.id === "audio") { onToggleRecording?.(); return; }
+            if (item.id === "image") {
+              onPickImages?.();
+              return;
+            }
+            if (item.id === "pasteImage") {
+              onPasteClipboardImage?.();
+              return;
+            }
+            if (item.id === "audio") {
+              onToggleRecording?.();
+              return;
+            }
             try {
               if (item.id === "h2") document.execCommand("formatBlock", false, "h2");
-              else if (item.id === "quote") document.execCommand("formatBlock", false, "blockquote");
+              else if (item.id === "quote")
+                document.execCommand("formatBlock", false, "blockquote");
               else if (item.id === "ul") document.execCommand("insertUnorderedList", false, "");
               else if (item.id === "hr") document.execCommand("insertHorizontalRule", false, "");
             } catch {
@@ -1157,6 +1192,25 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           canResize={!disabled}
           widthPercent={selectedImageState?.widthPercent ?? null}
           onCommitWidth={handleCommitPlainImageWidth}
+          onCopy={
+            selectedImageState
+              ? async () => {
+                  try {
+                    await copyImageToClipboard({
+                      rawSrc: selectedImageState.src,
+                      resolvedSrc: selectedImageState.el.currentSrc || selectedImageState.el.src,
+                      imgEl: selectedImageState.el,
+                    });
+                    showToast(i18n.t("imageEditor.copied", { defaultValue: "已复制图片" }), "info");
+                  } catch (err) {
+                    showToast(
+                      `${i18n.t("imageEditor.copyFailed", { defaultValue: "复制图片失败" })}：${getErrorMessage(err)}`,
+                      "error",
+                    );
+                  }
+                }
+              : undefined
+          }
           onPreview={
             selectedImageState && onImagePreview
               ? () => {

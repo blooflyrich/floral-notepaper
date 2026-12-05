@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
+import { showToast } from "../../components/Toast";
+import { copyImageToClipboard } from "../images/copyImage";
 import { resolveMarkdownImageSrc } from "../markdown/imageSrc";
+import { getErrorMessage } from "../notes/api";
 import "./ImageLightbox.css";
 
 interface ImageLightboxProps {
@@ -37,6 +41,7 @@ export function ImageLightbox({
   onClose,
   onEdit,
 }: ImageLightboxProps) {
+  const { t } = useTranslation();
   const safeImages = useMemo(() => (images.length > 0 ? images : []), [images]);
   const [index, setIndex] = useState(() =>
     clamp(initialIndex, 0, Math.max(0, safeImages.length - 1)),
@@ -45,6 +50,9 @@ export function ImageLightbox({
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [animateTransform, setAnimateTransform] = useState(false);
   const [dismissOffsetY, setDismissOffsetY] = useState(0);
+  const [copying, setCopying] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -68,10 +76,7 @@ export function ImageLightbox({
     const rect = imgRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return false;
     return (
-      clientX >= rect.left &&
-      clientX <= rect.right &&
-      clientY >= rect.top &&
-      clientY <= rect.bottom
+      clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
     );
   }, []);
 
@@ -80,6 +85,42 @@ export function ImageLightbox({
     () => resolveMarkdownImageSrc(currentRawSrc, imageBaseDir, convertFileSrc),
     [currentRawSrc, imageBaseDir],
   );
+
+  const handleCopyCurrentImage = useCallback(async () => {
+    if (copying || !currentRawSrc) return;
+    setCopying(true);
+    try {
+      await copyImageToClipboard({
+        rawSrc: currentRawSrc,
+        resolvedSrc,
+        imgEl: imgRef.current,
+      });
+      setCopied(true);
+      showToast(t("imageEditor.copied", { defaultValue: "已复制图片" }), "info");
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copiedTimerRef.current = null;
+      }, 1400);
+    } catch (err) {
+      showToast(
+        `${t("imageEditor.copyFailed", { defaultValue: "复制图片失败" })}：${getErrorMessage(err)}`,
+        "error",
+      );
+    } finally {
+      setCopying(false);
+    }
+  }, [copying, currentRawSrc, resolvedSrc, t]);
+
+  useEffect(() => {
+    setCopied(false);
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, [currentRawSrc]);
 
   const resetZoom = useCallback((animated = true) => {
     setAnimateTransform(animated);
@@ -143,11 +184,19 @@ export function ImageLightbox({
       } else if (event.key === "0") {
         event.preventDefault();
         resetZoom(true);
+      } else if (
+        !isMobile &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === "c"
+      ) {
+        event.preventDefault();
+        void handleCopyCurrentImage();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, goTo, stepZoom, resetZoom]);
+  }, [onClose, goTo, stepZoom, resetZoom, isMobile, handleCopyCurrentImage]);
 
   // 原生非被动触摸手势：双指缩放 / 放大后单指平移 / 1× 下左右切图 / 1× 下滑关闭 / 双击缩放
   useEffect(() => {
@@ -337,9 +386,7 @@ export function ImageLightbox({
               {index + 1} / {safeImages.length}
             </span>
           )}
-          {scale > 1.05 && (
-            <span className="floral-lightbox-pill">{Math.round(scale * 100)}%</span>
-          )}
+          {scale > 1.05 && <span className="floral-lightbox-pill">{Math.round(scale * 100)}%</span>}
         </div>
         <button
           type="button"
@@ -410,7 +457,16 @@ export function ImageLightbox({
             }}
             aria-label="上一张"
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M15 18l-6-6 6-6" />
             </svg>
           </button>
@@ -419,6 +475,7 @@ export function ImageLightbox({
         <img
           ref={imgRef}
           src={resolvedSrc}
+          data-floral-raw-src={currentRawSrc}
           alt=""
           draggable={false}
           className="floral-lightbox-img"
@@ -440,7 +497,16 @@ export function ImageLightbox({
             }}
             aria-label="下一张"
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M9 18l6-6-6-6" />
             </svg>
           </button>
@@ -485,15 +551,53 @@ export function ImageLightbox({
               >
                 +
               </button>
+              <span className="floral-lightbox-divider" />
+              <button
+                type="button"
+                className="floral-lightbox-btn"
+                onClick={() => void handleCopyCurrentImage()}
+                disabled={copying}
+                title={t("imageEditor.copyImageShortcut", { defaultValue: "复制图片（Ctrl+C）" })}
+              >
+                {copied ? (
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                ) : (
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                )}
+                <span>
+                  {copied
+                    ? t("imageEditor.copiedShort", { defaultValue: "已复制" })
+                    : t("imageEditor.copyImage", { defaultValue: "复制图片" })}
+                </span>
+              </button>
               {onEdit && <span className="floral-lightbox-divider" />}
             </>
           )}
           {isMobile && scale > 1.05 && (
-            <button
-              type="button"
-              className="floral-lightbox-btn"
-              onClick={() => resetZoom(true)}
-            >
+            <button type="button" className="floral-lightbox-btn" onClick={() => resetZoom(true)}>
               还原
             </button>
           )}

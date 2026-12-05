@@ -28,6 +28,9 @@ import { resolveMarkdownImageSrc } from "./imageSrc";
 import { parseImageWidthPercent, updateMarkdownImageWidth } from "./imageResize";
 import { InlineImageResizeOverlay } from "../../components/InlineImageResizeOverlay";
 import { SujiAudioPlayer } from "../../components/SujiAudioPlayer";
+import { showToast } from "../../components/Toast";
+import { copyImageToClipboard } from "../images/copyImage";
+import { getErrorMessage } from "../notes/api";
 
 function CodeBlock({ children, language }: { children: React.ReactNode; language?: string }) {
   const { t } = useTranslation();
@@ -103,7 +106,13 @@ const sanitizeSchema = {
   // v1.2.8：录音在 Markdown 笔记里以 <audio> 标签内联播放。
   tagNames: [
     ...(defaultSchema.tagNames ?? []),
-    "mark", "center", "font", "u", "abbr", "audio", "source",
+    "mark",
+    "center",
+    "font",
+    "u",
+    "abbr",
+    "audio",
+    "source",
   ],
   attributes: {
     ...defaultSchema.attributes,
@@ -524,24 +533,21 @@ export const MarkdownPreview = memo(function MarkdownPreview({
     [clearSelectedImage, onImageClick],
   );
 
-  const handleCommitImageWidth = useCallback(
-    (nextWidthPercent: number | null) => {
-      const meta = selectedImgMetaRef.current;
-      const changeFn = onContentChangeRef.current;
-      if (!meta || !changeFn) return;
-      const nextMd = updateMarkdownImageWidth(
-        contentRef.current,
-        meta.rawSrc,
-        meta.occurrenceIndex,
-        nextWidthPercent,
-      );
-      if (nextMd !== contentRef.current) {
-        changeFn(nextMd);
-      }
-      setSelectedImage((prev) => (prev ? { ...prev, widthPercent: nextWidthPercent } : null));
-    },
-    [],
-  );
+  const handleCommitImageWidth = useCallback((nextWidthPercent: number | null) => {
+    const meta = selectedImgMetaRef.current;
+    const changeFn = onContentChangeRef.current;
+    if (!meta || !changeFn) return;
+    const nextMd = updateMarkdownImageWidth(
+      contentRef.current,
+      meta.rawSrc,
+      meta.occurrenceIndex,
+      nextWidthPercent,
+    );
+    if (nextMd !== contentRef.current) {
+      changeFn(nextMd);
+    }
+    setSelectedImage((prev) => (prev ? { ...prev, widthPercent: nextWidthPercent } : null));
+  }, []);
 
   const components = useMemo<Components>(
     () => ({
@@ -563,7 +569,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
           "";
         const resolvedSrc = resolveMarkdownImageSrc(rawSrc, imageBaseDir, convertFileSrc);
         const customPct = parseImageWidthPercent(imgWidth, imgStyle);
-        const canInteract = Boolean(onContentChange || onImageClick || onImageEdit);
+        const canInteract = true;
 
         // v1.3.4 骨架淡入 + v3.0.3：已加载过的图片锁定原始纵横比且不触发过渡动画，
         // 避免调整首图比例时相邻竖图在 Chromium 120 下发生尺寸跳变或闪屏。
@@ -646,7 +652,15 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         );
       },
     }),
-    [imageBaseDir, onContentChange, onImageClick, onImageEdit, handleSelectImageEl, clearSelectedImage, t],
+    [
+      imageBaseDir,
+      onContentChange,
+      onImageClick,
+      onImageEdit,
+      handleSelectImageEl,
+      clearSelectedImage,
+      t,
+    ],
   );
   const handleTaskToggle = useCallback((offset: number, checked: boolean) => {
     const current = contentRef.current;
@@ -658,7 +672,11 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   const hasContentChange = Boolean(onContentChange);
   return (
     <TaskListContext.Provider value={hasContentChange ? handleTaskToggle : undefined}>
-      <div ref={rootRef} className="font-body markdown-selectable" style={{ fontSize: `${fontSize}px` }}>
+      <div
+        ref={rootRef}
+        className="font-body markdown-selectable"
+        style={{ fontSize: `${fontSize}px` }}
+      >
         <MarkdownBody
           content={content}
           renderHtml={renderHtml}
@@ -672,6 +690,25 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         canResize={Boolean(onContentChange)}
         widthPercent={selectedImage?.widthPercent ?? null}
         onCommitWidth={handleCommitImageWidth}
+        onCopy={
+          selectedImage
+            ? async () => {
+                try {
+                  await copyImageToClipboard({
+                    rawSrc: selectedImage.rawSrc,
+                    resolvedSrc: selectedImage.el.currentSrc || selectedImage.el.src,
+                    imgEl: selectedImage.el,
+                  });
+                  showToast(t("imageEditor.copied", { defaultValue: "已复制图片" }), "info");
+                } catch (err) {
+                  showToast(
+                    `${t("imageEditor.copyFailed", { defaultValue: "复制图片失败" })}：${getErrorMessage(err)}`,
+                    "error",
+                  );
+                }
+              }
+            : undefined
+        }
         onPreview={
           selectedImage && onImageClick
             ? () => onImageClick(selectedImage.rawSrc, selectedImage.alt)

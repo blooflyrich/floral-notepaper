@@ -15,6 +15,8 @@ export interface InlineImageResizeOverlayProps {
   onCommitWidth: (widthPercent: number | null) => void;
   /** 查看大图（灯箱） */
   onPreview?: () => void;
+  /** 复制图片到系统剪贴板 */
+  onCopy?: () => void | Promise<void>;
   /** 进入图片标注编辑器 */
   onEdit?: () => void;
   /** 删除图片（仅普通笔记） */
@@ -68,15 +70,45 @@ export function InlineImageResizeOverlay({
   widthPercent,
   onCommitWidth,
   onPreview,
+  onCopy,
   onEdit,
   onDelete,
   onClose,
 }: InlineImageResizeOverlayProps) {
   const [geom, setGeom] = useState<OverlayGeometry | null>(null);
   const [draggingPct, setDraggingPct] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [toolbarWidth, setToolbarWidth] = useState(260);
   const draggingRef = useRef(false);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  const handleCopy = useCallback(async () => {
+    if (!onCopy || copying) return;
+    setCopying(true);
+    try {
+      await onCopy();
+      setCopied(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copiedTimerRef.current = null;
+      }, 1400);
+    } finally {
+      setCopying(false);
+    }
+  }, [onCopy, copying]);
+
+  useEffect(() => {
+    setCopied(false);
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, [imageEl]);
 
   const syncGeom = useCallback(() => {
     if (!imageEl || !imageEl.isConnected) {
@@ -121,7 +153,23 @@ export function InlineImageResizeOverlay({
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (
+        onCopy &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === "c"
+      ) {
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
+        const selectedText = window.getSelection()?.toString() ?? "";
+        if (selectedText.length > 0) return;
+        event.preventDefault();
+        void handleCopy();
+      }
     };
 
     document.addEventListener("pointerdown", onGlobalPointerDown, true);
@@ -133,7 +181,7 @@ export function InlineImageResizeOverlay({
       document.removeEventListener("pointerdown", onGlobalPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [imageEl, containerEl, syncGeom, onClose]);
+  }, [imageEl, containerEl, syncGeom, onClose, onCopy, handleCopy]);
 
   if (!imageEl || !geom) return null;
 
@@ -210,8 +258,7 @@ export function InlineImageResizeOverlay({
       const dx = isCentered ? rawDx * 2 : rawDx;
       const dyW = dy * aspect;
       // 同向沿主分量跟手缩放；异向时平滑折中，彻底消除 45° 对角线附近正负号突变导致的忽大忽小
-      const deltaW =
-        dx * dyW >= 0 ? (Math.abs(dx) >= Math.abs(dyW) ? dx : dyW) : (dx + dyW) * 0.5;
+      const deltaW = dx * dyW >= 0 ? (Math.abs(dx) >= Math.abs(dyW) ? dx : dyW) : (dx + dyW) * 0.5;
       const targetPx = Math.max(baseW * 0.2, Math.min(baseW, startW + deltaW));
       const nextPct = clampImageWidthPercent((targetPx / baseW) * 100);
       if (nextPct !== latestPct || imageEl.style.width !== `${nextPct}%`) {
@@ -301,7 +348,15 @@ export function InlineImageResizeOverlay({
               className="disabled:opacity-35"
               style={{ padding: "4px 7px" }}
             >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              >
                 <path d="M3.5 8h9" />
               </svg>
             </button>
@@ -319,7 +374,15 @@ export function InlineImageResizeOverlay({
               className="disabled:opacity-35"
               style={{ padding: "4px 7px" }}
             >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              >
                 <path d="M8 3.5v9M3.5 8h9" />
               </svg>
             </button>
@@ -341,6 +404,47 @@ export function InlineImageResizeOverlay({
           </>
         )}
 
+        {onCopy && (
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            disabled={copying}
+            title="复制图片（Ctrl+C）"
+            className="disabled:opacity-45"
+            style={{ padding: "4px 8px" }}
+          >
+            {copied ? (
+              <svg
+                width="12.5"
+                height="12.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            ) : (
+              <svg
+                width="12.5"
+                height="12.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+            )}
+            <span>{copied ? "已复制" : "复制"}</span>
+          </button>
+        )}
+
         {onPreview && (
           <button
             type="button"
@@ -351,7 +455,16 @@ export function InlineImageResizeOverlay({
             title="全屏灯箱查看大图"
             style={{ padding: "4px 8px" }}
           >
-            <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="12.5"
+              height="12.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <circle cx="11" cy="11" r="7" />
               <path d="m21 21-4.35-4.35M11 8v6M8 11h6" />
             </svg>
@@ -369,7 +482,16 @@ export function InlineImageResizeOverlay({
             title="涂鸦、框选与文字标注"
             style={{ padding: "4px 8px" }}
           >
-            <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="12.5"
+              height="12.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M12 20h9" />
               <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
             </svg>
@@ -385,7 +507,16 @@ export function InlineImageResizeOverlay({
             title="删除图片（Backspace / Delete）"
             style={{ padding: "4px 7px" }}
           >
-            <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="12.5"
+              height="12.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <polyline points="3 6 5 6 21 6" />
               <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
             </svg>

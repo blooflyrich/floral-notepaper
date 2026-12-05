@@ -100,6 +100,11 @@
     <string name="tr_errors_unsupported_shortcut">%1$s 配置無效</string>
     <string name="tr_errors_unsupported_shortcut_generic">快捷鍵配置無效</string>
     <string name="tr_image_editor_click_to_edit">點擊編輯圖片</string>
+    <string name="tr_image_editor_copied">已複製圖片</string>
+    <string name="tr_image_editor_copied_short">已複製</string>
+    <string name="tr_image_editor_copy_failed">複製圖片失敗</string>
+    <string name="tr_image_editor_copy_image">複製圖片</string>
+    <string name="tr_image_editor_copy_image_shortcut">複製圖片（Ctrl+C）</string>
     <string name="tr_image_editor_load_failed">載入圖片失敗</string>
     <string name="tr_image_editor_restore_failed">還原原圖失敗</string>
     <string name="tr_image_editor_restored">已還原原圖</string>
@@ -345,7 +350,9 @@
     <string name="tr_settings_shortcut_press_hint">按下快捷鍵；按 Delete 清除。</string>
     <string name="tr_settings_split_scroll_sync">分欄同步捲動</string>
     <string name="tr_settings_storage_backup_desc">打包全部筆記、印籤、圖片、錄音與分類為標準 ZIP 並調起系統儲存/分享。</string>
+    <string name="tr_settings_storage_backup_file_prefix">素記備份</string>
     <string name="tr_settings_storage_backup_title">一鍵全量 ZIP 備份</string>
+    <string name="tr_settings_storage_backup_zip_filter">ZIP 備份壓縮包</string>
     <string name="tr_settings_storage_clean_desc">掃描全部活躍筆記附件目錄，安全清除正文已不再引用的殘留圖片。</string>
     <string name="tr_settings_storage_clean_now">立即清理</string>
     <string name="tr_settings_storage_clean_title">清理全庫未使用圖片</string>

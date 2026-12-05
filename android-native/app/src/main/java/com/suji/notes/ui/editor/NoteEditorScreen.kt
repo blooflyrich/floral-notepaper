@@ -99,8 +99,8 @@ fun NoteEditorScreen(
     }
 
     LaunchedEffect(route.sessionKey) { controller.loadInitial(session.config.renderHtmlMarkdown) }
-    LaunchedEffect(controller.noteId, allNotes) {
-        if (controller.noteId.isNotBlank()) controller.syncExternalMetadata(allNotes.firstOrNull { it.id == controller.noteId })
+    LaunchedEffect(controller.noteId, allNotes, session.config.renderHtmlMarkdown) {
+        if (controller.noteId.isNotBlank()) controller.syncExternalMetadata(allNotes.firstOrNull { it.id == controller.noteId }, session.config.renderHtmlMarkdown)
     }
     LaunchedEffect(dismissOverlaysSignal) { if (dismissOverlaysSignal > 0) clearAndDismiss(clearInput = true) }
     DisposableEffect(controller) {
